@@ -832,6 +832,16 @@ function garminHub() {
         }
         default: {
           const values = makeSeries((r) => r.steps);
+          const goalSeries = makeSeries((r) => r.step_goal);
+          const hasGoalSeries = goalSeries.some((g) => g !== null && g !== undefined);
+          let goalHits = 0;
+          let goalTotal = 0;
+          for (let i = 0; i < values.length; i += 1) {
+            if (values[i] !== null && values[i] !== undefined && goalSeries[i] !== null && goalSeries[i] !== undefined) {
+              goalTotal += 1;
+              if (values[i] >= goalSeries[i]) goalHits += 1;
+            }
+          }
           const stepVals = values.filter((v) => v !== null && v !== undefined);
           const rangeAvg = stepVals.length > 0
             ? stepVals.reduce((acc, v) => acc + v, 0) / stepVals.length
@@ -842,19 +852,20 @@ function garminHub() {
             badge: rangeAvg !== null && rangeAvg !== undefined ? `${Math.round(rangeAvg).toLocaleString()} avg · ${this.range}` : '',
             badgeColor: 'var(--c-steps)',
             type: 'bar',
-            goal: t.step_goal || 10000,
+            goal: hasGoalSeries ? null : (t.step_goal || 10000),
+            goalSeries: hasGoalSeries ? goalSeries : null,
             colorVar: '--c-steps',
             labels,
             values,
             stats: [
               { label: 'Goal', value: this.fmtInt(t.step_goal || 10000) },
               { label: 'Distance', value: this.fmtDistance(t.distance_m) },
-              { label: 'Active kcal', value: this.fmtInt(t.active_kcal) },
+              { label: 'Goal hit', value: goalTotal > 0 ? `${goalHits}/${goalTotal}d` : '—' },
               { label: `${this.range} avg`, value: rangeAvg !== null && rangeAvg !== undefined ? Math.round(rangeAvg).toLocaleString() : '—' },
             ],
             stages: [],
             factors: [],
-            note: 'Bright bar highlights the latest day; dashed line marks the daily step goal.',
+            note: 'Bright bar highlights the latest day; dashed line tracks Garmin daily Auto Goal.',
           };
         }
       }
@@ -913,6 +924,8 @@ function garminHub() {
 
         const dataset = cfg.type === 'bar'
           ? {
+              label: cfg.title,
+              order: 1,
               data: values,
               borderRadius: 6,
               borderSkipped: false,
@@ -929,6 +942,8 @@ function garminHub() {
               },
             }
           : {
+              label: cfg.title,
+              order: 1,
               data: values,
               borderColor: accent,
               borderWidth: 2.5,
@@ -942,9 +957,28 @@ function garminHub() {
               pointBorderWidth: 0,
             };
 
+        const datasets = [dataset];
+        if (Array.isArray(cfg.goalSeries) && cfg.goalSeries.some((v) => v !== null && v !== undefined)) {
+          datasets.push({
+            type: 'line',
+            label: 'Auto Goal',
+            order: 0,
+            data: cfg.goalSeries,
+            borderColor: hexToRgba(textMuted, 0.85),
+            borderWidth: 1.75,
+            borderDash: [5, 4],
+            fill: false,
+            tension: 0.2,
+            spanGaps: false,
+            pointRadius: 0,
+            pointHoverRadius: 3.5,
+            pointBackgroundColor: textMuted,
+          });
+        }
+
         _charts[key] = new window.Chart(ctx, {
           type: cfg.type === 'bar' ? 'bar' : 'line',
-          data: { labels, datasets: [dataset] },
+          data: { labels, datasets },
           options: {
             responsive: true,
             maintainAspectRatio: false,
