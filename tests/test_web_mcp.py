@@ -168,6 +168,8 @@ class TestWebAndMcp(unittest.TestCase):
                 index_resp = client.get("/")
                 self.assertEqual(index_resp.status_code, 200)
                 self.assertIn("garminHub()", index_resp.text)
+                self.assertIn("is-hidden", index_resp.text)
+                self.assertNotIn('x-show="spotlight.hasData"', index_resp.text)
 
                 for asset in ("/static/app.css", "/static/app.js", "/static/vendor/chart.umd.min.js", "/static/vendor/alpine.min.js"):
                     asset_resp = client.get(asset)
@@ -316,10 +318,10 @@ class TestWebAndMcp(unittest.TestCase):
             frozen["meta"]["stale"] = False
             snap_path.write_text(json.dumps(frozen), encoding="utf-8")
 
-            # Seed activity load 100 days ago (outside 90d baseline, inside 117d ACWR buffer).
+            # Seed activity load 105 days ago (17d before day_90: inside 28d chronic lookback and >= 14d history).
             today = dt.date.today()
             day_90 = today - dt.timedelta(days=89)
-            day_100 = (today - dt.timedelta(days=100)).isoformat()
+            day_100 = (today - dt.timedelta(days=105)).isoformat()
             conn = connect_db(data_dir / "garmin.sqlite")
             try:
                 init_db(conn)

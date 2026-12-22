@@ -148,6 +148,15 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(acwr["ratio"], 1.0)
         self.assertEqual(acwr["status"], "optimal")
 
+        # Short history (< 14 days) must not emit an artificial 4.00 ratio.
+        short_acts = [
+            {"date_iso": (today - dt.timedelta(days=1)).isoformat(), "training_load": 80.0},
+            {"date_iso": (today - dt.timedelta(days=3)).isoformat(), "training_load": 60.0},
+        ]
+        short_acwr = compute_acwr(short_acts, today=today)
+        self.assertIsNone(short_acwr["ratio"])
+        self.assertEqual(short_acwr["status"], "insufficient_data")
+
         # Readiness re-normalizes weights cleanly when HRV/RHR baselines are absent.
         baselines = {"medians_28d": {"hrv_last_night": None, "resting_hr": None}}
         readiness = compute_readiness(

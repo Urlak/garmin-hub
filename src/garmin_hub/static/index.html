@@ -118,7 +118,7 @@
             </div>
           </div>
           <div class="chart-wrap">
-            <canvas x-show="spotlight.hasData" x-ref="canvasMobile"></canvas>
+            <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasMobile"></canvas>
             <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
           </div>
           <div class="stat-grid tabular-nums">
@@ -212,7 +212,7 @@
           </div>
         </div>
         <div class="chart-wrap">
-          <canvas x-show="spotlight.hasData" x-ref="canvasDesktop"></canvas>
+          <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasDesktop"></canvas>
           <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
         </div>
         <div class="stat-grid tabular-nums">

@@ -166,6 +166,19 @@ function garminHub() {
 
     async selectMetric(id, scrollToChart) {
       this.metric = id;
+      if ((id === 'weight' || id === 'vo2') && this.range === '7d') {
+        const currentVals = this.buildMetricConfig().values || [];
+        const hasIn7d = currentVals.some((v) => v !== null && v !== undefined);
+        if (!hasIn7d) {
+          await this.ensureTrends(30);
+          const prevRange = this.range;
+          this.range = '30d';
+          const hasIn30d = (this.buildMetricConfig().values || []).some((v) => v !== null && v !== undefined);
+          if (!hasIn30d) {
+            this.range = prevRange;
+          }
+        }
+      }
       this.updateSpotlightState();
       this.$nextTick(() => {
         this.drawSpotlight();
@@ -660,7 +673,7 @@ function garminHub() {
         ...cfg,
         hasData: nonNullCount > 0,
         emptyMessage: nonNullCount === 0
-          ? (this.trendsError || 'No readings recorded yet for this metric.')
+          ? (this.trendsError || (this.range === '7d' ? 'No readings in last 7d — try 30d or 90d.' : 'No readings recorded in this range.'))
           : '',
       };
     },

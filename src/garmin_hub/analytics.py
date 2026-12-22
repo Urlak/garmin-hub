@@ -319,6 +319,7 @@ def compute_acwr(
     activities: Sequence[Mapping[str, Any]],
     *,
     today: dt.date,
+    min_history_days: int = 14,
 ) -> dict[str, Any]:
     """Compute Acute (7d) : Chronic (28d weekly avg) Training Load Ratio proxy."""
     totals = _load_by_date(activities)
@@ -329,11 +330,14 @@ def compute_acwr(
     sum_28d = sum(load for day, load in totals.items() if start_28d <= day <= today)
     chronic_weekly = sum_28d / 4.0
 
-    if chronic_weekly <= 0:
+    earliest_day = min(totals.keys()) if totals else None
+    has_min_history = earliest_day is not None and (today - earliest_day).days + 1 >= min_history_days
+
+    if not has_min_history or chronic_weekly <= 0:
         return {
             "ratio": None,
             "acute_7d": round(acute_7d, 1),
-            "chronic_28d_weekly": 0.0,
+            "chronic_28d_weekly": round(chronic_weekly, 1) if has_min_history else 0.0,
             "status": "insufficient_data",
             "is_estimate": True,
         }
@@ -360,13 +364,16 @@ def compute_acwr(
 def compute_daily_acwr_series(
     activities: Sequence[Mapping[str, Any]],
     dates: Sequence[str],
+    *,
+    min_history_days: int = 14,
 ) -> dict[str, float | None]:
-    """Compute ACWR ratio for each ISO date string in `dates`."""
+    """Compute ACWR ratio for each ISO date string in `dates` (None until min_history_days accrued)."""
     totals = _load_by_date(activities)
+    earliest_day = min(totals.keys()) if totals else None
     out: dict[str, float | None] = {}
     for raw_date in dates:
         day = _parse_date(raw_date)
-        if day is None:
+        if day is None or earliest_day is None or (day - earliest_day).days + 1 < min_history_days:
             out[raw_date] = None
             continue
         start_7d = day - dt.timedelta(days=6)
