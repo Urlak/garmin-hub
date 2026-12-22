@@ -226,6 +226,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("setActivityRange", index_resp.text)
                 self.assertIn("Health Signals", index_resp.text)
                 self.assertIn("Sleep Intelligence", index_resp.text)
+                self.assertIn("Brief history", index_resp.text)
+                self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
                 self.assertIn("garminHub()", index_resp.text)
                 self.assertIn("is-hidden", index_resp.text)

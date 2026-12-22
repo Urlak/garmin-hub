@@ -117,6 +117,11 @@ function garminHub() {
     ranges: ['7d', '30d', '90d'],
     aiExpanded: false,
     signalsExpanded: false,
+    insightSection: 'vitals',
+    showAllVitals: false,
+    briefDetailsOpen: false,
+    briefHistoryOpen: false,
+    expandedBriefId: null,
     nowTick: Date.now(),
     snapshot: { meta: {}, today: {}, baselines: {}, series: {}, recent_activities: [], insights: {}, llm_brief: null },
     insights: {},
@@ -191,6 +196,9 @@ function garminHub() {
         this.signalsExpanded = Boolean(
           this.insights.health_signals && this.insights.health_signals.anomaly_count >= 2
         );
+        this.insightSection = (
+          this.insights.health_signals && this.insights.health_signals.anomaly_count > 0
+        ) ? 'vitals' : 'sleep';
         this.nowTick = Date.now();
         this._lastRefreshAt = this.nowTick;
         await this.ensureTrends(7);
@@ -1174,6 +1182,120 @@ function garminHub() {
       const sb = this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
       if (!sb || (sb.rest_pct === null && sb.high_pct === null)) return '—';
       return `${sb.rest_pct !== null ? Math.round(sb.rest_pct) + '%' : '—'} / ${sb.high_pct !== null ? Math.round(sb.high_pct) + '%' : '—'}`;
+    },
+
+    latestBrief() {
+      return this.briefs.length > 0 ? this.briefs[0] : null;
+    },
+
+    olderBriefs() {
+      return this.briefs.length > 1 ? this.briefs.slice(1) : [];
+    },
+
+    fmtBriefMeta(b) {
+      if (!b) return '';
+      const parts = [b.model || ''];
+      if (b.input_tokens !== null && b.input_tokens !== undefined) {
+        parts.push(`${b.input_tokens}/${b.output_tokens ?? '—'} tok`);
+      }
+      if (b.cost_usd !== null && b.cost_usd !== undefined) {
+        parts.push(`$${Number(b.cost_usd).toFixed(4)}`);
+      }
+      if (b.latency_ms !== null && b.latency_ms !== undefined) {
+        parts.push(`${b.latency_ms}ms`);
+      }
+      return parts.filter(Boolean).join(' · ');
+    },
+
+    insightTiles() {
+      const hs = this.insights.health_signals;
+      const si = this.insights.sleep_intelligence;
+      const fa = this.insights.fitness_age;
+      const cl = this.insights.cardio_load;
+      const zm = cl && cl.zone_mix_30d;
+      const ce = cl && cl.cardio_efficiency;
+
+      const anomalyCount = hs ? hs.anomaly_count : 0;
+      const vitalsVal = !hs ? '—' : (anomalyCount >= 3 ? 'Check' : (anomalyCount === 2 ? 'Watch' : 'Normal'));
+      const vitalsSub = !hs ? 'No data' : (anomalyCount > 0 ? `${anomalyCount} flag${anomalyCount === 1 ? '' : 's'}` : '5/5 ok');
+      const vitalsTone = anomalyCount >= 3 ? 'var(--error)' : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)');
+
+      const sleepVal = si ? si.verdict : '—';
+      const sleepSub = si && si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min !== undefined
+        ? `${this.fmtSignedMin(si.sleep_debt_7d_min)} debt`
+        : (si && si.next_sleep_need_min ? `Need ${this.fmtMinutesHM(si.next_sleep_need_min)}` : '—');
+      const sleepTone = si && (si.verdict === 'Short / Debt' || si.verdict === 'Restless')
+        ? 'var(--warning)'
+        : (si && si.verdict === 'Restorative' ? 'var(--success)' : 'var(--text-muted)');
+
+      const faVal = fa && fa.fitness_age !== null ? fa.fitness_age.toFixed(1) : '—';
+      const faSub = fa && fa.achievable_fitness_age !== null ? `Target ${fa.achievable_fitness_age.toFixed(1)}` : '—';
+
+      const cardioVal = zm ? `${Math.round(zm.easy_pct)}% easy` : '—';
+      const cardioSub = ce && ce.delta_pct !== null && ce.delta_pct !== undefined
+        ? `${ce.delta_pct > 0 ? '+' : ''}${ce.delta_pct}% aerobic`
+        : (zm ? `${zm.total_min}m · 30d` : '30d zones');
+      const cardioTone = ce && ce.delta_pct !== null && ce.delta_pct >= 0 ? 'var(--success)' : 'var(--text-muted)';
+
+      return [
+        { id: 'vitals', label: 'Vitals', value: vitalsVal, sub: vitalsSub, tone: vitalsTone, accent: vitalsTone },
+        { id: 'sleep', label: 'Sleep', value: sleepVal, sub: sleepSub, tone: sleepTone, accent: 'var(--c-sleep)' },
+        { id: 'fitness', label: 'Fitness Age', value: faVal, sub: faSub, tone: 'var(--text-muted)', accent: 'var(--c-vo2)' },
+        { id: 'cardio', label: 'Cardio Mix', value: cardioVal, sub: cardioSub, tone: cardioTone, accent: 'var(--c-steps)' },
+      ];
+    },
+
+    visibleVitals() {
+      const hs = this.insights.health_signals;
+      if (!hs || !Array.isArray(hs.signals)) return [];
+      if (this.showAllVitals) return hs.signals;
+      return hs.signals.filter((s) => s.status === 'flagged');
+    },
+
+    actionableLevers() {
+      const fa = this.insights.fitness_age;
+      if (!fa || !Array.isArray(fa.levers)) return [];
+      return fa.levers.filter((lv) => lv.target_value !== null && lv.target_value !== undefined);
+    },
+
+    aerobicTrendLabel() {
+      const ce = this.insights.cardio_load && this.insights.cardio_load.cardio_efficiency;
+      if (!ce) return '—';
+      if (ce.delta_pct === null || ce.delta_pct === undefined) return 'Building baseline';
+      if (ce.delta_pct >= 1.0) return `+${ce.delta_pct}% improving`;
+      if (ce.delta_pct <= -1.0) return `${ce.delta_pct}% dipping`;
+      return `${ce.delta_pct > 0 ? '+' : ''}${ce.delta_pct}% steady`;
+    },
+
+    loadVarietyLabel() {
+      const m = this.insights.cardio_load && this.insights.cardio_load.monotony_7d;
+      if (m === null || m === undefined) return '—';
+      if (m < 1.5) return 'Good';
+      if (m <= 2.0) return 'Moderate';
+      return 'Monotonous';
+    },
+
+    highStressLabel() {
+      const sb = this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
+      if (!sb || sb.high_pct === null || sb.high_pct === undefined) return '—';
+      const restPart = sb.rest_pct !== null && sb.rest_pct !== undefined ? ` (rest ${Math.round(sb.rest_pct)}%)` : '';
+      return `${Math.round(sb.high_pct)}%${restPart}`;
+    },
+
+    weeklyOrStreakTitle() {
+      const st = this.insights.cardio_load && this.insights.cardio_load.streaks;
+      return st && st.step_goal_days >= 1 ? 'Step streak' : 'Weekly active';
+    },
+
+    weeklyActiveOrStreakLabel() {
+      const cl = this.insights.cardio_load;
+      if (!cl) return '—';
+      if (cl.streaks && cl.streaks.step_goal_days >= 1) {
+        return `${cl.streaks.step_goal_days}d in a row`;
+      }
+      const wi = cl.weekly_intensity;
+      if (!wi || wi.minutes === null || wi.minutes === undefined) return '—';
+      return `${wi.minutes} / ${wi.goal_min}m`;
     },
 
     streakText() {

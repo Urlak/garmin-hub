@@ -706,7 +706,7 @@ button {
 }
 
 .info-chip {
-  padding: 4px 8px;
+  padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
   font-size: 12px;
@@ -716,6 +716,66 @@ button {
 .warn-chip {
   border-color: var(--warning);
   color: var(--warning);
+}
+
+.brief-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.brief-meta-row {
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+
+.detail-toggle-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.detail-toggle-btn:hover {
+  border-color: var(--text-dim);
+  color: var(--text);
+}
+
+.history-row {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.history-toggle {
+  width: 100%;
+  padding: 9px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.history-headline {
+  font-size: 13px;
+  font-weight: 600;
+  margin-top: 2px;
+  color: var(--text);
+}
+
+.history-body {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .insight-card {
