@@ -272,14 +272,6 @@ button {
   min-width: 0;
 }
 
-.desktop-spotlight {
-  display: none;
-}
-
-.mobile-spotlight {
-  display: block;
-}
-
 /* Cards */
 .card {
   background: var(--card);
@@ -405,6 +397,14 @@ button {
   flex-direction: column;
   gap: 12px;
   scroll-margin-top: 112px;
+}
+
+.spotlight.desktop-spotlight {
+  display: none;
+}
+
+.spotlight.mobile-spotlight {
+  display: flex;
 }
 
 .spotlight-head {
@@ -840,12 +840,12 @@ button {
     gap: 16px;
   }
 
-  .mobile-spotlight {
+  .spotlight.mobile-spotlight {
     display: none;
   }
 
-  .desktop-spotlight {
-    display: block;
+  .spotlight.desktop-spotlight {
+    display: flex;
     position: sticky;
     top: 76px;
   }

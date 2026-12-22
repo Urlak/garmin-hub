@@ -617,7 +617,13 @@ function garminHub() {
       ];
 
       for (const [key, canvas] of targets) {
-        if (!canvas || canvas.offsetParent === null) continue;
+        if (!canvas || canvas.offsetParent === null) {
+          if (_charts[key]) {
+            _charts[key].destroy();
+            _charts[key] = null;
+          }
+          continue;
+        }
         if (_charts[key]) {
           _charts[key].destroy();
           _charts[key] = null;
