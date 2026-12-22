@@ -13,7 +13,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
-from garmin_hub.analytics import compute_baselines, select_latest_vo2_max
+from garmin_hub.analytics import compute_baselines, compute_window_comparison, select_latest_vo2_max
 from garmin_hub.db import connect_db, init_db
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot
 
@@ -288,9 +288,16 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
             ).fetchall()
         row_dicts = [dict(row) for row in rows]
         baselines = compute_baselines(row_dicts, today=today)
+        comparison = compute_window_comparison(
+            row_dicts,
+            today=today,
+            window_days=bounded_window,
+            baseline_days=bounded_baseline,
+        )
         return {
             "window_days": bounded_window,
             "baseline_days": bounded_baseline,
+            "comparison": comparison,
             "baselines": baselines,
         }
 

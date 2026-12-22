@@ -43,10 +43,45 @@ function hexToRgba(color, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+const CORE_METRIC_KEYS = [
+  'steps',
+  'resting_hr',
+  'body_battery_high',
+  'body_battery_latest',
+  'sleep_seconds',
+  'hrv_last_night',
+  'stress_avg',
+  'active_kcal',
+  'floors_ascended',
+  'intensity_moderate_min',
+  'intensity_vigorous_min',
+];
+
+function hasCoreMetrics(row) {
+  return CORE_METRIC_KEYS.some((key) => row && row[key] !== null && row[key] !== undefined);
+}
+
+function safeStorageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (_err) {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_err) {
+    // Ignore storage errors (e.g., Safari Private Mode)
+  }
+}
+
 function garminHub() {
   return {
     loading: true,
     loadError: '',
+    trendsError: '',
     darkMode: true,
     tab: 'today',
     metric: 'steps',
@@ -77,7 +112,7 @@ function garminHub() {
     },
 
     async init() {
-      const savedTheme = localStorage.getItem('garmin_hub_theme');
+      const savedTheme = safeStorageGet('garmin_hub_theme');
       if (savedTheme === 'light') this.darkMode = false;
       document.body.classList.toggle('theme-light', !this.darkMode);
       this._lastIsDesktop = window.innerWidth >= 1024;
@@ -112,9 +147,9 @@ function garminHub() {
 
     toggleTheme() {
       this.darkMode = !this.darkMode;
-      localStorage.setItem('garmin_hub_theme', this.darkMode ? 'dark' : 'light');
+      safeStorageSet('garmin_hub_theme', this.darkMode ? 'dark' : 'light');
       document.body.classList.toggle('theme-light', !this.darkMode);
-      this.$nextTick(() => this.drawSpotlight());
+      this.$nextTick(() => this.drawSpotlight(false));
     },
 
     async setTab(nextTab) {
@@ -124,7 +159,7 @@ function garminHub() {
       } else if (nextTab === 'coach' && this.briefs.length === 0) {
         await this.loadBriefs();
       } else if (nextTab === 'today') {
-        this.$nextTick(() => this.drawSpotlight());
+        this.$nextTick(() => this.drawSpotlight(false));
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
@@ -152,12 +187,23 @@ function garminHub() {
     },
 
     async ensureTrends(days) {
-      if (this.trendsCache[days]) return this.trendsCache[days];
-      const resp = await fetch(`/api/trends?days=${days}`, { cache: 'no-store' });
-      if (resp.ok) {
-        this.trendsCache[days] = await resp.json();
+      if (this.trendsCache[days]) {
+        this.trendsError = '';
+        return this.trendsCache[days];
       }
-      return this.trendsCache[days];
+      try {
+        const resp = await fetch(`/api/trends?days=${days}`, { cache: 'no-store' });
+        if (!resp.ok) {
+          this.trendsError = `Failed to load ${days}d trends (HTTP ${resp.status}).`;
+          return null;
+        }
+        this.trendsCache[days] = await resp.json();
+        this.trendsError = '';
+        return this.trendsCache[days];
+      } catch (err) {
+        this.trendsError = `Failed to load ${days}d trends: ${err.message}`;
+        return null;
+      }
     },
 
     async loadActivities() {
@@ -339,7 +385,10 @@ function garminHub() {
     buildMetricConfig() {
       const days = parseInt(this.range, 10);
       const trend = this.trendsCache[days] || { daily: [], vo2_max: [], baselines: this.snapshot.baselines || {} };
-      const daily = trend.daily || [];
+      const allDaily = trend.daily || [];
+      const daily = this.metric === 'weight'
+        ? allDaily.filter((r) => r.weight_kg !== null && r.weight_kg !== undefined)
+        : allDaily.filter(hasCoreMetrics);
       const labels = daily.map((r) => (r.date_iso || '').slice(5));
       const b = trend.baselines || this.snapshot.baselines || {};
       const t = this.today || {};
@@ -369,13 +418,21 @@ function garminHub() {
             note: 'Daily peak Body Battery over the selected window.',
           };
         case 'sleep': {
-          const total = (t.deep_sleep_seconds || 0) + (t.light_sleep_seconds || 0) + (t.rem_sleep_seconds || 0) + (t.awake_sleep_seconds || 0);
-          const stages = total > 0 ? [
-            { label: 'Deep', pct: Math.round(((t.deep_sleep_seconds || 0) / total) * 100), text: this.fmtDuration(t.deep_sleep_seconds), color: 'var(--c-sleep)' },
-            { label: 'Light', pct: Math.round(((t.light_sleep_seconds || 0) / total) * 100), text: this.fmtDuration(t.light_sleep_seconds), color: 'var(--c-steps)' },
-            { label: 'REM', pct: Math.round(((t.rem_sleep_seconds || 0) / total) * 100), text: this.fmtDuration(t.rem_sleep_seconds), color: 'var(--c-floors)' },
-            { label: 'Awake', pct: Math.max(1, Math.round(((t.awake_sleep_seconds || 0) / total) * 100)), text: this.fmtDuration(t.awake_sleep_seconds), color: 'var(--warning)' },
-          ] : [];
+          const stageDefs = [
+            ['Deep', t.deep_sleep_seconds || 0, 'var(--c-sleep)'],
+            ['Light', t.light_sleep_seconds || 0, 'var(--c-steps)'],
+            ['REM', t.rem_sleep_seconds || 0, 'var(--c-floors)'],
+            ['Awake', t.awake_sleep_seconds || 0, 'var(--warning)'],
+          ].filter(([, sec]) => sec > 0);
+          const total = stageDefs.reduce((acc, [, sec]) => acc + sec, 0);
+          const stages = total > 0
+            ? stageDefs.map(([label, sec, color]) => ({
+                label,
+                pct: Math.max(1, Math.round((sec / total) * 100)),
+                text: this.fmtDuration(sec),
+                color,
+              }))
+            : [];
           return {
             title: 'Sleep',
             latest: this.fmtDuration(t.sleep_seconds),
@@ -447,7 +504,9 @@ function garminHub() {
             title: 'Readiness (est.)',
             latest: r.score !== null && r.score !== undefined ? `${r.score} / 100` : '—',
             badge: r.label || 'Proxy estimate',
-            badgeColor: r.score >= 80 ? 'var(--success)' : (r.score >= 60 ? 'var(--warning)' : 'var(--error)'),
+            badgeColor: r.score === null || r.score === undefined
+              ? 'var(--text-muted)'
+              : (r.score >= 80 ? 'var(--success)' : (r.score >= 60 ? 'var(--warning)' : 'var(--error)')),
             type: 'line',
             colorVar: '--c-ready',
             labels,
@@ -600,12 +659,23 @@ function garminHub() {
       this.spotlight = {
         ...cfg,
         hasData: nonNullCount > 0,
-        emptyMessage: nonNullCount === 0 ? 'No readings recorded yet for this metric.' : '',
+        emptyMessage: nonNullCount === 0
+          ? (this.trendsError || 'No readings recorded yet for this metric.')
+          : '',
       };
     },
 
     drawSpotlight(animate = true) {
-      if (this.tab !== 'today' || !window.Chart || !this.spotlight.hasData) return;
+      if (this.tab !== 'today' || !window.Chart) return;
+      if (!this.spotlight.hasData) {
+        for (const key of ['mobile', 'desktop']) {
+          if (_charts[key]) {
+            _charts[key].destroy();
+            _charts[key] = null;
+          }
+        }
+        return;
+      }
       const cfg = this.spotlight;
       const accent = cssVar(cfg.colorVar || '--c-steps');
       const textMuted = cssVar('--text-muted');

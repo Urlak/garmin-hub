@@ -15,6 +15,25 @@ BASELINE_METRICS = (
     "body_battery_high",
 )
 
+CORE_DAILY_METRIC_FIELDS = (
+    "steps",
+    "resting_hr",
+    "body_battery_high",
+    "body_battery_latest",
+    "sleep_seconds",
+    "hrv_last_night",
+    "stress_avg",
+    "active_kcal",
+    "floors_ascended",
+    "intensity_moderate_min",
+    "intensity_vigorous_min",
+)
+
+
+def has_core_daily_metrics(row: Mapping[str, Any]) -> bool:
+    """Return True when a daily_metrics row contains non-weight core telemetry."""
+    return any(row.get(field) is not None for field in CORE_DAILY_METRIC_FIELDS)
+
 
 def _clamp_score(value: float) -> int:
     return int(round(max(0.0, min(100.0, value))))
@@ -106,10 +125,11 @@ def compute_baselines(
     today: dt.date,
 ) -> dict[str, Any]:
     """Compute deterministic 7d/28d/90d medians, deltas, and 14d sleep regularity."""
-    rows_7d = _filter_window(daily_rows, today=today, days=7)
-    rows_14d = _filter_window(daily_rows, today=today, days=14)
-    rows_28d = _filter_window(daily_rows, today=today, days=28)
-    rows_90d = _filter_window(daily_rows, today=today, days=90)
+    core_rows = [row for row in daily_rows if has_core_daily_metrics(row)]
+    rows_7d = _filter_window(core_rows, today=today, days=7)
+    rows_14d = _filter_window(core_rows, today=today, days=14)
+    rows_28d = _filter_window(core_rows, today=today, days=28)
+    rows_90d = _filter_window(core_rows, today=today, days=90)
 
     medians_7d = {m: _median_or_none(_numeric_values(rows_7d, m)) for m in BASELINE_METRICS}
     medians_28d = {m: _median_or_none(_numeric_values(rows_28d, m)) for m in BASELINE_METRICS}
@@ -152,6 +172,49 @@ def compute_baselines(
         "sleep_delta_min": sleep_delta_min,
         "steps_7d_avg": _mean_or_none(_numeric_values(rows_7d, "steps")),
         "sleep_regularity_std_min": sleep_regularity_std_min,
+    }
+
+
+def compute_window_comparison(
+    daily_rows: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+    window_days: int,
+    baseline_days: int,
+) -> dict[str, Any]:
+    """Compare medians and deltas between arbitrary recent window and baseline windows."""
+    core_rows = [row for row in daily_rows if has_core_daily_metrics(row)]
+    recent_rows = _filter_window(core_rows, today=today, days=window_days)
+    base_rows = _filter_window(core_rows, today=today, days=baseline_days)
+
+    recent_med = {m: _median_or_none(_numeric_values(recent_rows, m)) for m in BASELINE_METRICS}
+    base_med = {m: _median_or_none(_numeric_values(base_rows, m)) for m in BASELINE_METRICS}
+
+    rhr_delta: float | None = None
+    if recent_med["resting_hr"] is not None and base_med["resting_hr"] is not None:
+        rhr_delta = round(recent_med["resting_hr"] - base_med["resting_hr"], 2)
+
+    hrv_delta_pct: float | None = None
+    if recent_med["hrv_last_night"] is not None and base_med["hrv_last_night"]:
+        hrv_delta_pct = round(
+            ((recent_med["hrv_last_night"] - base_med["hrv_last_night"]) / base_med["hrv_last_night"]) * 100.0,
+            2,
+        )
+
+    sleep_delta_min: float | None = None
+    if recent_med["sleep_seconds"] is not None and base_med["sleep_seconds"] is not None:
+        sleep_delta_min = round((recent_med["sleep_seconds"] - base_med["sleep_seconds"]) / 60.0, 1)
+
+    return {
+        "window_days": window_days,
+        "baseline_days": baseline_days,
+        "window_count": len(recent_rows),
+        "baseline_count": len(base_rows),
+        "window_medians": recent_med,
+        "baseline_medians": base_med,
+        "rhr_delta": rhr_delta,
+        "hrv_delta_pct": hrv_delta_pct,
+        "sleep_delta_min": sleep_delta_min,
     }
 
 
@@ -413,7 +476,7 @@ def compute_readiness(
     dated_rows = [
         (day, row)
         for row in daily_rows
-        if (day := _parse_date(row.get("date_iso"))) is not None and day <= today
+        if has_core_daily_metrics(row) and (day := _parse_date(row.get("date_iso"))) is not None and day <= today
     ]
     if not dated_rows:
         return {"score": None, "label": "No data", "is_estimate": True, "factors": []}

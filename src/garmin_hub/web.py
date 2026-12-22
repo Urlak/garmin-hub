@@ -28,7 +28,12 @@ from garmin_hub.analytics import (
 from garmin_hub.config import Settings
 from garmin_hub.db import connect_db, init_db
 from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
-from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot
+from garmin_hub.snapshot import (
+    ACTIVITY_SNAPSHOT_FIELDS,
+    DAILY_SERIES_FIELDS,
+    build_snapshot,
+    refresh_snapshot_meta,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -143,7 +148,10 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/garmin.json")
     def get_snapshot() -> JSONResponse:
         if snapshot_path.exists():
-            payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            payload = refresh_snapshot_meta(
+                json.loads(snapshot_path.read_text(encoding="utf-8")),
+                api_key_expires_at=settings.garmin_api_key_expires_at,
+            )
         else:
             conn = connect_db(db_path)
             try:
@@ -158,6 +166,7 @@ def create_app(settings: Settings) -> FastAPI:
         today = dt.date.today()
         start_iso = (today - dt.timedelta(days=days - 1)).isoformat()
         baseline_start = (today - dt.timedelta(days=max(days, 90) - 1)).isoformat()
+        acwr_load_start = (today - dt.timedelta(days=max(days, 90) + 27)).isoformat()
 
         conn = connect_db(db_path)
         try:
@@ -196,7 +205,7 @@ def create_app(settings: Settings) -> FastAPI:
                 FROM activities
                 WHERE date_iso BETWEEN ? AND ?
                 """,
-                (baseline_start, today.isoformat()),
+                (acwr_load_start, today.isoformat()),
             ).fetchall()
         finally:
             conn.close()

@@ -17,6 +17,7 @@ from garmin_hub.analytics import (
     compute_daily_acwr_series,
     compute_daily_readiness_series,
     compute_readiness,
+    has_core_daily_metrics,
     select_latest_vo2_max,
     select_latest_weight,
 )
@@ -141,16 +142,48 @@ def _project_row(row: sqlite3.Row, fields: tuple[str, ...]) -> dict[str, Any]:
     return {key: row[key] for key in fields}
 
 
+def refresh_snapshot_meta(
+    payload: dict[str, Any],
+    *,
+    api_key_expires_at: str = "",
+    stale_after_hours: float = 6.0,
+    now: dt.datetime | None = None,
+    today: dt.date | None = None,
+) -> dict[str, Any]:
+    """Recompute staleness and API key expiry flags on a cached snapshot payload."""
+    current_dt = _utc_now(now)
+    target_today = today if today is not None else (dt.date.today() if now is None else current_dt.date())
+    meta = dict(payload.get("meta") or {})
+    last_sync_dt = _parse_iso_utc(meta.get("last_sync_ok_at"))
+    if last_sync_dt is None:
+        meta["stale"] = True
+        meta["stale_hours"] = None
+    else:
+        stale_hours = round(max(0.0, (current_dt - last_sync_dt).total_seconds() / 3600.0), 2)
+        meta["stale_hours"] = stale_hours
+        meta["stale"] = stale_hours > stale_after_hours
+
+    expires_iso, days_left, key_warning = _compute_key_expiry(
+        api_key_expires_at or str(meta.get("api_key_expires_at") or ""),
+        target_today,
+    )
+    meta["api_key_expires_at"] = expires_iso
+    meta["api_key_days_left"] = days_left
+    meta["api_key_warning"] = key_warning
+    return {**payload, "meta": meta}
+
+
 def build_snapshot(
     conn: sqlite3.Connection,
     *,
     api_key_expires_at: str = "",
     stale_after_hours: float = 6.0,
     now: dt.datetime | None = None,
+    today: dt.date | None = None,
 ) -> dict[str, Any]:
     """Build compact schema v1 garmin.json payload from local SQLite only."""
     current_dt = _utc_now(now)
-    today = current_dt.date()
+    target_today = today if today is not None else (dt.date.today() if now is None else current_dt.date())
     state = get_sync_state(conn)
 
     last_sync_ok_at = state.get("last_sync_ok_at") or None
@@ -165,9 +198,10 @@ def build_snapshot(
         stale_hours = round(max(0.0, (current_dt - last_sync_dt).total_seconds() / 3600.0), 2)
         stale = stale_hours > stale_after_hours
 
-    expires_iso, days_left, key_warning = _compute_key_expiry(api_key_expires_at, today)
+    expires_iso, days_left, key_warning = _compute_key_expiry(api_key_expires_at, target_today)
 
-    earliest_90d = (today - dt.timedelta(days=89)).isoformat()
+    earliest_90d = (target_today - dt.timedelta(days=89)).isoformat()
+    acwr_load_start = (target_today - dt.timedelta(days=89 + 27)).isoformat()
     daily_rows = conn.execute(
         f"""
         SELECT {", ".join(DAILY_SERIES_FIELDS)}
@@ -175,7 +209,7 @@ def build_snapshot(
         WHERE date_iso >= ? AND date_iso <= ?
         ORDER BY date_iso ASC
         """,
-        (earliest_90d, today.isoformat()),
+        (earliest_90d, target_today.isoformat()),
     ).fetchall()
     daily_dicts = [_project_row(row, DAILY_SERIES_FIELDS) for row in daily_rows]
 
@@ -187,7 +221,7 @@ def build_snapshot(
         ORDER BY date_iso DESC
         """
     ).fetchall()
-    vo2_latest = select_latest_vo2_max([dict(row) for row in vo2_rows], today=today)
+    vo2_latest = select_latest_vo2_max([dict(row) for row in vo2_rows], today=target_today)
 
     activity_rows = conn.execute(
         f"""
@@ -199,8 +233,8 @@ def build_snapshot(
     ).fetchall()
     recent_activities = [_project_row(row, ACTIVITY_SNAPSHOT_FIELDS) for row in activity_rows]
 
-    earliest_30d = (today - dt.timedelta(days=29)).isoformat()
-    earliest_7d = (today - dt.timedelta(days=6)).isoformat()
+    earliest_30d = (target_today - dt.timedelta(days=29)).isoformat()
+    earliest_7d = (target_today - dt.timedelta(days=6)).isoformat()
 
     all_activity_loads = conn.execute(
         """
@@ -208,14 +242,14 @@ def build_snapshot(
         FROM activities
         WHERE date_iso >= ? AND date_iso <= ?
         """,
-        (earliest_90d, today.isoformat()),
+        (acwr_load_start, target_today.isoformat()),
     ).fetchall()
     load_dicts = [dict(row) for row in all_activity_loads]
 
-    baselines = compute_baselines(daily_dicts, today=today)
-    readiness_latest = compute_readiness(daily_dicts, load_dicts, today=today, baselines=baselines)
-    acwr_latest = compute_acwr(load_dicts, today=today)
-    weight_latest = select_latest_weight(daily_dicts, today=today)
+    baselines = compute_baselines(daily_dicts, today=target_today)
+    readiness_latest = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
+    acwr_latest = compute_acwr(load_dicts, today=target_today)
+    weight_latest = select_latest_weight(daily_dicts, today=target_today)
 
     readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
     acwr_series = compute_daily_acwr_series(load_dicts, [str(r["date_iso"]) for r in daily_dicts])
@@ -232,7 +266,8 @@ def build_snapshot(
     series_30d = [row for row in enriched_daily if row["date_iso"] >= earliest_30d]
     series_7d = [row for row in enriched_daily if row["date_iso"] >= earliest_7d]
 
-    latest_daily = enriched_daily[-1] if enriched_daily else None
+    core_daily = [row for row in enriched_daily if has_core_daily_metrics(row)]
+    latest_daily = core_daily[-1] if core_daily else (enriched_daily[-1] if enriched_daily else None)
     today_summary: dict[str, Any] = dict(latest_daily) if latest_daily is not None else {}
     today_summary["vo2_max"] = vo2_latest
     today_summary["weight"] = weight_latest

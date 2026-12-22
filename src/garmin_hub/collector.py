@@ -228,7 +228,7 @@ def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
 def reparse_daily_summaries_from_raw(conn: sqlite3.Connection) -> int:
     """Re-apply daily summary normalization over stored raw_snapshots without calling Garmin API."""
     rows = conn.execute(
-        "SELECT fetched_at, payload_json FROM raw_snapshots WHERE endpoint = 'daily_summaries'"
+        "SELECT fetched_at, payload_json FROM raw_snapshots WHERE endpoint = 'daily_summaries' ORDER BY fetched_at ASC"
     ).fetchall()
     updated = 0
     for row in rows:

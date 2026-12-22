@@ -13,11 +13,12 @@ from garmin_hub.analytics import (
     compute_acwr,
     compute_baselines,
     compute_readiness,
+    compute_window_comparison,
     select_latest_vo2_max,
     select_latest_weight,
 )
 from garmin_hub.db import connect_db, init_db, set_sync_state, upsert_daily_metric, upsert_vo2_max
-from garmin_hub.snapshot import SCHEMA_VERSION, build_snapshot, write_snapshot_atomic
+from garmin_hub.snapshot import SCHEMA_VERSION, build_snapshot, refresh_snapshot_meta, write_snapshot_atomic
 
 
 class TestAnalyticsAndSnapshot(unittest.TestCase):
@@ -159,6 +160,67 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertIsNotNone(readiness["score"])
         self.assertEqual(sum(f["weight_pct"] for f in readiness["factors"]), 100)
         self.assertGreaterEqual(readiness["score"], 80)
+
+    def test_weight_only_rows_refresh_meta_timezone_and_window_comparison(self) -> None:
+        today = dt.date(2026, 12, 22)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                # Core day on Dec 21 + newer weight-only row on Dec 22.
+                upsert_daily_metric(conn, "2026-12-21", {"steps": 8000, "resting_hr": 51}, "2026-12-21T20:00:00Z")
+                upsert_daily_metric(conn, "2026-12-22", {"weight_kg": 78.2}, "2026-12-22T08:00:00Z")
+                upsert_daily_metric(conn, "2026-11-22", {"weight_kg": 79.0}, "2026-12-22T08:00:00Z")
+                set_sync_state(conn, "last_sync_ok_at", "2026-12-22T08:00:00Z", "2026-12-22T08:00:00Z")
+                conn.commit()
+
+                # Explicit local today differs from UTC date boundary.
+                snap = build_snapshot(
+                    conn,
+                    api_key_expires_at="2027-01-10",
+                    stale_after_hours=6.0,
+                    now=dt.datetime(2026, 12, 22, 10, 0, tzinfo=dt.UTC),
+                    today=today,
+                )
+                self.assertEqual(snap["today"]["date_iso"], "2026-12-21")
+                self.assertEqual(snap["today"]["steps"], 8000)
+                self.assertEqual(snap["today"]["weight"]["value"], 78.2)
+                self.assertEqual(snap["today"]["weight"]["delta_30d"], -0.8)
+                self.assertEqual(snap["baselines"]["window_counts"]["days_7d"], 1)
+                self.assertFalse(snap["meta"]["stale"])
+
+                refreshed = refresh_snapshot_meta(
+                    snap,
+                    api_key_expires_at="2027-01-10",
+                    stale_after_hours=6.0,
+                    now=dt.datetime(2026, 12, 22, 18, 0, tzinfo=dt.UTC),
+                    today=today,
+                )
+                self.assertTrue(refreshed["meta"]["stale"])
+                self.assertEqual(refreshed["meta"]["stale_hours"], 10.0)
+                self.assertTrue(refreshed["meta"]["api_key_warning"])
+            finally:
+                conn.close()
+
+        # Custom window comparison (14d vs 60d).
+        rows = []
+        for off in range(60):
+            day = today - dt.timedelta(days=off)
+            rows.append(
+                {
+                    "date_iso": day.isoformat(),
+                    "resting_hr": 50 if off < 14 else 54,
+                    "hrv_last_night": 66.0 if off < 14 else 60.0,
+                    "sleep_seconds": 28800 if off < 14 else 25200,
+                }
+            )
+        comp = compute_window_comparison(rows, today=today, window_days=14, baseline_days=60)
+        self.assertEqual(comp["window_days"], 14)
+        self.assertEqual(comp["baseline_days"], 60)
+        self.assertEqual(comp["window_count"], 14)
+        self.assertEqual(comp["baseline_count"], 60)
+        self.assertEqual(comp["rhr_delta"], -4.0)
+        self.assertEqual(comp["sleep_delta_min"], 60.0)
 
 
 if __name__ == "__main__":

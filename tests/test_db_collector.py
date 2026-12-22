@@ -322,6 +322,33 @@ class TestDbAndCollector(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_reparse_daily_summaries_applies_newer_fetched_at_last(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                # Insert newer row first, older row second to verify ORDER BY fetched_at ASC.
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_summaries",
+                    "2026-12-20..2026-12-21",
+                    {"data": [{"calendarDate": "2026-12-21", "movement": {"steps": {"value": 9900}}}]},
+                    "2026-12-21T12:00:00Z",
+                )
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_summaries",
+                    "2026-12-19..2026-12-21",
+                    {"data": [{"calendarDate": "2026-12-21", "movement": {"steps": {"value": 4200}}}]},
+                    "2026-12-21T08:00:00Z",
+                )
+                conn.commit()
+                reparse_daily_summaries_from_raw(conn)
+                row = conn.execute("SELECT steps FROM daily_metrics WHERE date_iso = '2026-12-21'").fetchone()
+                self.assertEqual(row["steps"], 9900)
+            finally:
+                conn.close()
+
     def test_init_db_migrates_legacy_daily_metrics_table(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "legacy.sqlite"

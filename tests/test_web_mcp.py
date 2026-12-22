@@ -285,6 +285,85 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(acts["count"], 1)
                 self.assertEqual(acts["activities"][0]["name"], "Synthetic Easy Run")
 
+                trends_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "garmin_get_trends",
+                            "arguments": {"window_days": 14, "baseline_days": 60},
+                        },
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(trends_resp.status_code, 200)
+                tr = _parse_tool_payload(trends_resp.json())
+                self.assertEqual(tr["comparison"]["window_days"], 14)
+                self.assertEqual(tr["comparison"]["baseline_days"], 60)
+                self.assertEqual(tr["comparison"]["window_count"], 1)
+
+    def test_snapshot_route_recomputes_stale_and_trends_uses_acwr_lookback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            _seed_db(data_dir)
+            # Freeze garmin.json with an old last_sync_ok_at but stale=False.
+            old_ts = "2020-01-01T00:00:00Z"
+            snap_path = data_dir / "garmin.json"
+            frozen = json.loads(snap_path.read_text(encoding="utf-8"))
+            frozen["meta"]["last_sync_ok_at"] = old_ts
+            frozen["meta"]["stale"] = False
+            snap_path.write_text(json.dumps(frozen), encoding="utf-8")
+
+            # Seed activity load 100 days ago (outside 90d baseline, inside 117d ACWR buffer).
+            today = dt.date.today()
+            day_90 = today - dt.timedelta(days=89)
+            day_100 = (today - dt.timedelta(days=100)).isoformat()
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                upsert_daily_metric(conn, day_90.isoformat(), {"steps": 5000}, old_ts)
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "pre-window-1",
+                        "start_time_utc": f"{day_100} 08:00:00",
+                        "start_time_local": f"{day_100} 08:00:00",
+                        "date_iso": day_100,
+                        "activity_type": "running",
+                        "name": "Pre-window Load",
+                        "duration_s": 1800.0,
+                        "distance_m": 5000.0,
+                        "avg_hr": 140.0,
+                        "max_hr": 160.0,
+                        "calories": 300.0,
+                        "elevation_gain_m": 10.0,
+                        "vo2_max": None,
+                        "training_load": 100.0,
+                        "aerobic_te": 2.5,
+                        "anaerobic_te": 0.0,
+                        "diff_body_battery": -5.0,
+                        "raw_json": "{}",
+                    },
+                    old_ts,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            app = create_app(_make_settings(data_dir, mcp_api_key="test-key"))
+            with TestClient(app) as client:
+                snap = client.get("/garmin.json").json()
+                self.assertTrue(snap["meta"]["stale"])
+                self.assertGreater(snap["meta"]["stale_hours"], 100.0)
+
+                trends = client.get("/api/trends?days=90").json()
+                first_day = trends["daily"][0]
+                self.assertEqual(first_day["date_iso"], day_90.isoformat())
+                # Pre-window load at day-100 contributes to chronic window on day-89 (acute=0 -> ACWR=0.0, not None).
+                self.assertEqual(first_day["acwr"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
