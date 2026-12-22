@@ -1,17 +1,23 @@
 # Status — `garmin-hub`
 
-**Active Phase:** Phase 1 Complete (offline verified) — ready for live `sync` and Phase 2
+**Active Phase:** Phase 2 Complete (offline verified) — ready for Docker/Tailscale deploy, Hermes switch, and Phase 3 UI
 
 ## Milestones
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | 0 | Repo scaffold, `.venv`, SDK introspection, live API probe (14/14 ok) | Done (`9054562`) |
-| 1 | Collector, SQLite WAL (`raw_snapshots` + normalized), 3d rolling window, `analytics.py`, atomic `garmin.json`, CLI | Done (offline verified) |
-| 2 | Read-only MCP (`MCPServer` on `/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, Docker Compose, retire `garminmcp.com` | Pending |
+| 1 | Collector (nested `daily_summaries`), SQLite WAL (`raw_snapshots` + normalized), 3d rolling window, `analytics.py`, atomic `garmin.json`, CLI | Done (`1503377`) |
+| 2 | Read-only MCP (`MCPServer` on `/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, `worker`, Docker Compose | Done (offline verified) |
 | 3 | Interactive vendored UI (`Chart.js` + `Alpine.js` + `Lucide`) | Pending |
 | 4 | Provider-agnostic LLM daily brief + `compare-llm` benchmark CLI | Pending |
 | 5 | Automated `sqlite3 .backup` to NAS, optional `03_Health_Medical/Garmin_Trends.md` export, travel context hook | Pending |
+
+## Key Verification Findings
+
+- **Phase 1 live sync (verified locally against Personal API):** `garmin-hub sync --days 4` returned `daily_rows=4`, `vo2_rows=6`, `activity_rows=5`, `raw_rows=9`, `warnings=[]`; produced `data/garmin.sqlite` (176 KB) and `data/garmin.json` (11.6 KB, `schema_version=1`, `stale=false`).
+- **Nested `daily_summaries` schema:** Personal API nests daily fields under `calories.burnedActive`, `stress.avgLevel`, `heartRate.{resting,min,max}Value`, `bodyBattery.{max,min,latest,charged,drained}Value`, `movement.steps`, and `pulseOx.avgValue`; fixed in `collector.py` using `_first_not_none` to preserve valid zero values (commit `1503377`).
+- **Phase 2 offline integration tests:** `14/14 OK` (`0.113s`) covering REST endpoints, fail-closed `503`/`401` Bearer auth on `/mcp`, `initialize`, `tools/list` (all 8 `garmin_*` tools), and `tools/call`.
 
 ## Discovered SDK Surface (Phase 0)
 
@@ -20,7 +26,7 @@
   - `GarminPersonalApiClient(bearer_token, *, timeout=30.0, session=None, activity_types_cache_ttl=172800)` (context manager), plus `.update_bearer_token(bearer_token)`.
   - Key read methods: `get_daily_summaries`, `get_daily_steps`, `get_daily_stress`, `get_daily_body_battery`, `get_daily_heart_rate`, `get_daily_sleep`, `get_daily_sleep_summaries`, `get_daily_hrv`, `get_daily_hrv_summaries`, `get_daily_spo2`, `get_daily_vo2_max`, `get_fitness_age`, `get_weight_measurements`, `get_wellness_activity_summaries`, `search_activities`, `get_activity`, `get_activity_workouts`, `get_activity_types`, `get_heart_rate_zones`, `get_user_profile_settings`.
   - Error classes: `GarminPersonalApiError`, `HttpError`.
-  - Note: in Phase 1/Docker, pass an explicit `bearer_token_cache_file` inside `DATA_DIR` so the cached JWT lives on the mounted volume.
+  - Bearer token cache path is overridden to `DATA_DIR/garmin_bearer_token.json` so the cached JWT stays on the mounted Docker volume.
 - **`mcp==2.4.0`**
   - Breaking v2 rename: `FastMCP` is now `MCPServer` (`from mcp.server.mcpserver import MCPServer`); `mcp.server.fastmcp` does not exist in v2.
   - Streamable HTTP methods present: `streamable_http_app`, `run_streamable_http_async` (also `sse_app`, `run_sse_async`, `run_stdio_async`).
@@ -28,5 +34,6 @@
 
 ## Exact Next Step
 
-1. Run `.venv/bin/garmin-hub sync --days 4` locally against your `.env` to verify real SQLite ingestion and `data/garmin.json` output.
-2. Start Phase 2: FastAPI + `MCPServer` (`/mcp`, Streamable HTTP + `Bearer MCP_API_KEY`) + Docker Compose.
+1. Add `MCP_API_KEY` to `.env`, run `docker compose up -d --build` and `tailscale serve --bg http://127.0.0.1:8080`.
+2. Connect Hermes Agent to `https://<tailnet-host>/mcp` (`Authorization: Bearer <MCP_API_KEY>`), verify queries, then revoke/delete data at `garminmcp.com/data`.
+3. Start Phase 3: interactive vendored web UI (`Chart.js` + `Alpine.js` + `Lucide`).

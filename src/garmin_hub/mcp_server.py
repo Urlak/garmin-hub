@@ -1,0 +1,340 @@
+"""Read-only MCP server (mcp 2.x MCPServer, Streamable HTTP) backed by local SQLite."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
+
+from garmin_hub.analytics import compute_baselines, select_latest_vo2_max
+from garmin_hub.db import connect_db, init_db
+from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot
+
+SLEEP_COLUMNS = (
+    "date_iso",
+    "sleep_seconds",
+    "deep_sleep_seconds",
+    "light_sleep_seconds",
+    "rem_sleep_seconds",
+    "awake_sleep_seconds",
+    "sleep_score",
+    "sleep_start_ts",
+    "sleep_end_ts",
+    "spo2_avg",
+)
+
+RECOVERY_COLUMNS = (
+    "date_iso",
+    "body_battery_high",
+    "body_battery_low",
+    "body_battery_latest",
+    "body_battery_charged",
+    "body_battery_drained",
+    "hrv_last_night",
+    "hrv_weekly_avg",
+    "hrv_status",
+    "resting_hr",
+    "min_hr",
+    "max_hr",
+    "stress_avg",
+)
+
+
+def _clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(high, value))
+
+
+def _parse_iso_date(raw: str | None) -> dt.date | None:
+    if not raw:
+        return None
+    try:
+        return dt.date.fromisoformat(raw[:10])
+    except ValueError as exc:
+        raise ValueError(f"Invalid ISO date {raw!r}; expected YYYY-MM-DD") from exc
+
+
+def _resolve_date_range(
+    start_date: str | None,
+    end_date: str | None,
+    days: int,
+    *,
+    max_days: int = 90,
+) -> tuple[dt.date, dt.date]:
+    end = _parse_iso_date(end_date) or dt.date.today()
+    if start_date:
+        start = _parse_iso_date(start_date)
+        assert start is not None
+        if start > end:
+            raise ValueError(f"start_date ({start}) must be <= end_date ({end})")
+        if (end - start).days + 1 > max_days:
+            start = end - dt.timedelta(days=max_days - 1)
+    else:
+        span = _clamp(days, 1, max_days)
+        start = end - dt.timedelta(days=span - 1)
+    return start, end
+
+
+def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServer:
+    """Create a read-only MCPServer whose tools read exclusively from local SQLite."""
+    mcp = MCPServer(
+        name="garmin-hub",
+        instructions=(
+            "Read-only Garmin Connect health and training metrics from the local SQLite archive. "
+            "Never calls Garmin upstream APIs. All date ranges are bounded to keep context compact."
+        ),
+    )
+
+    @contextmanager
+    def _open_db() -> Generator[Any, None, None]:
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            yield conn
+        finally:
+            conn.close()
+
+    @mcp.tool()
+    def garmin_get_overview() -> dict[str, Any]:
+        """Return sync metadata, key expiry warning, latest daily metrics, VO2 max, baselines, and latest LLM brief."""
+        with _open_db() as conn:
+            snap = build_snapshot(conn, api_key_expires_at=api_key_expires_at)
+        return {
+            "schema_version": snap["schema_version"],
+            "meta": snap["meta"],
+            "today": snap["today"],
+            "baselines": snap["baselines"],
+            "llm_brief": snap["llm_brief"],
+        }
+
+    @mcp.tool()
+    def garmin_get_daily_metrics(
+        start_date: str | None = None,
+        end_date: str | None = None,
+        days: int = 14,
+    ) -> dict[str, Any]:
+        """Return daily health summaries for a date range (bounded to max 90 days)."""
+        start, end = _resolve_date_range(start_date, end_date, days, max_days=90)
+        with _open_db() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {", ".join(DAILY_SERIES_FIELDS)}
+                FROM daily_metrics
+                WHERE date_iso BETWEEN ? AND ?
+                ORDER BY date_iso ASC
+                """,
+                (start.isoformat(), end.isoformat()),
+            ).fetchall()
+        return {
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "count": len(rows),
+            "days": [dict(row) for row in rows],
+        }
+
+    @mcp.tool()
+    def garmin_get_sleep(days: int = 14) -> dict[str, Any]:
+        """Return recent sleep durations, stages, scores, bed/wake times, and regularity (max 90 days)."""
+        start, end = _resolve_date_range(None, None, days, max_days=90)
+        earliest_90d = (end - dt.timedelta(days=89)).isoformat()
+        with _open_db() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {", ".join(SLEEP_COLUMNS)}
+                FROM daily_metrics
+                WHERE date_iso BETWEEN ? AND ?
+                ORDER BY date_iso ASC
+                """,
+                (start.isoformat(), end.isoformat()),
+            ).fetchall()
+            baseline_rows = conn.execute(
+                """
+                SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,
+                       body_battery_high, sleep_start_ts
+                FROM daily_metrics
+                WHERE date_iso BETWEEN ? AND ?
+                """,
+                (earliest_90d, end.isoformat()),
+            ).fetchall()
+        baselines = compute_baselines([dict(r) for r in baseline_rows], today=end)
+        return {
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "count": len(rows),
+            "sleep_regularity_std_min": baselines["sleep_regularity_std_min"],
+            "sleep_delta_min": baselines["sleep_delta_min"],
+            "days": [dict(row) for row in rows],
+        }
+
+    @mcp.tool()
+    def garmin_get_recovery(days: int = 14) -> dict[str, Any]:
+        """Return recent Body Battery, HRV, resting HR, stress, and recovery baselines (max 90 days)."""
+        start, end = _resolve_date_range(None, None, days, max_days=90)
+        earliest_90d = (end - dt.timedelta(days=89)).isoformat()
+        with _open_db() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {", ".join(RECOVERY_COLUMNS)}
+                FROM daily_metrics
+                WHERE date_iso BETWEEN ? AND ?
+                ORDER BY date_iso ASC
+                """,
+                (start.isoformat(), end.isoformat()),
+            ).fetchall()
+            baseline_rows = conn.execute(
+                """
+                SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,
+                       body_battery_high, sleep_start_ts
+                FROM daily_metrics
+                WHERE date_iso BETWEEN ? AND ?
+                """,
+                (earliest_90d, end.isoformat()),
+            ).fetchall()
+        baselines = compute_baselines([dict(r) for r in baseline_rows], today=end)
+        return {
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "count": len(rows),
+            "rhr_delta": baselines["rhr_delta"],
+            "hrv_delta_pct": baselines["hrv_delta_pct"],
+            "medians_7d": baselines["medians_7d"],
+            "medians_28d": baselines["medians_28d"],
+            "days": [dict(row) for row in rows],
+        }
+
+    @mcp.tool()
+    def garmin_get_vo2_max(limit: int = 20) -> dict[str, Any]:
+        """Return the latest VO2 max / fitness age summary and sparse historical readings (max 100)."""
+        bounded_limit = _clamp(limit, 1, 100)
+        with _open_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT date_iso, vo2_max_running, vo2_max_cycling, vo2_max_generic,
+                       fitness_age, achievable_fitness_age, source_endpoint
+                FROM vo2_max_records
+                ORDER BY date_iso DESC
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        records = [dict(row) for row in rows]
+        return {
+            "latest": select_latest_vo2_max(records, today=dt.date.today()),
+            "count": len(records),
+            "records": records,
+        }
+
+    @mcp.tool()
+    def garmin_list_activities(
+        days: int = 30,
+        activity_type: str | None = None,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """List recent workouts from SQLite with optional activity_type filter (max 100 items)."""
+        bounded_days = _clamp(days, 1, 365)
+        bounded_limit = _clamp(limit, 1, 100)
+        start_iso = (dt.date.today() - dt.timedelta(days=bounded_days - 1)).isoformat()
+
+        params: list[Any] = [start_iso]
+        type_clause = ""
+        if activity_type and activity_type.strip():
+            type_clause = "AND LOWER(activity_type) = LOWER(?)"
+            params.append(activity_type.strip())
+        params.append(bounded_limit)
+
+        with _open_db() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}
+                FROM activities
+                WHERE date_iso >= ? {type_clause}
+                ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return {
+            "since": start_iso,
+            "activity_type": activity_type,
+            "count": len(rows),
+            "activities": [dict(row) for row in rows],
+        }
+
+    @mcp.tool()
+    def garmin_get_trends(window_days: int = 7, baseline_days: int = 28) -> dict[str, Any]:
+        """Return deterministic medians, deltas, and sleep regularity comparing recent window to baseline."""
+        bounded_window = _clamp(window_days, 1, 90)
+        bounded_baseline = _clamp(baseline_days, 7, 365)
+        today = dt.date.today()
+        lookback = max(bounded_baseline, bounded_window, 90)
+        start_iso = (today - dt.timedelta(days=lookback - 1)).isoformat()
+
+        with _open_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,
+                       body_battery_high, sleep_start_ts
+                FROM daily_metrics
+                WHERE date_iso BETWEEN ? AND ?
+                ORDER BY date_iso ASC
+                """,
+                (start_iso, today.isoformat()),
+            ).fetchall()
+        row_dicts = [dict(row) for row in rows]
+        baselines = compute_baselines(row_dicts, today=today)
+        return {
+            "window_days": bounded_window,
+            "baseline_days": bounded_baseline,
+            "baselines": baselines,
+        }
+
+    @mcp.tool()
+    def garmin_get_llm_briefs(limit: int = 7) -> dict[str, Any]:
+        """Return recent successful AI daily briefs stored in llm_runs (max 30)."""
+        bounded_limit = _clamp(limit, 1, 30)
+        with _open_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, created_at, window_days, provider, model, summary_json
+                FROM llm_runs
+                WHERE status = 'ok' AND summary_json IS NOT NULL
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+        briefs: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                summary = json.loads(row["summary_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            briefs.append(
+                {
+                    "id": row["id"],
+                    "created_at": row["created_at"],
+                    "window_days": row["window_days"],
+                    "provider": row["provider"],
+                    "model": row["model"],
+                    "summary": summary,
+                }
+            )
+        return {"count": len(briefs), "briefs": briefs}
+
+    return mcp
+
+
+def create_mcp_http_app(mcp_server: MCPServer) -> Starlette:
+    """Build stateless Streamable HTTP Starlette app mounted at /mcp."""
+    return mcp_server.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )

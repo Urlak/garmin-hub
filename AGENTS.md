@@ -3,6 +3,7 @@
 **garmin-hub** — self-hosted Garmin Connect Personal API collector, SQLite archive, atomic `garmin.json` snapshot, interactive web dashboard, LLM daily brief, and read-only MCP server for Hermes Agent inside Tailscale.
 
 - **Status & roadmap:** `docs/STATUS.md`
+- **Architecture:** `docs/ARCHITECTURE.md`
 
 ## Tech Stack & Invariants
 - **Runtime:** Python 3.12+ (`src/` layout, editable `.venv`).
@@ -12,6 +13,11 @@
 - **Zero PII in code, tests, or git:** never commit `.env`, `data/`, `*.sqlite*`, or real health payloads. Probe commands print structural metadata only (types, keys, counts).
 - **No side effects on import:** load `.env` and validate config at CLI/server entrypoints only.
 
+## Contracts
+- **SQLite (`data/garmin.sqlite`, WAL):** 6 tables (`raw_snapshots`, `daily_metrics`, `vo2_max_records`, `activities`, `llm_runs`, `sync_state`). Partial endpoint updates use `COALESCE` so fields are never clobbered.
+- **Snapshot (`data/garmin.json`, schema v1):** atomic write (`tmp` → `os.replace`) containing `meta` (`stale`, `api_key_warning`), `today` (+ `vo2_max`), `baselines`, `series` (`last_7d`, `last_30d`), `recent_activities`, `llm_brief`.
+- **HTTP & MCP (`web.py`, `mcp_server.py`):** `GET /health`, `GET /garmin.json`, `GET /api/trends?days=1..365`, and `POST /mcp` (`mcp==2.4.0` `MCPServer`, stateless Streamable HTTP, 8 read-only bounded tools). `/mcp` fails closed (`503` if `MCP_API_KEY` unset, `401` on bad/missing `Authorization: Bearer`).
+
 ## Commands
 - **Tests (offline):** `.venv/bin/python -m unittest discover -s tests -v`
 - **SDK introspection (offline):** `.venv/bin/garmin-hub probe --list-methods`
@@ -20,3 +26,6 @@
 - **Chunked historical backfill (<= 28d slices):** `.venv/bin/garmin-hub backfill --days 60`
 - **Rebuild `data/garmin.json` offline:** `.venv/bin/garmin-hub snapshot`
 - **Atomic SQLite backup:** `.venv/bin/garmin-hub backup --dest /path/to/backup.sqlite`
+- **Run API + read-only MCP (`/mcp`):** `.venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080`
+- **Run scheduled sync worker:** `.venv/bin/garmin-hub worker [--interval-minutes N] [--days 4] [--once]`
+- **Docker Compose:** `docker compose up -d --build` (binds `127.0.0.1:8080` only; expose via `tailscale serve`)

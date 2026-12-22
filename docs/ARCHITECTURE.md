@@ -1,0 +1,99 @@
+# Architecture — `garmin-hub`
+
+Self-hosted Garmin Connect Personal API hub inside Tailscale. Single API client writes immutable raw payloads and normalized metrics into SQLite WAL; REST endpoints, the read-only MCP server, and planned UI/LLM consumers read exclusively from local storage.
+
+## Overview
+
+```mermaid
+flowchart LR
+    subgraph ext["External API"]
+        garmin(["Garmin Personal API\nOfficial read-only"])
+    end
+
+    subgraph ingest["Ingestion (Implemented)"]
+        worker["worker / collector.py\n4d sync + backfill"]
+    end
+
+    subgraph storage["Local Storage (./data)"]
+        db[("garmin.sqlite\n6 WAL tables")]
+        snap["garmin.json\nAtomic schema v1"]
+    end
+
+    subgraph serving["Serving Layer"]
+        api["web.py + mcp_server.py\nFastAPI + Bearer /mcp"]
+        llm["llm.py (Phase 4)\nDaily brief analyzer"]
+    end
+
+    subgraph consumers["Consumers"]
+        hermes(["Hermes / Antigravity\nMCP Client"])
+        ui["Web Dashboard (Ph.3)\nChart.js + Alpine"]
+        obsidian(["Obsidian Vault (Ph.5)\nGarmin_Trends.md"])
+    end
+
+    subgraph legend["Legend"]
+        l1["Implemented"] --> l2["Active flow"]
+        l2 -.-> l3["Planned"]
+    end
+
+    garmin -->|"4d / 28d chunks"| worker
+    worker -->|"upsert raw+norm"| db
+    worker -->|"atomic replace"| snap
+    db -->|"read trends"| api
+    snap -->|"serve snapshot"| api
+    db -.->|"compact deltas"| llm
+    api -->|"Bearer /mcp"| hermes
+    api -.->|"HTTPS tailnet"| ui
+    llm -.->|"brief card"| ui
+    db -.->|"read-only export"| obsidian
+
+    classDef planned stroke-dasharray: 5 5
+    class llm,ui,obsidian,l3 planned
+```
+
+> **Note:** In Phase 4, `llm.py` will also persist run metrics and brief JSON into the `llm_runs` table inside `garmin.sqlite`, after which `snapshot.py` includes the latest brief in `garmin.json`. `.env` loading and Bearer token checks happen at entrypoints/middleware and are omitted from the overview diagram.
+
+## Module Boundaries
+
+| Module | Role | External I/O |
+| :--- | :--- | :--- |
+| `config.py` | Frozen `Settings` dataclass and `load_settings()` / `require_garmin_api_key()` | Reads `.env` and `os.environ` only when called at entrypoints |
+| `probe.py` | Offline SDK introspection (`list_sdk_capabilities`) and PII-free live shape probe (`run_live_probe`) | Garmin API only in live mode; prints structure only |
+| `db.py` | SQLite WAL connection, idempotent DDL, `COALESCE` upserts, `sync_state`, atomic `backup_db()` | Local SQLite file (`./data/garmin.sqlite`) |
+| `garmin_client.py` | Single `GarminClientWrapper` around `garmin-connect-personal-api-python` (`401` force-refresh + `429/5xx` backoff) | Garmin Connect Personal API + token cache in `DATA_DIR` |
+| `collector.py` | `sync_window`, `sync_recent` (4d), chunked `backfill` (28d); handles nested `daily_summaries` and sparse `vo2_max` | Calls injected client, writes SQLite |
+| `analytics.py` | Pure deterministic `compute_baselines()` (`7d/28d/90d` medians, deltas, midnight-wrapped sleep regularity) and `select_latest_vo2_max()` | None (pure functions) |
+| `snapshot.py` | `build_snapshot()` (schema v1) and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
+| `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 8 bounded tools | Opens short-lived SQLite connection per tool call |
+| `web.py` | FastAPI app (`/health`, `/garmin.json`, `/api/trends`, `/`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` |
+| `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot`, `backup`, `serve`, `worker` (`SIGTERM`/`SIGINT` clean exit) | Dispatches to modules above |
+
+## Data & API Contracts
+
+### SQLite Schema (`data/garmin.sqlite`, WAL mode)
+- `raw_snapshots(endpoint, date_iso, fetched_at, payload_json)` — immutable raw Personal API responses keyed by `(endpoint, date_iso)`.
+- `daily_metrics(date_iso PK, ...)` — daily steps, calories (`active_kcal`), HR (`resting_hr`, `min_hr`, `max_hr`), Body Battery (`high`, `low`, `latest`, `charged`, `drained`), `stress_avg`, sleep stages/score/timestamps, HRV (`last_night`, `weekly_avg`, `status`), `spo2_avg`, `updated_at`. Merged via `COALESCE(excluded.col, existing.col)`.
+- `vo2_max_records(date_iso PK, ...)` — sparse `vo2_max_running`, `vo2_max_cycling`, `vo2_max_generic`, `fitness_age`, `achievable_fitness_age`, `source_endpoint`, `updated_at`. Merged via `COALESCE`.
+- `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
+- `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
+- `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`.
+
+### Snapshot (`data/garmin.json`, schema v1)
+- `schema_version`: `1`
+- `meta`: `generated_at`, `last_sync_ok_at`, `last_attempt_at`, `stale`, `stale_hours`, `last_error`, `api_key_expires_at`, `api_key_days_left`, `api_key_warning` (`< 30` days).
+- `today`: latest `daily_metrics` row + `vo2_max` (`value`, `sport`, `recorded_date`, `days_ago`, `fitness_age`, `achievable_fitness_age`).
+- `baselines`: `window_counts`, `medians_7d`, `medians_28d`, `medians_90d`, `rhr_delta`, `hrv_delta_pct`, `sleep_delta_min`, `steps_7d_avg`, `sleep_regularity_std_min`.
+- `series`: `last_7d[]`, `last_30d[]`.
+- `recent_activities`: up to 10 latest workouts.
+- `llm_brief`: latest successful `llm_runs` summary or `null`.
+
+### HTTP & MCP Interface
+- `GET /health` — liveness, `db_exists`, `snapshot_exists`, `stale`, `last_sync_ok_at`, `mcp_configured`.
+- `GET /garmin.json` — serves `data/garmin.json` (or builds on demand) with `Cache-Control: no-store`.
+- `GET /api/trends?days=30` — clamped `1..365`; returns `daily`, `vo2_max`, and `baselines`.
+- `POST /mcp` — Streamable HTTP (`stateless_http=True`, `json_response=True`). Protected by `BearerAuthMiddleware`: returns `503` if `MCP_API_KEY` is unset (fail closed), `401` with `WWW-Authenticate: Bearer` on invalid/missing token. Mounted last at `/` to avoid `307` redirects.
+  - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`.
+
+## Deployment & Security Boundary
+- **Docker Compose:** two containers from one `python:3.12-slim` image (`web` bound to `127.0.0.1:8080`, `worker` running `garmin-hub worker`), sharing `./data:/app/data`.
+- **Network:** expose only inside Tailscale via `tailscale serve --bg http://127.0.0.1:8080` (no public ports).
+- **Portability:** migrating from Mac/Synology DS220+ to HP ProDesk 600 G6 Mini requires copying `.env` and `./data/` and running `docker compose up -d --build`.
