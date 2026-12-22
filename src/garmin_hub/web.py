@@ -23,6 +23,7 @@ from garmin_hub.analytics import (
     compute_daily_acwr_series,
     compute_daily_readiness_series,
     compute_readiness,
+    enrich_activity,
     select_latest_weight,
 )
 from garmin_hub.config import Settings
@@ -256,7 +257,7 @@ def create_app(settings: Settings) -> FastAPI:
             init_db(conn)
             rows = conn.execute(
                 f"""
-                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}
+                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
                 FROM activities
                 WHERE date_iso >= ? {type_clause}
                 ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
@@ -269,7 +270,7 @@ def create_app(settings: Settings) -> FastAPI:
         return {
             "since": since,
             "count": len(rows),
-            "activities": [dict(row) for row in rows],
+            "activities": [enrich_activity(dict(row)) for row in rows],
         }
 
     @app.get("/api/briefs")

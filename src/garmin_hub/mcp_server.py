@@ -13,7 +13,12 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
-from garmin_hub.analytics import compute_baselines, compute_window_comparison, select_latest_vo2_max
+from garmin_hub.analytics import (
+    compute_baselines,
+    compute_window_comparison,
+    enrich_activity,
+    select_latest_vo2_max,
+)
 from garmin_hub.db import connect_db, init_db
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot
 
@@ -251,7 +256,7 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
         with _open_db() as conn:
             rows = conn.execute(
                 f"""
-                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}
+                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
                 FROM activities
                 WHERE date_iso >= ? {type_clause}
                 ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
@@ -263,7 +268,7 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
             "since": start_iso,
             "activity_type": activity_type,
             "count": len(rows),
-            "activities": [dict(row) for row in rows],
+            "activities": [enrich_activity(dict(row)) for row in rows],
         }
 
     @mcp.tool()

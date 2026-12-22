@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+import math
 import statistics
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -517,3 +519,195 @@ def compute_daily_readiness_series(
             load_totals=load_totals,
         )["score"]
     return out
+
+
+TRAINING_EFFECT_LABELS = {
+    "RECOVERY": "Recovery",
+    "AEROBIC_BASE": "Aerobic base",
+    "TEMPO": "Tempo",
+    "LACTATE_THRESHOLD": "Threshold",
+    "VO2MAX": "VO2 max",
+    "ANAEROBIC_CAPACITY": "Anaerobic",
+    "SPEED": "Speed",
+    "FLEXIBILITY": "Mobility",
+}
+
+WALKING_TYPES = frozenset({"walking", "hiking", "casual_walking", "speed_walking"})
+ENDURANCE_TYPES = frozenset({"running", "trail_running", "treadmill_running", "cycling", "indoor_cycling", "virtual_ride", "gravel_cycling", "mountain_biking", "road_biking"})
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    radius_m = 6_371_000.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    return 2.0 * radius_m * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _humanize_training_effect(raw_label: Any) -> str | None:
+    if not isinstance(raw_label, str):
+        return None
+    cleaned = raw_label.strip().upper()
+    if not cleaned or cleaned in ("UNKNOWN", "NONE", "NULL"):
+        return None
+    if cleaned in TRAINING_EFFECT_LABELS:
+        return TRAINING_EFFECT_LABELS[cleaned]
+    return cleaned.replace("_", " ").capitalize()
+
+
+def _extract_hr_zones(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw_secs: list[tuple[int, float]] = []
+    for zone in range(1, 6):
+        val = _as_float(raw.get(f"hrTimeInZone_{zone}"))
+        if val is not None and val > 0:
+            raw_secs.append((zone, val))
+    total = sum(sec for _, sec in raw_secs)
+    if total <= 0:
+        return []
+    zones: list[dict[str, Any]] = []
+    for zone, sec in raw_secs:
+        pct = max(1, int(round((sec / total) * 100.0)))
+        zones.append({"zone": zone, "label": f"Z{zone}", "seconds": int(round(sec)), "pct": pct})
+    return zones
+
+
+def _classify_activity(
+    activity_type: str | None,
+    *,
+    distance_m: float | None,
+    elevation_gain_m: float | None,
+    moving_ratio: float | None,
+    avg_speed_kmh: float | None,
+    hr_zones: Sequence[Mapping[str, Any]],
+    training_effect_label: str | None,
+) -> str | None:
+    kind = (activity_type or "").strip().lower()
+    zone_pct = {int(z["zone"]): int(z["pct"]) for z in hr_zones}
+    z2_plus = sum(zone_pct.get(z, 0) for z in range(2, 6))
+
+    if kind in WALKING_TYPES:
+        if distance_m and distance_m >= 500 and elevation_gain_m is not None:
+            gain_per_km = elevation_gain_m / (distance_m / 1000.0)
+            if gain_per_km >= 50.0:
+                return "Hike" if kind == "hiking" else "Hilly walk"
+        if (moving_ratio is not None and moving_ratio < 0.75) or (avg_speed_kmh is not None and avg_speed_kmh < 3.5):
+            return "Leisure stroll"
+        if (avg_speed_kmh is not None and avg_speed_kmh >= 5.0) or z2_plus >= 25:
+            return "Brisk walk"
+        return "Casual walk"
+
+    if kind in ENDURANCE_TYPES:
+        if training_effect_label:
+            return training_effect_label
+        if zone_pct.get(4, 0) + zone_pct.get(5, 0) >= 20:
+            return "Threshold"
+        if zone_pct.get(3, 0) >= 30:
+            return "Tempo"
+        if zone_pct.get(2, 0) >= 40:
+            return "Aerobic base"
+        return "Easy" if hr_zones else None
+
+    return training_effect_label
+
+
+def enrich_activity(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Derive human-readable activity analytics purely locally from raw_json (omits raw_json & GPS)."""
+    base = {k: v for k, v in row.items() if k != "raw_json"}
+    raw_text = row.get("raw_json")
+    raw: dict[str, Any] = {}
+    if isinstance(raw_text, str) and raw_text.strip():
+        try:
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, dict):
+                raw = parsed
+        except (TypeError, json.JSONDecodeError):
+            raw = {}
+
+    distance_m = _as_float(base.get("distance_m"))
+    duration_s = _as_float(base.get("duration_s"))
+    elevation_gain_m = _as_float(base.get("elevation_gain_m"))
+
+    moving_duration_s = _as_float(raw.get("movingDuration"))
+    elapsed_duration_s = _as_float(raw.get("elapsedDuration"))
+    if elapsed_duration_s is None:
+        elapsed_duration_s = duration_s
+
+    moving_ratio: float | None = None
+    if moving_duration_s is not None and elapsed_duration_s and elapsed_duration_s > 0:
+        moving_ratio = round(max(0.0, min(1.0, moving_duration_s / elapsed_duration_s)), 2)
+
+    avg_speed_mps = _as_float(raw.get("averageSpeed"))
+    if avg_speed_mps is None and distance_m is not None:
+        denom = moving_duration_s if (moving_duration_s and moving_duration_s > 0) else duration_s
+        if denom and denom > 0:
+            avg_speed_mps = distance_m / denom
+
+    avg_speed_kmh = round(avg_speed_mps * 3.6, 1) if (avg_speed_mps is not None and avg_speed_mps > 0) else None
+    avg_pace_sec_per_km = (
+        int(round(1000.0 / avg_speed_mps)) if (avg_speed_mps is not None and avg_speed_mps > 0.2) else None
+    )
+
+    hr_zones = _extract_hr_zones(raw)
+    training_effect_label = _humanize_training_effect(raw.get("trainingEffectLabel"))
+
+    steps_raw = _as_float(raw.get("steps"))
+    steps = int(round(steps_raw)) if steps_raw is not None and steps_raw > 0 else None
+    elevation_loss_m = _as_float(raw.get("elevationLoss"))
+    cadence_raw = _as_float(raw.get("averageRunningCadenceInStepsPerMinute"))
+    cadence_spm = int(round(cadence_raw)) if cadence_raw is not None and cadence_raw > 0 else None
+    stride_raw = _as_float(raw.get("avgStrideLength"))
+    stride_length_cm: float | None = None
+    if stride_raw is not None and stride_raw > 0:
+        stride_length_cm = round(stride_raw * 100.0, 1) if stride_raw < 5.0 else round(stride_raw, 1)
+    water_raw = _as_float(raw.get("waterEstimated"))
+    water_ml = int(round(water_raw)) if water_raw is not None and water_raw > 0 else None
+    moderate_raw = _as_float(raw.get("moderateIntensityMinutes"))
+    moderate_min = int(round(moderate_raw)) if moderate_raw is not None and moderate_raw > 0 else None
+    vigorous_raw = _as_float(raw.get("vigorousIntensityMinutes"))
+    vigorous_min = int(round(vigorous_raw)) if vigorous_raw is not None and vigorous_raw > 0 else None
+
+    route_shape: str | None = None
+    start_lat = _as_float(raw.get("startLatitude"))
+    start_lon = _as_float(raw.get("startLongitude"))
+    end_lat = _as_float(raw.get("endLatitude"))
+    end_lon = _as_float(raw.get("endLongitude"))
+    if (
+        distance_m is not None
+        and distance_m >= 300.0
+        and None not in (start_lat, start_lon, end_lat, end_lon)
+    ):
+        assert start_lat is not None and start_lon is not None and end_lat is not None and end_lon is not None
+        gap_m = _haversine_m(start_lat, start_lon, end_lat, end_lon)
+        route_shape = "Loop" if gap_m < 150.0 else "Point-to-point"
+
+    effort_tag = _classify_activity(
+        base.get("activity_type"),
+        distance_m=distance_m,
+        elevation_gain_m=elevation_gain_m,
+        moving_ratio=moving_ratio,
+        avg_speed_kmh=avg_speed_kmh,
+        hr_zones=hr_zones,
+        training_effect_label=training_effect_label,
+    )
+
+    return {
+        **base,
+        "moving_duration_s": round(moving_duration_s, 1) if moving_duration_s is not None else None,
+        "elapsed_duration_s": round(elapsed_duration_s, 1) if elapsed_duration_s is not None else None,
+        "moving_ratio": moving_ratio,
+        "avg_speed_kmh": avg_speed_kmh,
+        "avg_pace_sec_per_km": avg_pace_sec_per_km,
+        "hr_zones": hr_zones,
+        "steps": steps,
+        "elevation_loss_m": round(elevation_loss_m, 1) if elevation_loss_m is not None else None,
+        "cadence_spm": cadence_spm,
+        "stride_length_cm": stride_length_cm,
+        "water_ml": water_ml,
+        "moderate_min": moderate_min,
+        "vigorous_min": vigorous_min,
+        "training_effect_label": training_effect_label,
+        "route_shape": route_shape,
+        "effort_tag": effort_tag,
+    }

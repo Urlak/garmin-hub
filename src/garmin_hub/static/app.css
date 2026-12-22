@@ -24,6 +24,11 @@
   --c-vo2: #2dd48f;
   --c-hrv: #818cf8;
   --c-load: #f5b942;
+  --z1: #64748b;
+  --z2: #38bdf8;
+  --z3: #2dd48f;
+  --z4: #f5b942;
+  --z5: #f45b69;
   --radius-lg: 16px;
   --radius-md: 12px;
   --radius-sm: 8px;
@@ -53,6 +58,11 @@ body.theme-light {
   --c-vo2: #059669;
   --c-hrv: #4f46e5;
   --c-load: #d97706;
+  --z1: #64748b;
+  --z2: #0284c7;
+  --z3: #059669;
+  --z4: #d97706;
+  --z5: #e11d48;
 }
 
 *, *::before, *::after {
@@ -768,6 +778,95 @@ button {
   border-top: 1px solid var(--border);
 }
 
+.activity-card-v2 {
+  overflow: hidden;
+}
+
+.activity-main-btn {
+  width: 100%;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  transition: background-color 0.14s ease;
+}
+
+.activity-main-btn:hover {
+  background: var(--card-elev);
+}
+
+.activity-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.activity-chevron {
+  font-size: 15px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.effort-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--primary);
+}
+
+.route-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.activity-metrics-v2 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.zone-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.zone-bar {
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--border);
+}
+
+.zone-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.activity-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--card-elev);
+}
+
 .brief-card {
   padding: 14px;
   display: flex;
@@ -834,6 +933,14 @@ button {
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+  }
+
+  .activity-metrics-v2 {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .activity-details {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .activity-metrics {

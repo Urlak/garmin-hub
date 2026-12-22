@@ -14,6 +14,7 @@ from garmin_hub.analytics import (
     compute_baselines,
     compute_readiness,
     compute_window_comparison,
+    enrich_activity,
     select_latest_vo2_max,
     select_latest_weight,
 )
@@ -230,6 +231,93 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(comp["baseline_count"], 60)
         self.assertEqual(comp["rhr_delta"], -4.0)
         self.assertEqual(comp["sleep_delta_min"], 60.0)
+
+    def test_enrich_activity_walk_run_route_shape_and_empty_fallback(self) -> None:
+        stroll = enrich_activity(
+            {
+                "activity_id": "1",
+                "activity_type": "walking",
+                "distance_m": 4300.0,
+                "duration_s": 9240.0,
+                "elevation_gain_m": 12.0,
+                "raw_json": json.dumps(
+                    {
+                        "movingDuration": 4800.0,
+                        "elapsedDuration": 9240.0,
+                        "averageSpeed": 0.9,
+                        "hrTimeInZone_1": 900.0,
+                        "hrTimeInZone_2": 100.0,
+                        "steps": 5800,
+                        "elevationLoss": 11.0,
+                        "averageRunningCadenceInStepsPerMinute": 92.0,
+                        "avgStrideLength": 0.74,
+                        "waterEstimated": 320.0,
+                        "startLatitude": 30.0000,
+                        "startLongitude": -81.0000,
+                        "endLatitude": 30.0005,
+                        "endLongitude": -81.0004,
+                    }
+                ),
+            }
+        )
+        self.assertEqual(stroll["effort_tag"], "Leisure stroll")
+        self.assertEqual(stroll["route_shape"], "Loop")
+        self.assertEqual(stroll["avg_speed_kmh"], 3.2)
+        self.assertEqual(stroll["steps"], 5800)
+        self.assertEqual(stroll["stride_length_cm"], 74.0)
+        self.assertEqual(stroll["water_ml"], 320)
+        self.assertEqual([z["label"] for z in stroll["hr_zones"]], ["Z1", "Z2"])
+        self.assertEqual(stroll["hr_zones"][0]["pct"], 90)
+        self.assertNotIn("raw_json", stroll)
+        self.assertNotIn("startLatitude", stroll)
+
+        brisk = enrich_activity(
+            {
+                "activity_id": "2",
+                "activity_type": "walking",
+                "distance_m": 3200.0,
+                "duration_s": 2100.0,
+                "elevation_gain_m": 10.0,
+                "raw_json": json.dumps(
+                    {
+                        "movingDuration": 2050.0,
+                        "elapsedDuration": 2100.0,
+                        "averageSpeed": 1.5,
+                        "startLatitude": 30.0000,
+                        "startLongitude": -81.0000,
+                        "endLatitude": 30.0250,
+                        "endLongitude": -81.0000,
+                    }
+                ),
+            }
+        )
+        self.assertEqual(brisk["effort_tag"], "Brisk walk")
+        self.assertEqual(brisk["route_shape"], "Point-to-point")
+
+        run = enrich_activity(
+            {
+                "activity_id": "3",
+                "activity_type": "running",
+                "distance_m": 8000.0,
+                "duration_s": 2400.0,
+                "elevation_gain_m": 35.0,
+                "raw_json": json.dumps(
+                    {
+                        "movingDuration": 2380.0,
+                        "elapsedDuration": 2400.0,
+                        "averageSpeed": 3.33,
+                        "trainingEffectLabel": "TEMPO",
+                    }
+                ),
+            }
+        )
+        self.assertEqual(run["effort_tag"], "Tempo")
+        self.assertIsNotNone(run["avg_pace_sec_per_km"])
+
+        empty = enrich_activity({"activity_id": "4", "activity_type": "strength", "raw_json": "{}"})
+        self.assertEqual(empty["hr_zones"], [])
+        self.assertIsNone(empty["route_shape"])
+        self.assertNotIn("raw_json", empty)
 
 
 if __name__ == "__main__":

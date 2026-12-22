@@ -102,7 +102,16 @@ def _seed_db(data_dir: Path) -> None:
                 "aerobic_te": 2.9,
                 "anaerobic_te": 0.2,
                 "diff_body_battery": -8.0,
-                "raw_json": "{}",
+                "raw_json": json.dumps(
+                    {
+                        "movingDuration": 1780.0,
+                        "elapsedDuration": 1800.0,
+                        "averageSpeed": 2.8,
+                        "hrTimeInZone_1": 300.0,
+                        "hrTimeInZone_2": 1200.0,
+                        "trainingEffectLabel": "AEROBIC_BASE",
+                    }
+                ),
             },
             now_iso,
         )
@@ -159,7 +168,13 @@ class TestWebAndMcp(unittest.TestCase):
 
                 acts_resp = client.get("/api/activities?days=30")
                 self.assertEqual(acts_resp.status_code, 200)
-                self.assertEqual(acts_resp.json()["count"], 1)
+                act_payload = acts_resp.json()
+                self.assertEqual(act_payload["count"], 1)
+                first_act = act_payload["activities"][0]
+                self.assertEqual(first_act["effort_tag"], "Aerobic base")
+                self.assertAlmostEqual(first_act["avg_speed_kmh"], 10.1, places=1)
+                self.assertEqual(len(first_act["hr_zones"]), 2)
+                self.assertNotIn("raw_json", first_act)
 
                 briefs_resp = client.get("/api/briefs?limit=5")
                 self.assertEqual(briefs_resp.status_code, 200)
@@ -286,6 +301,8 @@ class TestWebAndMcp(unittest.TestCase):
                 acts = _parse_tool_payload(act_resp.json())
                 self.assertEqual(acts["count"], 1)
                 self.assertEqual(acts["activities"][0]["name"], "Synthetic Easy Run")
+                self.assertEqual(acts["activities"][0]["effort_tag"], "Aerobic base")
+                self.assertNotIn("raw_json", acts["activities"][0])
 
                 trends_resp = client.post(
                     "/mcp",
@@ -346,7 +363,16 @@ class TestWebAndMcp(unittest.TestCase):
                         "aerobic_te": 2.5,
                         "anaerobic_te": 0.0,
                         "diff_body_battery": -5.0,
-                        "raw_json": "{}",
+                        "raw_json": json.dumps(
+                    {
+                        "movingDuration": 1780.0,
+                        "elapsedDuration": 1800.0,
+                        "averageSpeed": 2.8,
+                        "hrTimeInZone_1": 300.0,
+                        "hrTimeInZone_2": 1200.0,
+                        "trainingEffectLabel": "AEROBIC_BASE",
+                    }
+                ),
                     },
                     old_ts,
                 )

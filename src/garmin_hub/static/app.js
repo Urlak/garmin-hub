@@ -95,6 +95,7 @@ function garminHub() {
     activities: [],
     activityTypes: ['All'],
     activityFilter: 'All',
+    expandedActivityId: null,
     briefs: [],
     dailyRings: [],
     trendPills: [],
@@ -249,6 +250,73 @@ function garminHub() {
     filteredActivities() {
       if (this.activityFilter === 'All') return this.activities;
       return this.activities.filter((a) => a.activity_type === this.activityFilter);
+    },
+
+    toggleActivity(id) {
+      this.expandedActivityId = this.expandedActivityId === id ? null : id;
+    },
+
+    isRunning(a) {
+      return typeof a.activity_type === 'string' && a.activity_type.toLowerCase().includes('run');
+    },
+
+    hasPauseTime(a) {
+      return a.moving_duration_s !== null && a.moving_duration_s !== undefined
+        && a.moving_ratio !== null && a.moving_ratio !== undefined && a.moving_ratio < 0.9;
+    },
+
+    fmtMovingTotal(a) {
+      if (this.hasPauseTime(a)) {
+        const total = a.elapsed_duration_s || a.duration_s;
+        return `${this.fmtDuration(a.moving_duration_s)} / ${this.fmtDuration(total)}`;
+      }
+      return this.fmtDuration(a.moving_duration_s || a.duration_s);
+    },
+
+    fmtSpeedOrPace(a) {
+      if (this.isRunning(a) && a.avg_pace_sec_per_km) {
+        const mins = Math.floor(a.avg_pace_sec_per_km / 60);
+        const secs = String(a.avg_pace_sec_per_km % 60).padStart(2, '0');
+        return `${mins}:${secs} /km`;
+      }
+      if (a.avg_speed_kmh !== null && a.avg_speed_kmh !== undefined) {
+        return `${Number(a.avg_speed_kmh).toFixed(1)} km/h`;
+      }
+      return '—';
+    },
+
+    zoneColor(zone) {
+      const map = { 1: 'var(--z1)', 2: 'var(--z2)', 3: 'var(--z3)', 4: 'var(--z4)', 5: 'var(--z5)' };
+      return map[zone] || 'var(--z1)';
+    },
+
+    fmtEnergyDrain(val) {
+      if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+      const n = Math.round(Number(val));
+      if (n < 0) return `−${Math.abs(n)} pts`;
+      if (n > 0) return `+${n} pts`;
+      return '0 pts';
+    },
+
+    fmtElevation(gain, loss) {
+      const hasGain = gain !== null && gain !== undefined;
+      const hasLoss = loss !== null && loss !== undefined;
+      if (!hasGain && !hasLoss) return '—';
+      return `+${hasGain ? Math.round(gain) : 0} / −${hasLoss ? Math.round(loss) : 0} m`;
+    },
+
+    fmtLoadEffect(a) {
+      const load = a.training_load !== null && a.training_load !== undefined ? Math.round(Number(a.training_load)) : null;
+      if (load === null && !a.training_effect_label) return '—';
+      if (load !== null && a.training_effect_label) return `${load} · ${a.training_effect_label}`;
+      return load !== null ? String(load) : a.training_effect_label;
+    },
+
+    fmtCadenceStride(a) {
+      const parts = [];
+      if (a.cadence_spm) parts.push(`${a.cadence_spm} spm`);
+      if (a.stride_length_cm) parts.push(`${a.stride_length_cm} cm`);
+      return parts.length ? parts.join(' · ') : '—';
     },
 
     headerSubtitle() {

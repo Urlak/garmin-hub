@@ -265,20 +265,87 @@
       <div class="card empty-state" x-show="filteredActivities().length === 0">No activities found in the last 90 days.</div>
 
       <template x-for="a in filteredActivities()" :key="a.activity_id">
-        <article class="card activity-card">
-          <div>
-            <div class="activity-top">
-              <span class="type-chip" x-text="formatActivityType(a.activity_type || 'other')"></span>
-              <span class="meta-label tabular-nums" x-text="a.start_time_local ? a.start_time_local.slice(0, 16) : (a.date_iso || '')"></span>
+        <article class="card activity-card-v2">
+          <button class="activity-main-btn" @click="toggleActivity(a.activity_id)" :aria-expanded="expandedActivityId === a.activity_id">
+            <div class="activity-head-row">
+              <div style="min-width:0;">
+                <div class="activity-top">
+                  <span class="type-chip" x-text="formatActivityType(a.activity_type || 'other')"></span>
+                  <span class="effort-chip" x-show="a.effort_tag" x-text="a.effort_tag"></span>
+                  <span class="route-chip" x-show="a.route_shape" x-text="a.route_shape"></span>
+                  <span class="meta-label tabular-nums" x-text="a.start_time_local ? a.start_time_local.slice(0, 16) : (a.date_iso || '')"></span>
+                </div>
+                <div class="activity-name" x-text="a.name || 'Workout'"></div>
+              </div>
+              <span class="meta-label activity-chevron" x-text="expandedActivityId === a.activity_id ? '▴' : '▾'" aria-hidden="true"></span>
             </div>
-            <div class="activity-name" x-text="a.name || 'Workout'"></div>
-          </div>
-          <div class="activity-metrics tabular-nums">
-            <div><div class="meta-label">Time</div><div class="stat-val" x-text="fmtDuration(a.duration_s)"></div></div>
-            <div><div class="meta-label">Dist.</div><div class="stat-val" x-text="fmtDistance(a.distance_m)"></div></div>
-            <div><div class="meta-label">HR</div><div class="stat-val" x-text="fmtHrPair(a.avg_hr, a.max_hr)"></div></div>
-            <div><div class="meta-label">Load</div><div class="stat-val" x-text="fmtInt(a.training_load)"></div></div>
-            <div><div class="meta-label">BB</div><div class="stat-val" x-text="fmtSigned(a.diff_body_battery)"></div></div>
+
+            <div class="activity-metrics-v2 tabular-nums">
+              <div>
+                <div class="meta-label" x-text="hasPauseTime(a) ? 'Moving / Total' : 'Time'"></div>
+                <div class="stat-val" x-text="fmtMovingTotal(a)"></div>
+              </div>
+              <div>
+                <div class="meta-label">Distance</div>
+                <div class="stat-val" x-text="fmtDistance(a.distance_m)"></div>
+              </div>
+              <div>
+                <div class="meta-label" x-text="isRunning(a) ? 'Pace' : 'Speed'"></div>
+                <div class="stat-val" x-text="fmtSpeedOrPace(a)"></div>
+              </div>
+              <div>
+                <div class="meta-label">Calories</div>
+                <div class="stat-val" x-text="a.calories !== null && a.calories !== undefined ? fmtInt(a.calories) + ' kcal' : '—'"></div>
+              </div>
+              <div>
+                <div class="meta-label" x-text="a.steps ? 'Steps' : 'Elev. gain'"></div>
+                <div class="stat-val" x-text="a.steps ? fmtInt(a.steps) : (a.elevation_gain_m !== null && a.elevation_gain_m !== undefined ? '+' + Math.round(a.elevation_gain_m) + ' m' : '—')"></div>
+              </div>
+              <div>
+                <div class="meta-label">Avg HR</div>
+                <div class="stat-val" x-text="a.avg_hr ? Math.round(a.avg_hr) + ' bpm' : '—'"></div>
+              </div>
+            </div>
+
+            <div class="zone-wrap" x-show="a.hr_zones && a.hr_zones.length > 0">
+              <div class="zone-bar" role="img" aria-label="Heart rate zones distribution">
+                <template x-for="z in (a.hr_zones || [])" :key="a.activity_id + '-z-' + z.zone">
+                  <div :style="'width:' + z.pct + '%;background:' + zoneColor(z.zone)"></div>
+                </template>
+              </div>
+              <div class="zone-legend tabular-nums">
+                <template x-for="z in (a.hr_zones || [])" :key="a.activity_id + '-zl-' + z.zone">
+                  <span><span class="stage-dot" :style="'background:' + zoneColor(z.zone)"></span><span x-text="z.label + ' ' + z.pct + '%'"></span></span>
+                </template>
+              </div>
+            </div>
+          </button>
+
+          <div class="activity-details tabular-nums" x-show="expandedActivityId === a.activity_id">
+            <div>
+              <div class="meta-label">Energy drain (Body Battery)</div>
+              <div class="stat-val" x-text="fmtEnergyDrain(a.diff_body_battery)"></div>
+            </div>
+            <div>
+              <div class="meta-label">HR avg / max</div>
+              <div class="stat-val" x-text="fmtHrPair(a.avg_hr, a.max_hr)"></div>
+            </div>
+            <div>
+              <div class="meta-label">Elevation (+ / −)</div>
+              <div class="stat-val" x-text="fmtElevation(a.elevation_gain_m, a.elevation_loss_m)"></div>
+            </div>
+            <div>
+              <div class="meta-label">Training load</div>
+              <div class="stat-val" x-text="fmtLoadEffect(a)"></div>
+            </div>
+            <div>
+              <div class="meta-label">Cadence / Stride</div>
+              <div class="stat-val" x-text="fmtCadenceStride(a)"></div>
+            </div>
+            <div>
+              <div class="meta-label">Est. sweat</div>
+              <div class="stat-val" x-text="a.water_ml ? a.water_ml + ' ml' : '—'"></div>
+            </div>
           </div>
         </article>
       </template>

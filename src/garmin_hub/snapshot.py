@@ -17,6 +17,7 @@ from garmin_hub.analytics import (
     compute_daily_acwr_series,
     compute_daily_readiness_series,
     compute_readiness,
+    enrich_activity,
     has_core_daily_metrics,
     select_latest_vo2_max,
     select_latest_weight,
@@ -225,13 +226,13 @@ def build_snapshot(
 
     activity_rows = conn.execute(
         f"""
-        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}
+        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
         FROM activities
         ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
         LIMIT 10
         """
     ).fetchall()
-    recent_activities = [_project_row(row, ACTIVITY_SNAPSHOT_FIELDS) for row in activity_rows]
+    recent_activities = [enrich_activity(dict(row)) for row in activity_rows]
 
     earliest_30d = (target_today - dt.timedelta(days=29)).isoformat()
     earliest_7d = (target_today - dt.timedelta(days=6)).isoformat()
