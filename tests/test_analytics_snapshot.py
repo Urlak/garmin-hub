@@ -12,9 +12,15 @@ from garmin_hub.analytics import (
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
+    compute_cardio_and_load,
+    compute_health_signals,
     compute_readiness,
+    compute_sleep_intelligence,
+    compute_weight_analytics,
     compute_window_comparison,
     enrich_activity,
+    parse_fitness_age_levers,
+    parse_hr_zone_bounds,
     select_latest_vo2_max,
     select_latest_weight,
 )
@@ -318,6 +324,129 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(empty["hr_zones"], [])
         self.assertIsNone(empty["route_shape"])
         self.assertNotIn("raw_json", empty)
+
+    def test_insights_signals_sleep_weight_fitness_and_cardio_load(self) -> None:
+        today = dt.date(2026, 12, 22)
+        rows = []
+        for off in range(28):
+            day = today - dt.timedelta(days=off)
+            is_today = off == 0
+            is_weekend = day.weekday() >= 5
+            bed_h = 1 if is_weekend else 23
+            bed_day = day if is_weekend else day - dt.timedelta(days=1)
+            bed_ts = int(dt.datetime(bed_day.year, bed_day.month, bed_day.day, bed_h, 0, tzinfo=dt.UTC).timestamp() * 1000)
+            wake_ts = bed_ts + (27000 + 1800) * 1000
+            rows.append(
+                {
+                    "date_iso": day.isoformat(),
+                    "steps": 10500 if off < 3 else 7000,
+                    "step_goal": 10000,
+                    "resting_hr": 58 if is_today else 50,
+                    "hrv_last_night": 42.0 if is_today else 64.0,
+                    "hrv_baseline_low": 54.0,
+                    "hrv_baseline_upper": 72.0,
+                    "respiration_avg": 17.0 if is_today else 14.0,
+                    "spo2_min": 88 if is_today else 94,
+                    "breathing_disruption": "MODERATE" if is_today else "NONE",
+                    "sleep_seconds": 21600 if is_today else 27000,
+                    "sleep_need_min": 480,
+                    "next_sleep_need_min": 510,
+                    "sleep_score": 68 if is_today else 84,
+                    "sleep_avg_hr": 53.0 if is_today else 49.0,
+                    "sleep_avg_stress": 30.0 if is_today else 16.0,
+                    "sleep_awake_count": 3 if is_today else 1,
+                    "sleep_nap_seconds": 1800 if is_today else 0,
+                    "sleep_start_ts": bed_ts,
+                    "sleep_end_ts": wake_ts,
+                    "body_battery_high": 80,
+                    "body_battery_charged": 55,
+                    "body_battery_drained": 60,
+                    "stress_rest_pct": 40.0,
+                    "stress_high_pct": 12.0,
+                    "intensity_moderate_min": 20,
+                    "intensity_vigorous_min": 10,
+                    "intensity_goal_min": 150,
+                    "weight_kg": 79.0 - off * 0.05,
+                }
+            )
+
+        hs = compute_health_signals(rows, today=today)
+        self.assertEqual(hs["status"], "alert")
+        self.assertEqual(hs["anomaly_count"], 5)
+
+        si = compute_sleep_intelligence(rows, today=today)
+        self.assertIsNotNone(si["sleep_debt_7d_min"])
+        self.assertLess(si["sleep_debt_7d_min"], 0)
+        self.assertEqual(si["next_sleep_need_min"], 510)
+        self.assertEqual(si["nap_min"], 30)
+        self.assertGreater(si["social_jetlag_min"], 60)
+
+        w = compute_weight_analytics(rows, today=today, goal_kg=76.0)
+        assert w is not None
+        self.assertEqual(w["goal_kg"], 76.0)
+        self.assertAlmostEqual(w["to_goal_kg"], 3.0, places=1)
+        self.assertIsNotNone(w["ema_kg"])
+        self.assertIsNotNone(w["weekly_rate_kg"])
+
+        fa = parse_fitness_age_levers(
+            {
+                "chronologicalAge": 40,
+                "fitnessAge": 36.5,
+                "achievableFitnessAge": 33.0,
+                "components": {
+                    "bmi": {"value": 24.8, "targetValue": 23.0, "potentialAge": 35.0, "priority": 2, "stale": False},
+                    "vigorousMinutesAvg": {"value": 40, "targetValue": 75, "potentialAge": 34.0, "priority": 1, "stale": False},
+                },
+            }
+        )
+        assert fa is not None
+        self.assertEqual(fa["chronological_age"], 40.0)
+        self.assertEqual(fa["levers"][0]["key"], "vigorousMinutesAvg")
+
+        bounds = parse_hr_zone_bounds(
+            [{"sport": "DEFAULT", "zone1Floor": 95, "zone2Floor": 115, "zone3Floor": 135, "zone4Floor": 155, "zone5Floor": 172, "maxHeartRateUsed": 190}]
+        )
+        self.assertEqual(bounds[1], {"min": 95, "max": 114})
+        self.assertEqual(bounds[5], {"min": 172, "max": 190})
+
+        acts = [
+            {
+                "date_iso": (today - dt.timedelta(days=1)).isoformat(),
+                "activity_type": "running",
+                "distance_m": 6000.0,
+                "duration_s": 1800.0,
+                "avg_hr": 145.0,
+                "training_load": 80.0,
+                "raw_json": json.dumps({"hrTimeInZone_2": 1400, "hrTimeInZone_4": 400}),
+            },
+            {
+                "date_iso": (today - dt.timedelta(days=3)).isoformat(),
+                "activity_type": "running",
+                "distance_m": 5000.0,
+                "duration_s": 1600.0,
+                "avg_hr": 140.0,
+                "training_load": 60.0,
+                "raw_json": json.dumps({"hrTimeInZone_1": 1200, "hrTimeInZone_3": 400}),
+            },
+            {
+                "date_iso": (today - dt.timedelta(days=5)).isoformat(),
+                "activity_type": "running",
+                "distance_m": 5500.0,
+                "duration_s": 1700.0,
+                "avg_hr": 142.0,
+                "training_load": 70.0,
+                "raw_json": json.dumps({"hrTimeInZone_2": 1500, "hrTimeInZone_5": 200}),
+            },
+        ]
+        cl = compute_cardio_and_load(rows, acts, today=today, hr_zone_bounds=bounds)
+        self.assertIsNotNone(cl["cardio_efficiency"])
+        self.assertEqual(cl["cardio_efficiency"]["sport"], "running")
+        self.assertIsNotNone(cl["zone_mix_30d"])
+        self.assertEqual(cl["zone_mix_30d"]["zones"][0]["min_bpm"], 95)
+        self.assertIsNotNone(cl["monotony_7d"])
+        self.assertIsNotNone(cl["strain_7d"])
+        self.assertEqual(cl["streaks"]["step_goal_days"], 3)
+        self.assertEqual(cl["stress_balance_7d"]["bb_net_7d"], -35)
 
 
 if __name__ == "__main__":

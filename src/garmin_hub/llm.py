@@ -22,13 +22,13 @@ from garmin_hub.analytics import (
     compute_acwr,
     compute_baselines,
     compute_readiness,
+    compute_weight_analytics,
     enrich_activity,
     has_core_daily_metrics,
     select_latest_vo2_max,
-    select_latest_weight,
 )
 from garmin_hub.db import insert_llm_run
-from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS
+from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_insights_bundle
 
 SUPPORTED_PROVIDERS = (
     "openrouter",
@@ -247,7 +247,7 @@ def build_analysis_context(
 
     load_rows = conn.execute(
         """
-        SELECT date_iso, training_load
+        SELECT date_iso, activity_type, duration_s, distance_m, avg_hr, training_load, raw_json
         FROM activities
         WHERE date_iso BETWEEN ? AND ?
         """,
@@ -266,10 +266,11 @@ def build_analysis_context(
         (window_start, target_today.isoformat()),
     ).fetchall()
 
+    insights, weight_goal_kg, hr_bounds = build_insights_bundle(conn, daily_dicts, load_dicts, today=target_today)
     baselines = compute_baselines(daily_dicts, today=target_today)
     readiness = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
     acwr = compute_acwr(load_dicts, today=target_today)
-    weight = select_latest_weight(daily_dicts, today=target_today)
+    weight = compute_weight_analytics(daily_dicts, today=target_today, goal_kg=weight_goal_kg)
 
     core_daily = [row for row in daily_dicts if has_core_daily_metrics(row)]
     latest_daily = core_daily[-1] if core_daily else (daily_dicts[-1] if daily_dicts else {})
@@ -279,11 +280,48 @@ def build_analysis_context(
     if acwr:
         today_ctx["acwr"] = _compact_dict(acwr, ("ratio", "status", "acute_7d", "chronic_28d_weekly"))
     if weight:
-        today_ctx["weight"] = _compact_dict(weight, ("value", "recorded_date", "days_ago", "delta_30d"))
+        today_ctx["weight"] = _compact_dict(
+            weight, ("value", "recorded_date", "days_ago", "delta_30d", "goal_kg", "to_goal_kg", "ema_kg", "weekly_rate_kg")
+        )
     if vo2_latest:
         today_ctx["vo2_max"] = _compact_dict(
             vo2_latest, ("value", "sport", "recorded_date", "days_ago", "fitness_age")
         )
+
+    hs = insights["health_signals"]
+    si = insights["sleep_intelligence"]
+    fa = insights["fitness_age"]
+    cl = insights["cardio_load"]
+    flagged_signals = [
+        {"key": s["key"], "value": s["value"], "baseline": s["baseline"], "note": s["note"]}
+        for s in hs.get("signals", [])
+        if s.get("status") == "flagged"
+    ]
+    compact_insights: dict[str, Any] = {
+        "health_signals": {
+            "status": hs.get("status"),
+            "anomaly_count": hs.get("anomaly_count"),
+            "flagged": flagged_signals,
+        },
+        "sleep": _compact_dict(
+            si,
+            ("verdict", "sleep_debt_7d_min", "sleep_efficiency_pct", "social_jetlag_min", "next_sleep_need_min"),
+        ),
+        "hrv_corridor": _compact_dict(
+            latest_daily, ("hrv_baseline_low", "hrv_baseline_upper", "hrv_status")
+        ),
+        "monotony_7d": cl.get("monotony_7d"),
+        "streaks": cl.get("streaks"),
+    }
+    if fa:
+        compact_insights["fitness_age"] = _compact_dict(
+            fa, ("fitness_age", "chronological_age", "achievable_fitness_age")
+        )
+    if cl.get("zone_mix_30d"):
+        zm = cl["zone_mix_30d"]
+        compact_insights["zone_mix_30d"] = {"easy_pct": zm["easy_pct"], "hard_pct": zm["hard_pct"]}
+    if cl.get("cardio_efficiency"):
+        compact_insights["cardio_efficiency"] = cl["cardio_efficiency"]
 
     recent_days = [
         _compact_dict(row, _DAILY_CONTEXT_FIELDS)
@@ -293,7 +331,7 @@ def build_analysis_context(
 
     recent_activities: list[dict[str, Any]] = []
     for row in act_rows:
-        enriched = enrich_activity(dict(row))
+        enriched = enrich_activity(dict(row), hr_zone_bounds=hr_bounds)
         dur_s = enriched.get("moving_duration_s") or enriched.get("duration_s")
         dist_m = enriched.get("distance_m")
         item: dict[str, Any] = {
@@ -324,6 +362,7 @@ def build_analysis_context(
         },
         "recent_days": recent_days,
         "recent_activities": recent_activities,
+        "insights": compact_insights,
     }
 
 

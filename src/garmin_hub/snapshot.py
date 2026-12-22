@@ -14,13 +14,18 @@ from garmin_hub.analytics import (
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
+    compute_cardio_and_load,
     compute_daily_acwr_series,
     compute_daily_readiness_series,
+    compute_health_signals,
     compute_readiness,
+    compute_sleep_intelligence,
+    compute_weight_analytics,
     enrich_activity,
     has_core_daily_metrics,
+    parse_fitness_age_levers,
+    parse_hr_zone_bounds,
     select_latest_vo2_max,
-    select_latest_weight,
 )
 from garmin_hub.db import get_sync_state
 
@@ -56,10 +61,25 @@ DAILY_SERIES_FIELDS = (
     "spo2_avg",
     "floors_ascended",
     "floors_descended",
+    "floors_goal",
     "intensity_moderate_min",
     "intensity_vigorous_min",
     "intensity_goal_min",
     "weight_kg",
+    "respiration_avg",
+    "spo2_min",
+    "stress_rest_pct",
+    "stress_high_pct",
+    "sleep_need_min",
+    "next_sleep_need_min",
+    "sleep_avg_hr",
+    "sleep_avg_stress",
+    "sleep_awake_count",
+    "sleep_nap_seconds",
+    "breathing_disruption",
+    "hrv_baseline_low",
+    "hrv_baseline_upper",
+    "hrv_5min_high",
 )
 
 ACTIVITY_SNAPSHOT_FIELDS = (
@@ -137,6 +157,58 @@ def _load_latest_llm_brief(conn: sqlite3.Connection) -> dict[str, Any] | None:
         "model": row["model"],
         **parsed,
     }
+
+
+def _load_latest_raw_json(conn: sqlite3.Connection, endpoint: str) -> Any | None:
+    row = conn.execute(
+        "SELECT payload_json FROM raw_snapshots WHERE endpoint = ? ORDER BY fetched_at DESC LIMIT 1",
+        (endpoint,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row["payload_json"])
+    except (TypeError, json.JSONDecodeError):
+        return None
+
+
+def load_hr_zone_bounds(conn: sqlite3.Connection) -> dict[int, dict[str, int]]:
+    """Load personal HR zone bpm bounds from latest heart_rate_zones raw snapshot (empty dict if absent)."""
+    return parse_hr_zone_bounds(_load_latest_raw_json(conn, "heart_rate_zones"))
+
+
+def load_weight_goal_kg(conn: sqlite3.Connection, state: dict[str, str] | None = None) -> float | None:
+    raw = (state if state is not None else get_sync_state(conn)).get("weight_goal_kg")
+    if not raw:
+        return None
+    try:
+        val = float(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def build_insights_bundle(
+    conn: sqlite3.Connection,
+    daily_dicts: list[dict[str, Any]],
+    activity_rows: list[Any],
+    *,
+    today: dt.date,
+    state: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], float | None, dict[int, dict[str, int]]]:
+    """Compute unified insights dict, optional target weight_kg, and HR zone bpm bounds."""
+    hr_bounds = load_hr_zone_bounds(conn)
+    weight_goal_kg = load_weight_goal_kg(conn, state=state)
+    fitness_age = parse_fitness_age_levers(_load_latest_raw_json(conn, "fitness_age"))
+    activity_dicts = [dict(r) for r in activity_rows]
+    insights = {
+        "health_signals": compute_health_signals(daily_dicts, today=today),
+        "sleep_intelligence": compute_sleep_intelligence(daily_dicts, today=today),
+        "fitness_age": fitness_age,
+        "cardio_load": compute_cardio_and_load(daily_dicts, activity_dicts, today=today, hr_zone_bounds=hr_bounds),
+        "hr_zones_profile": hr_bounds,
+    }
+    return insights, weight_goal_kg, hr_bounds
 
 
 def _project_row(row: sqlite3.Row, fields: tuple[str, ...]) -> dict[str, Any]:
@@ -232,25 +304,33 @@ def build_snapshot(
         LIMIT 10
         """
     ).fetchall()
-    recent_activities = [enrich_activity(dict(row)) for row in activity_rows]
 
     earliest_30d = (target_today - dt.timedelta(days=29)).isoformat()
     earliest_7d = (target_today - dt.timedelta(days=6)).isoformat()
 
-    all_activity_loads = conn.execute(
+    load_window_activities = conn.execute(
         """
-        SELECT date_iso, training_load
+        SELECT date_iso, activity_type, duration_s, distance_m, avg_hr, training_load, raw_json
         FROM activities
         WHERE date_iso >= ? AND date_iso <= ?
         """,
         (acwr_load_start, target_today.isoformat()),
     ).fetchall()
-    load_dicts = [dict(row) for row in all_activity_loads]
+    load_dicts = [dict(row) for row in load_window_activities]
+
+    insights, weight_goal_kg, hr_bounds = build_insights_bundle(
+        conn,
+        daily_dicts,
+        load_dicts,
+        today=target_today,
+        state=state,
+    )
+    recent_activities = [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in activity_rows]
 
     baselines = compute_baselines(daily_dicts, today=target_today)
     readiness_latest = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
     acwr_latest = compute_acwr(load_dicts, today=target_today)
-    weight_latest = select_latest_weight(daily_dicts, today=target_today)
+    weight_latest = compute_weight_analytics(daily_dicts, today=target_today, goal_kg=weight_goal_kg)
 
     readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
     acwr_series = compute_daily_acwr_series(load_dicts, [str(r["date_iso"]) for r in daily_dicts])
@@ -295,6 +375,7 @@ def build_snapshot(
             "last_30d": series_30d,
         },
         "recent_activities": recent_activities,
+        "insights": insights,
         "llm_brief": _load_latest_llm_brief(conn),
     }
 

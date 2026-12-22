@@ -132,6 +132,10 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertEqual(len(ctx["recent_activities"]), 1)
         self.assertEqual(ctx["recent_activities"][0]["activity_type"], "running")
         self.assertEqual(ctx["recent_activities"][0]["effort_tag"], "Aerobic base")
+        self.assertIn("insights", ctx)
+        self.assertIn("health_signals", ctx["insights"])
+        self.assertIn("sleep", ctx["insights"])
+        self.assertIn("streaks", ctx["insights"])
 
     def test_parse_brief_json_strips_fences_and_validates(self) -> None:
         fenced = f"```json\n{_valid_brief_json(status_badge='RED', deviations=['a', 'b', 'c', 'd', 'e'])}\n```"

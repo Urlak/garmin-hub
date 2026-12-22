@@ -23,8 +23,8 @@ from garmin_hub.analytics import (
     compute_daily_acwr_series,
     compute_daily_readiness_series,
     compute_readiness,
+    compute_weight_analytics,
     enrich_activity,
-    select_latest_weight,
 )
 from garmin_hub.config import Settings
 from garmin_hub.db import connect_db, init_db
@@ -32,7 +32,9 @@ from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
     DAILY_SERIES_FIELDS,
+    build_insights_bundle,
     build_snapshot,
+    load_hr_zone_bounds,
     refresh_snapshot_meta,
 )
 
@@ -209,18 +211,23 @@ def create_app(settings: Settings) -> FastAPI:
             ).fetchall()
             load_rows = conn.execute(
                 """
-                SELECT date_iso, training_load
+                SELECT date_iso, activity_type, duration_s, distance_m, avg_hr, training_load, raw_json
                 FROM activities
                 WHERE date_iso BETWEEN ? AND ?
                 """,
                 (acwr_load_start, today.isoformat()),
             ).fetchall()
+            daily_dicts = [dict(row) for row in daily_rows]
+            baseline_dicts = [dict(row) for row in baseline_rows]
+            load_dicts = [dict(row) for row in load_rows]
+            insights, weight_goal_kg, _hr_bounds = build_insights_bundle(
+                conn,
+                baseline_dicts,
+                load_dicts,
+                today=today,
+            )
         finally:
             conn.close()
-
-        daily_dicts = [dict(row) for row in daily_rows]
-        baseline_dicts = [dict(row) for row in baseline_rows]
-        load_dicts = [dict(row) for row in load_rows]
 
         baselines = compute_baselines(baseline_dicts, today=today)
         readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
@@ -242,7 +249,8 @@ def create_app(settings: Settings) -> FastAPI:
             "baselines": baselines,
             "readiness": compute_readiness(baseline_dicts, load_dicts, today=today, baselines=baselines),
             "acwr": compute_acwr(load_dicts, today=today),
-            "weight": select_latest_weight(baseline_dicts, today=today),
+            "weight": compute_weight_analytics(baseline_dicts, today=today, goal_kg=weight_goal_kg),
+            "insights": insights,
         }
 
     @app.get("/api/activities")
@@ -272,12 +280,13 @@ def create_app(settings: Settings) -> FastAPI:
                 """,
                 params,
             ).fetchall()
+            hr_bounds = load_hr_zone_bounds(conn)
         finally:
             conn.close()
         return {
             "since": since,
             "count": len(rows),
-            "activities": [enrich_activity(dict(row)) for row in rows],
+            "activities": [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in rows],
         }
 
     @app.get("/api/briefs")

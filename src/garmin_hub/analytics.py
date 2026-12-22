@@ -557,7 +557,11 @@ def _humanize_training_effect(raw_label: Any) -> str | None:
     return cleaned.replace("_", " ").capitalize()
 
 
-def _extract_hr_zones(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _extract_hr_zones(
+    raw: Mapping[str, Any],
+    *,
+    hr_zone_bounds: Mapping[int, Mapping[str, int]] | None = None,
+) -> list[dict[str, Any]]:
     raw_secs: list[tuple[int, float]] = []
     for zone in range(1, 6):
         val = _as_float(raw.get(f"hrTimeInZone_{zone}"))
@@ -569,7 +573,12 @@ def _extract_hr_zones(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
     zones: list[dict[str, Any]] = []
     for zone, sec in raw_secs:
         pct = max(1, int(round((sec / total) * 100.0)))
-        zones.append({"zone": zone, "label": f"Z{zone}", "seconds": int(round(sec)), "pct": pct})
+        entry: dict[str, Any] = {"zone": zone, "label": f"Z{zone}", "seconds": int(round(sec)), "pct": pct}
+        bounds = hr_zone_bounds.get(zone) if hr_zone_bounds else None
+        if bounds:
+            entry["min_bpm"] = bounds.get("min")
+            entry["max_bpm"] = bounds.get("max")
+        zones.append(entry)
     return zones
 
 
@@ -612,7 +621,11 @@ def _classify_activity(
     return training_effect_label
 
 
-def enrich_activity(row: Mapping[str, Any]) -> dict[str, Any]:
+def enrich_activity(
+    row: Mapping[str, Any],
+    *,
+    hr_zone_bounds: Mapping[int, Mapping[str, int]] | None = None,
+) -> dict[str, Any]:
     """Derive human-readable activity analytics purely locally from raw_json (omits raw_json & GPS)."""
     base = {k: v for k, v in row.items() if k != "raw_json"}
     raw_text = row.get("raw_json")
@@ -649,7 +662,7 @@ def enrich_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         int(round(1000.0 / avg_speed_mps)) if (avg_speed_mps is not None and avg_speed_mps > 0.2) else None
     )
 
-    hr_zones = _extract_hr_zones(raw)
+    hr_zones = _extract_hr_zones(raw, hr_zone_bounds=hr_zone_bounds)
     training_effect_label = _humanize_training_effect(raw.get("trainingEffectLabel"))
 
     steps_raw = _as_float(raw.get("steps"))
@@ -710,4 +723,542 @@ def enrich_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "training_effect_label": training_effect_label,
         "route_shape": route_shape,
         "effort_tag": effort_tag,
+    }
+
+
+def _to_epoch_seconds(raw_ts: Any) -> float | None:
+    ts_val = _as_float(raw_ts)
+    if ts_val is None or ts_val <= 0:
+        return None
+    return ts_val / 1000.0 if abs(ts_val) > 10_000_000_000 else ts_val
+
+
+def compute_health_signals(
+    daily_rows: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+) -> dict[str, Any]:
+    """Exception-only 5-biomarker traffic light against 28d medians and Garmin HRV corridor."""
+    core_rows = sorted(
+        (r for r in daily_rows if has_core_daily_metrics(r) and _parse_date(r.get("date_iso")) is not None),
+        key=lambda r: str(r["date_iso"]),
+    )
+    rows_28d = _filter_window(core_rows, today=today, days=28)
+    latest = core_rows[-1] if core_rows else {}
+
+    def _med(field: str) -> float | None:
+        return _median_or_none(_numeric_values(rows_28d, field))
+
+    signals: list[dict[str, Any]] = []
+
+    # 1. Resting HR
+    rhr = _as_float(latest.get("resting_hr"))
+    rhr_base = _med("resting_hr")
+    rhr_flag = bool(rhr is not None and rhr_base is not None and (rhr - rhr_base) >= 3.0)
+    signals.append(
+        {
+            "key": "resting_hr",
+            "label": "Resting HR",
+            "status": "flagged" if rhr_flag else "ok",
+            "value": f"{int(round(rhr))} bpm" if rhr is not None else "—",
+            "baseline": f"{rhr_base:.1f} bpm" if rhr_base is not None else "—",
+            "note": (
+                f"+{rhr - rhr_base:.1f} bpm vs 28d"
+                if (rhr_flag and rhr is not None and rhr_base is not None)
+                else "Within normal range"
+            ),
+        }
+    )
+
+    # 2. HRV vs Garmin corridor / 28d baseline
+    hrv = _as_float(latest.get("hrv_last_night"))
+    hrv_low = _as_float(latest.get("hrv_baseline_low"))
+    hrv_high = _as_float(latest.get("hrv_baseline_upper"))
+    hrv_base = _med("hrv_last_night")
+    below_streak = 0
+    for row in reversed(core_rows):
+        rv = _as_float(row.get("hrv_last_night"))
+        rl = _as_float(row.get("hrv_baseline_low"))
+        if rv is not None and rl is not None and rv < rl:
+            below_streak += 1
+        elif rv is not None:
+            break
+    hrv_flag = bool(
+        (hrv is not None and hrv_low is not None and hrv < hrv_low)
+        or (hrv is not None and hrv_base and ((hrv - hrv_base) / hrv_base) <= -0.15)
+    )
+    if hrv_low is not None and hrv_high is not None:
+        hrv_bl_str = f"{int(round(hrv_low))}–{int(round(hrv_high))} ms"
+    elif hrv_base is not None:
+        hrv_bl_str = f"{hrv_base:.1f} ms"
+    else:
+        hrv_bl_str = "—"
+    hrv_note = "Balanced — normal load"
+    if hrv_flag:
+        hrv_note = (
+            f"Below corridor ({below_streak} night{'s' if below_streak != 1 else ''}) — ease off"
+            if below_streak >= 1
+            else "More than 15% below 28d median"
+        )
+    elif hrv is None:
+        hrv_note = "No reading yet"
+    signals.append(
+        {
+            "key": "hrv",
+            "label": "HRV",
+            "status": "flagged" if hrv_flag else "ok",
+            "value": f"{int(round(hrv))} ms" if hrv is not None else "—",
+            "baseline": hrv_bl_str,
+            "note": hrv_note,
+            "below_streak": below_streak,
+        }
+    )
+
+    # 3. Respiration
+    resp = _as_float(latest.get("respiration_avg"))
+    resp_base = _med("respiration_avg")
+    resp_flag = bool(resp is not None and resp_base is not None and (resp - resp_base) >= 1.5)
+    signals.append(
+        {
+            "key": "respiration",
+            "label": "Respiration",
+            "status": "flagged" if resp_flag else "ok",
+            "value": f"{resp:.1f} brpm" if resp is not None else "—",
+            "baseline": f"{resp_base:.1f} brpm" if resp_base is not None else "—",
+            "note": (
+                f"+{resp - resp_base:.1f} brpm vs 28d"
+                if (resp_flag and resp is not None and resp_base is not None)
+                else "Steady breathing rate"
+            ),
+        }
+    )
+
+    # 4. SpO2 / Breathing disruption
+    spo2_min = _as_float(latest.get("spo2_min"))
+    spo2_avg = _as_float(latest.get("spo2_avg"))
+    disruption = str(latest.get("breathing_disruption") or "").strip().upper()
+    disruption_flag = disruption not in {"", "NONE", "MINIMAL", "UNKNOWN"}
+    spo2_flag = bool((spo2_min is not None and spo2_min < 90.0) or disruption_flag)
+    spo2_val = f"min {int(round(spo2_min))}%" if spo2_min is not None else (f"{spo2_avg:.0f}%" if spo2_avg is not None else "—")
+    spo2_note = (
+        f"Breathing disruption: {disruption.capitalize()}"
+        if disruption_flag
+        else ("Low overnight SpO2 dip" if spo2_flag else "Normal overnight oxygen")
+    )
+    signals.append(
+        {
+            "key": "spo2_breathing",
+            "label": "SpO2 / Breathing",
+            "status": "flagged" if spo2_flag else "ok",
+            "value": spo2_val,
+            "baseline": ">= 90% min",
+            "note": spo2_note,
+        }
+    )
+
+    # 5. Sleep Stress
+    sl_stress = _as_float(latest.get("sleep_avg_stress"))
+    sl_stress_base = _med("sleep_avg_stress")
+    stress_flag = bool(
+        sl_stress is not None
+        and ((sl_stress_base is not None and (sl_stress - sl_stress_base) >= 6.0) or sl_stress > 25.0)
+    )
+    signals.append(
+        {
+            "key": "sleep_stress",
+            "label": "Sleep Stress",
+            "status": "flagged" if stress_flag else "ok",
+            "value": f"{int(round(sl_stress))}" if sl_stress is not None else "—",
+            "baseline": f"{sl_stress_base:.1f}" if sl_stress_base is not None else "<= 25",
+            "note": "Elevated overnight physiological stress" if stress_flag else "Calm overnight recovery",
+        }
+    )
+
+    anomaly_count = sum(1 for s in signals if s["status"] == "flagged")
+    if anomaly_count >= 3:
+        status, label = "alert", "Check vitals"
+    elif anomaly_count == 2:
+        status, label = "watch", "Watch recovery"
+    elif anomaly_count == 1:
+        status, label = "ok", "All mostly normal (1 flag)"
+    else:
+        status, label = "ok", "All vitals normal"
+
+    return {
+        "status": status,
+        "label": label,
+        "anomaly_count": anomaly_count,
+        "signals": signals,
+    }
+
+
+def _row_sleep_efficiency(row: Mapping[str, Any]) -> float | None:
+    sleep_sec = _as_float(row.get("sleep_seconds"))
+    if sleep_sec is None or sleep_sec <= 0:
+        return None
+    start_s = _to_epoch_seconds(row.get("sleep_start_ts"))
+    end_s = _to_epoch_seconds(row.get("sleep_end_ts"))
+    if start_s is not None and end_s is not None and end_s > start_s:
+        in_bed = end_s - start_s
+    else:
+        awake_s = _as_float(row.get("awake_sleep_seconds")) or 0.0
+        in_bed = sleep_sec + awake_s
+    if in_bed <= 0:
+        return None
+    return round(max(0.0, min(100.0, (sleep_sec / in_bed) * 100.0)), 1)
+
+
+def compute_sleep_intelligence(
+    daily_rows: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+) -> dict[str, Any]:
+    """Derive 7d sleep debt vs Garmin sleepNeed, efficiency, social jetlag, and verdict."""
+    core_rows = sorted(
+        (r for r in daily_rows if has_core_daily_metrics(r) and _parse_date(r.get("date_iso")) is not None),
+        key=lambda r: str(r["date_iso"]),
+    )
+    rows_7d = _filter_window(core_rows, today=today, days=7)
+    rows_28d = _filter_window(core_rows, today=today, days=28)
+    latest = core_rows[-1] if core_rows else {}
+
+    debt_deltas: list[float] = []
+    for row in rows_7d:
+        sl_s = _as_float(row.get("sleep_seconds"))
+        need_m = _as_float(row.get("sleep_need_min"))
+        if sl_s is not None and need_m is not None and need_m > 0:
+            debt_deltas.append((sl_s / 60.0) - need_m)
+    sleep_debt_7d_min = int(round(sum(debt_deltas))) if debt_deltas else None
+
+    eff_latest = _row_sleep_efficiency(latest)
+    eff_7d_vals = [v for row in rows_7d if (v := _row_sleep_efficiency(row)) is not None]
+    eff_7d = _median_or_none(eff_7d_vals)
+
+    weekday_mids: list[float] = []
+    weekend_mids: list[float] = []
+    for row in rows_28d:
+        day = _parse_date(row.get("date_iso"))
+        start_w = _sleep_start_minutes_wrapped(row.get("sleep_start_ts"))
+        sl_s = _as_float(row.get("sleep_seconds"))
+        if day is None or start_w is None or sl_s is None:
+            continue
+        mid = start_w + (sl_s / 120.0)
+        if day.weekday() >= 5:
+            weekend_mids.append(mid)
+        else:
+            weekday_mids.append(mid)
+    social_jetlag_min: int | None = None
+    if len(weekday_mids) >= 4 and len(weekend_mids) >= 2:
+        social_jetlag_min = int(round(abs(statistics.median(weekend_mids) - statistics.median(weekday_mids))))
+
+    sleep_score = _as_float(latest.get("sleep_score"))
+    sleep_stress = _as_float(latest.get("sleep_avg_stress"))
+    nap_sec = _as_float(latest.get("sleep_nap_seconds"))
+    awake_cnt = _as_float(latest.get("sleep_awake_count"))
+
+    if sleep_score is None and _as_float(latest.get("sleep_seconds")) is None:
+        verdict = "No data"
+    elif (sleep_debt_7d_min is not None and sleep_debt_7d_min <= -180) or (
+        sleep_score is not None and sleep_score < 60
+    ):
+        verdict = "Short / Debt"
+    elif (sleep_stress is not None and sleep_stress > 25) or (eff_latest is not None and eff_latest < 80):
+        verdict = "Restless"
+    elif sleep_score is not None and sleep_score >= 80:
+        verdict = "Restorative"
+    else:
+        verdict = "Solid"
+
+    return {
+        "verdict": verdict,
+        "sleep_debt_7d_min": sleep_debt_7d_min,
+        "nights_counted_7d": len(debt_deltas),
+        "sleep_efficiency_pct": eff_latest,
+        "sleep_efficiency_7d_pct": eff_7d,
+        "social_jetlag_min": social_jetlag_min,
+        "sleep_need_min": int(round(v)) if (v := _as_float(latest.get("sleep_need_min"))) is not None else None,
+        "next_sleep_need_min": int(round(v)) if (v := _as_float(latest.get("next_sleep_need_min"))) is not None else None,
+        "nap_min": int(round(nap_sec / 60.0)) if (nap_sec is not None and nap_sec > 0) else 0,
+        "awake_count": int(round(awake_cnt)) if awake_cnt is not None else None,
+        "sleep_avg_hr": _as_float(latest.get("sleep_avg_hr")),
+        "sleep_avg_stress": sleep_stress,
+    }
+
+
+def compute_weight_analytics(
+    daily_rows: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+    goal_kg: float | None = None,
+    alpha: float = 0.25,
+) -> dict[str, Any] | None:
+    """Extend latest weight with optional target goal, EMA smoothing, and weekly rate (kg/wk)."""
+    base = select_latest_weight(daily_rows, today=today)
+    if base is None:
+        return None
+    readings: list[tuple[dt.date, float]] = []
+    for row in daily_rows:
+        day = _parse_date(row.get("date_iso"))
+        w = _as_float(row.get("weight_kg"))
+        if day is not None and w is not None and w > 0:
+            readings.append((day, w))
+    readings.sort(key=lambda item: item[0])
+
+    ema_series: list[tuple[dt.date, float]] = []
+    ema = readings[0][1]
+    for day, w in readings:
+        ema = alpha * w + (1.0 - alpha) * ema
+        ema_series.append((day, ema))
+    latest_day, latest_ema = ema_series[-1]
+
+    weekly_rate_kg: float | None = None
+    if len(ema_series) >= 2:
+        ref_candidates = [(d, e) for d, e in ema_series[:-1] if 7 <= (latest_day - d).days <= 35]
+        ref_day, ref_ema = ref_candidates[0] if ref_candidates else ema_series[0]
+        span_days = (latest_day - ref_day).days
+        if span_days >= 3:
+            weekly_rate_kg = round(((latest_ema - ref_ema) / span_days) * 7.0, 2)
+
+    clean_goal = round(float(goal_kg), 2) if (goal_kg is not None and goal_kg > 0) else None
+    to_goal_kg = round(base["value"] - clean_goal, 2) if clean_goal is not None else None
+    return {
+        **base,
+        "goal_kg": clean_goal,
+        "to_goal_kg": to_goal_kg,
+        "ema_kg": round(latest_ema, 2),
+        "weekly_rate_kg": weekly_rate_kg,
+    }
+
+
+_FITNESS_AGE_LABELS = {
+    "vigorousDaysAvg": "Vigorous days / wk",
+    "vigorousMinutesAvg": "Vigorous min / wk",
+    "bmi": "BMI",
+    "rhr": "Resting HR",
+}
+
+
+def parse_fitness_age_levers(raw_payload: Any) -> dict[str, Any] | None:
+    """Extract fitness age comparison and prioritized Garmin improvement levers."""
+    if not isinstance(raw_payload, Mapping):
+        return None
+    fitness_age = _as_float(raw_payload.get("fitnessAge"))
+    if fitness_age is None:
+        return None
+    levers: list[dict[str, Any]] = []
+    components = raw_payload.get("components")
+    if isinstance(components, Mapping):
+        for key, comp in components.items():
+            if not isinstance(comp, Mapping):
+                continue
+            val = _as_float(comp.get("value"))
+            target = _as_float(comp.get("targetValue"))
+            pot_age = _as_float(comp.get("potentialAge"))
+            priority = comp.get("priority")
+            levers.append(
+                {
+                    "key": str(key),
+                    "label": _FITNESS_AGE_LABELS.get(str(key), str(key)),
+                    "value": round(val, 1) if val is not None else None,
+                    "target_value": round(target, 1) if target is not None else None,
+                    "potential_age": round(pot_age, 1) if pot_age is not None else None,
+                    "priority": int(priority) if isinstance(priority, (int, float)) and not isinstance(priority, bool) else 99,
+                    "stale": bool(comp.get("stale", False)),
+                }
+            )
+    levers.sort(key=lambda item: item["priority"])
+    return {
+        "chronological_age": _as_float(raw_payload.get("chronologicalAge")),
+        "fitness_age": round(fitness_age, 1),
+        "achievable_fitness_age": round(v, 1) if (v := _as_float(raw_payload.get("achievableFitnessAge"))) is not None else None,
+        "previous_fitness_age": round(v, 1) if (v := _as_float(raw_payload.get("previousFitnessAge"))) is not None else None,
+        "levers": levers,
+    }
+
+
+def parse_hr_zone_bounds(raw_payload: Any) -> dict[int, dict[str, int]]:
+    """Extract {1..5: {min, max}} bpm zone bounds defensively from Garmin heartRateZones payload."""
+    sets: list[Mapping[str, Any]] = []
+    if isinstance(raw_payload, list):
+        sets = [item for item in raw_payload if isinstance(item, Mapping)]
+    elif isinstance(raw_payload, Mapping):
+        sets = [raw_payload]
+    if not sets:
+        return {}
+
+    selected = sets[0]
+    for candidate in sets:
+        sport = str(candidate.get("sport") or "").upper()
+        if sport in {"DEFAULT", "GENERIC"}:
+            selected = candidate
+            break
+        if sport == "RUNNING":
+            selected = candidate
+
+    floors: list[int | None] = []
+    for z in range(1, 6):
+        val = _as_float(selected.get(f"zone{z}Floor"))
+        floors.append(int(round(val)) if val is not None and val > 0 else None)
+    max_hr = _as_float(selected.get("maxHeartRateUsed"))
+    if not any(floors):
+        return {}
+
+    bounds: dict[int, dict[str, int]] = {}
+    for idx in range(5):
+        lo = floors[idx]
+        if lo is None:
+            continue
+        hi_raw = floors[idx + 1] - 1 if (idx < 4 and floors[idx + 1] is not None) else (int(round(max_hr)) if max_hr else None)
+        if hi_raw is not None and hi_raw >= lo:
+            bounds[idx + 1] = {"min": lo, "max": hi_raw}
+    return bounds
+
+
+def compute_cardio_and_load(
+    daily_rows: Sequence[Mapping[str, Any]],
+    activities: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+    hr_zone_bounds: Mapping[int, Mapping[str, int]] | None = None,
+) -> dict[str, Any]:
+    """Compute Cardio Efficiency (EF), 30d zone mix, Foster Monotony/Strain, stress balance, and streaks."""
+    enriched_acts: list[tuple[dt.date, dict[str, Any]]] = []
+    for act in activities:
+        day = _parse_date(act.get("date_iso"))
+        if day is None or day > today:
+            continue
+        enriched_acts.append((day, enrich_activity(act, hr_zone_bounds=hr_zone_bounds)))
+
+    # 1. Cardio Efficiency (EF = (distance_m / moving_min) / avg_hr) over dominant sport (30d vs prior 30d)
+    start_30 = today - dt.timedelta(days=29)
+    start_60 = today - dt.timedelta(days=59)
+    ef_by_type_cur: dict[str, list[float]] = {}
+    ef_by_type_prev: dict[str, list[float]] = {}
+    zone_secs = {z: 0 for z in range(1, 6)}
+
+    for day, ea in enriched_acts:
+        if day >= start_30:
+            for z in ea.get("hr_zones") or []:
+                zn = int(z.get("zone", 0))
+                if zn in zone_secs:
+                    zone_secs[zn] += int(z.get("seconds", 0))
+        sport = str(ea.get("activity_type") or "").strip().lower()
+        dist = _as_float(ea.get("distance_m"))
+        dur_s = _as_float(ea.get("moving_duration_s") or ea.get("duration_s"))
+        hr = _as_float(ea.get("avg_hr"))
+        if sport in (WALKING_TYPES | ENDURANCE_TYPES) and dist and dist >= 500 and dur_s and dur_s >= 300 and hr and hr > 40:
+            ef = (dist / (dur_s / 60.0)) / hr
+            if day >= start_30:
+                ef_by_type_cur.setdefault(sport, []).append(ef)
+            elif day >= start_60:
+                ef_by_type_prev.setdefault(sport, []).append(ef)
+
+    cardio_eff: dict[str, Any] | None = None
+    if ef_by_type_cur:
+        top_sport = max(ef_by_type_cur, key=lambda s: len(ef_by_type_cur[s]))
+        if len(ef_by_type_cur[top_sport]) >= 2:
+            cur_med = round(float(statistics.median(ef_by_type_cur[top_sport])), 3)
+            prev_vals = ef_by_type_prev.get(top_sport) or []
+            prev_med = round(float(statistics.median(prev_vals)), 3) if len(prev_vals) >= 2 else None
+            delta_pct = round(((cur_med - prev_med) / prev_med) * 100.0, 1) if (prev_med and prev_med > 0) else None
+            cardio_eff = {
+                "sport": top_sport,
+                "current_30d": cur_med,
+                "prev_30d": prev_med,
+                "delta_pct": delta_pct,
+                "count_30d": len(ef_by_type_cur[top_sport]),
+            }
+
+    # 2. 30d polarized zone mix (Z1-Z2 vs Z3-Z5)
+    total_z_sec = sum(zone_secs.values())
+    zone_mix_30d: dict[str, Any] | None = None
+    if total_z_sec > 0:
+        zones_out: list[dict[str, Any]] = []
+        for z in range(1, 6):
+            if zone_secs[z] <= 0:
+                continue
+            item: dict[str, Any] = {
+                "zone": z,
+                "label": f"Z{z}",
+                "seconds": zone_secs[z],
+                "pct": round((zone_secs[z] / total_z_sec) * 100.0, 1),
+            }
+            if hr_zone_bounds and z in hr_zone_bounds:
+                item["min_bpm"] = hr_zone_bounds[z].get("min")
+                item["max_bpm"] = hr_zone_bounds[z].get("max")
+            zones_out.append(item)
+        easy_pct = round(((zone_secs[1] + zone_secs[2]) / total_z_sec) * 100.0, 1)
+        hard_pct = round(100.0 - easy_pct, 1)
+        zone_mix_30d = {"easy_pct": easy_pct, "hard_pct": hard_pct, "total_min": int(round(total_z_sec / 60.0)), "zones": zones_out}
+
+    # 3. Foster Monotony & Strain (7d)
+    load_totals = _load_by_date(activities)
+    daily_loads_7d = [load_totals.get(today - dt.timedelta(days=off), 0.0) for off in range(7)]
+    active_days_7d = sum(1 for v in daily_loads_7d if v > 0)
+    sum_load_7d = sum(daily_loads_7d)
+    monotony_7d: float | None = None
+    strain_7d: float | None = None
+    if active_days_7d >= 3 and sum_load_7d > 0:
+        stdev = statistics.pstdev(daily_loads_7d)
+        if stdev > 0:
+            monotony_7d = round((sum_load_7d / 7.0) / stdev, 2)
+            strain_7d = int(round(sum_load_7d * monotony_7d))
+
+    # 4. Daily-row derived metrics: weekly intensity, stress balance, streaks
+    core_rows = sorted(
+        (r for r in daily_rows if has_core_daily_metrics(r) and _parse_date(r.get("date_iso")) is not None),
+        key=lambda r: str(r["date_iso"]),
+    )
+    rows_7d = _filter_window(core_rows, today=today, days=7)
+    weekly_act_vals = [v for r in rows_7d if (v := compute_active_minutes(r)) is not None]
+    intensity_goal = None
+    for r in reversed(core_rows):
+        g = _as_float(r.get("intensity_goal_min"))
+        if g is not None and g > 0:
+            intensity_goal = int(round(g))
+            break
+    weekly_act_sum = int(sum(weekly_act_vals)) if weekly_act_vals else None
+    weekly_intensity = {
+        "minutes": weekly_act_sum,
+        "goal_min": intensity_goal or 150,
+        "pct": int(round((weekly_act_sum / (intensity_goal or 150)) * 100.0)) if weekly_act_sum is not None else None,
+    }
+
+    bb_net_vals = [
+        float(c) - abs(float(d))
+        for r in rows_7d
+        if (c := _as_float(r.get("body_battery_charged"))) is not None and (d := _as_float(r.get("body_battery_drained"))) is not None
+    ]
+    stress_balance_7d = {
+        "rest_pct": _median_or_none(_numeric_values(rows_7d, "stress_rest_pct")),
+        "high_pct": _median_or_none(_numeric_values(rows_7d, "stress_high_pct")),
+        "bb_net_7d": int(round(sum(bb_net_vals))) if bb_net_vals else None,
+    }
+
+    step_streak = 0
+    for r in reversed(core_rows):
+        st = _as_float(r.get("steps"))
+        sg = _as_float(r.get("step_goal"))
+        if st is not None and sg is not None and sg > 0 and st >= sg:
+            step_streak += 1
+        elif st is not None:
+            break
+
+    sleep_streak = 0
+    for r in reversed(core_rows):
+        sl_s = _as_float(r.get("sleep_seconds"))
+        need_m = _as_float(r.get("sleep_need_min"))
+        if sl_s is not None and need_m is not None and need_m > 0 and (sl_s / 60.0) >= need_m:
+            sleep_streak += 1
+        elif sl_s is not None:
+            break
+
+    return {
+        "cardio_efficiency": cardio_eff,
+        "zone_mix_30d": zone_mix_30d,
+        "monotony_7d": monotony_7d,
+        "strain_7d": strain_7d,
+        "weekly_intensity": weekly_intensity,
+        "streaks": {"step_goal_days": step_streak, "sleep_goal_days": sleep_streak},
+        "stress_balance_7d": stress_balance_7d,
     }

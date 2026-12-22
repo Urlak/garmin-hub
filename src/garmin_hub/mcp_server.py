@@ -15,12 +15,14 @@ from starlette.applications import Starlette
 
 from garmin_hub.analytics import (
     compute_baselines,
+    compute_health_signals,
+    compute_sleep_intelligence,
     compute_window_comparison,
     enrich_activity,
     select_latest_vo2_max,
 )
 from garmin_hub.db import connect_db, init_db
-from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot
+from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot, load_hr_zone_bounds
 
 SLEEP_COLUMNS = (
     "date_iso",
@@ -33,6 +35,15 @@ SLEEP_COLUMNS = (
     "sleep_start_ts",
     "sleep_end_ts",
     "spo2_avg",
+    "spo2_min",
+    "respiration_avg",
+    "sleep_need_min",
+    "next_sleep_need_min",
+    "sleep_avg_hr",
+    "sleep_avg_stress",
+    "sleep_awake_count",
+    "sleep_nap_seconds",
+    "breathing_disruption",
 )
 
 RECOVERY_COLUMNS = (
@@ -45,10 +56,19 @@ RECOVERY_COLUMNS = (
     "hrv_last_night",
     "hrv_weekly_avg",
     "hrv_status",
+    "hrv_baseline_low",
+    "hrv_baseline_upper",
+    "hrv_5min_high",
     "resting_hr",
     "min_hr",
     "max_hr",
     "stress_avg",
+    "stress_rest_pct",
+    "stress_high_pct",
+    "respiration_avg",
+    "spo2_min",
+    "sleep_avg_stress",
+    "breathing_disruption",
 )
 
 
@@ -115,6 +135,7 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
             "meta": snap["meta"],
             "today": snap["today"],
             "baselines": snap["baselines"],
+            "insights": snap["insights"],
             "llm_brief": snap["llm_brief"],
         }
 
@@ -159,21 +180,23 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
                 (start.isoformat(), end.isoformat()),
             ).fetchall()
             baseline_rows = conn.execute(
-                """
-                SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,
-                       body_battery_high, sleep_start_ts
+                f"""
+                SELECT {", ".join(DAILY_SERIES_FIELDS)}
                 FROM daily_metrics
                 WHERE date_iso BETWEEN ? AND ?
                 """,
                 (earliest_90d, end.isoformat()),
             ).fetchall()
-        baselines = compute_baselines([dict(r) for r in baseline_rows], today=end)
+        baseline_dicts = [dict(r) for r in baseline_rows]
+        baselines = compute_baselines(baseline_dicts, today=end)
+        sleep_intel = compute_sleep_intelligence(baseline_dicts, today=end)
         return {
             "start_date": start.isoformat(),
             "end_date": end.isoformat(),
             "count": len(rows),
             "sleep_regularity_std_min": baselines["sleep_regularity_std_min"],
             "sleep_delta_min": baselines["sleep_delta_min"],
+            "sleep_intelligence": sleep_intel,
             "days": [dict(row) for row in rows],
         }
 
@@ -193,15 +216,16 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
                 (start.isoformat(), end.isoformat()),
             ).fetchall()
             baseline_rows = conn.execute(
-                """
-                SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,
-                       body_battery_high, sleep_start_ts
+                f"""
+                SELECT {", ".join(DAILY_SERIES_FIELDS)}
                 FROM daily_metrics
                 WHERE date_iso BETWEEN ? AND ?
                 """,
                 (earliest_90d, end.isoformat()),
             ).fetchall()
-        baselines = compute_baselines([dict(r) for r in baseline_rows], today=end)
+        baseline_dicts = [dict(r) for r in baseline_rows]
+        baselines = compute_baselines(baseline_dicts, today=end)
+        health_signals = compute_health_signals(baseline_dicts, today=end)
         return {
             "start_date": start.isoformat(),
             "end_date": end.isoformat(),
@@ -210,6 +234,7 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
             "hrv_delta_pct": baselines["hrv_delta_pct"],
             "medians_7d": baselines["medians_7d"],
             "medians_28d": baselines["medians_28d"],
+            "health_signals": health_signals,
             "days": [dict(row) for row in rows],
         }
 
@@ -264,11 +289,12 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
                 """,
                 params,
             ).fetchall()
+            hr_bounds = load_hr_zone_bounds(conn)
         return {
             "since": start_iso,
             "activity_type": activity_type,
             "count": len(rows),
-            "activities": [enrich_activity(dict(row)) for row in rows],
+            "activities": [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in rows],
         }
 
     @mcp.tool()

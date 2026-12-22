@@ -179,6 +179,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(snap.status_code, 200)
                 self.assertEqual(snap.headers.get("cache-control"), "no-store")
                 self.assertEqual(snap.json()["schema_version"], 1)
+                self.assertIn("insights", snap.json())
+                self.assertIn("health_signals", snap.json()["insights"])
 
                 trends = client.get("/api/trends?days=30")
                 self.assertEqual(trends.status_code, 200)
@@ -189,6 +191,7 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("readiness", tdata)
                 self.assertIn("acwr", tdata)
                 self.assertIn("weight", tdata)
+                self.assertIn("insights", tdata)
 
                 acts_resp = client.get("/api/activities?days=30")
                 self.assertEqual(acts_resp.status_code, 200)
@@ -307,6 +310,35 @@ class TestWebAndMcp(unittest.TestCase):
                 overview = _parse_tool_payload(overview_resp.json())
                 self.assertEqual(overview["today"]["steps"], 8123)
                 self.assertEqual(overview["today"]["stress_avg"], 22)
+                self.assertIn("insights", overview)
+
+                sleep_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_get_sleep", "arguments": {"days": 7}},
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(sleep_resp.status_code, 200)
+                sleep_data = _parse_tool_payload(sleep_resp.json())
+                self.assertIn("sleep_intelligence", sleep_data)
+
+                rec_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 8,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_get_recovery", "arguments": {"days": 7}},
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(rec_resp.status_code, 200)
+                rec_data = _parse_tool_payload(rec_resp.json())
+                self.assertIn("health_signals", rec_data)
 
                 vo2_resp = client.post(
                     "/mcp",
