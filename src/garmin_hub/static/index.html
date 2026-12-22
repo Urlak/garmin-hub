@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>garmin-hub</title>
+  <title>Garmin Hub</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/app.css" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
   <script src="/static/app.js" defer></script>
@@ -20,7 +21,7 @@
             </svg>
           </div>
           <div>
-            <div class="brand-title">Garmin Hub</div>
+            <h1 class="brand-title">Garmin Hub</h1>
             <div class="brand-sub" x-text="headerSubtitle()"></div>
           </div>
         </div>
@@ -36,11 +37,11 @@
         </div>
       </div>
 
-      <nav class="tab-nav" aria-label="Primary navigation">
-        <button class="tab-btn" :class="{ 'is-active': tab === 'today' }" @click="setTab('today')">Today</button>
-        <button class="tab-btn" :class="{ 'is-active': tab === 'activities' }" @click="setTab('activities')">Activities</button>
-        <button class="tab-btn" :class="{ 'is-active': tab === 'coach' }" @click="setTab('coach')">AI Coach</button>
-      </nav>
+      <div class="tab-nav" role="tablist" aria-label="Primary navigation">
+        <button class="tab-btn" role="tab" :aria-selected="tab === 'today' ? 'true' : 'false'" :class="{ 'is-active': tab === 'today' }" @click="setTab('today')">Today</button>
+        <button class="tab-btn" role="tab" :aria-selected="tab === 'activities' ? 'true' : 'false'" :class="{ 'is-active': tab === 'activities' }" @click="setTab('activities')">Activities</button>
+        <button class="tab-btn" role="tab" :aria-selected="tab === 'coach' ? 'true' : 'false'" :class="{ 'is-active': tab === 'coach' }" @click="setTab('coach')">AI Coach</button>
+      </div>
     </div>
   </header>
 
@@ -64,7 +65,7 @@
     <section x-show="!loading && tab === 'today'" class="today-grid">
       <div class="today-left">
         <!-- Hero Body Battery -->
-        <button class="card hero-card" :class="{ 'is-selected': metric === 'body_battery' }" @click="selectMetric('body_battery', false)">
+        <button class="card hero-card" :class="{ 'is-selected': metric === 'body_battery' }" :aria-label="'Body battery ' + fmtInt(today.body_battery_latest) + ', show chart'" :aria-pressed="metric === 'body_battery' ? 'true' : 'false'" @click="selectMetric('body_battery', false)">
           <svg viewBox="0 0 74 74" width="74" height="74" aria-hidden="true" style="flex-shrink:0;">
             <circle cx="37" cy="37" r="33" fill="none" stroke="var(--border)" stroke-width="8"></circle>
             <circle cx="37" cy="37" r="33" fill="none" stroke="var(--c-bb)" stroke-width="8" stroke-linecap="round"
@@ -84,21 +85,25 @@
         </button>
 
         <!-- 6 Clickable Daily Rings (Alpine keeps DOM nodes intact so scrollLeft never resets!) -->
-        <div id="daily-ring-strip" class="ring-strip" aria-label="Daily metrics">
-          <template x-for="ring in dailyRings" :key="ring.id">
-            <button class="ring-card" @click="selectMetric(ring.id, false)"
-                    :style="metric === ring.id ? 'border-color:' + ring.color + ';box-shadow:0 0 0 1px ' + ring.color + ';' : ''">
-              <svg viewBox="0 0 52 52" width="52" height="52" aria-hidden="true">
-                <circle cx="26" cy="26" r="23" fill="none" stroke="var(--border)" stroke-width="5.5"></circle>
-                <circle cx="26" cy="26" r="23" fill="none" :stroke="ring.color" stroke-width="5.5" stroke-linecap="round"
-                        :stroke-dasharray="ringDash(ring.pct, 23)" transform="rotate(-90 26 26)"></circle>
-                <text x="26" y="26" text-anchor="middle" dominant-baseline="central" class="tabular-nums"
-                      style="font-size:12.5px;font-weight:700;fill:var(--text);" x-text="ring.center"></text>
-              </svg>
-              <div class="ring-label" x-text="ring.label"></div>
-              <div class="ring-sub tabular-nums" x-text="ring.sub"></div>
-            </button>
-          </template>
+        <div class="ring-strip-wrap">
+          <div id="daily-ring-strip" class="ring-strip" aria-label="Daily metrics">
+            <template x-for="ring in dailyRings" :key="ring.id">
+              <button class="ring-card" @click="selectMetric(ring.id, false)"
+                      :aria-label="ring.label + ' ' + ring.center + ', show chart'"
+                      :aria-pressed="metric === ring.id ? 'true' : 'false'"
+                      :style="metric === ring.id ? 'border-color:' + ring.color + ';box-shadow:0 0 0 1px ' + ring.color + ';' : ''">
+                <svg viewBox="0 0 52 52" width="52" height="52" aria-hidden="true">
+                  <circle cx="26" cy="26" r="23" fill="none" stroke="var(--border)" stroke-width="5.5"></circle>
+                  <circle cx="26" cy="26" r="23" fill="none" :stroke="ring.color" stroke-width="5.5" stroke-linecap="round"
+                          :stroke-dasharray="ringDash(ring.pct, 23)" transform="rotate(-90 26 26)"></circle>
+                  <text x="26" y="26" text-anchor="middle" dominant-baseline="central" class="tabular-nums"
+                        style="font-size:12.5px;font-weight:700;fill:var(--text);" x-text="ring.center"></text>
+                </svg>
+                <div class="ring-label" x-text="ring.label"></div>
+                <div class="ring-sub tabular-nums" x-text="ring.sub"></div>
+              </button>
+            </template>
+          </div>
         </div>
 
         <!-- Mobile Spotlight Panel (directly below rings) -->
@@ -162,6 +167,8 @@
           <div class="trend-grid">
             <template x-for="p in trendPills" :key="p.id">
               <button class="trend-card" @click="selectMetric(p.id, true)"
+                      :aria-label="p.label + ' ' + p.value + ', show chart'"
+                      :aria-pressed="metric === p.id ? 'true' : 'false'"
                       :style="metric === p.id ? 'border-color:' + p.color + ';box-shadow:0 0 0 1px ' + p.color + ';' : ''">
                 <div class="meta-label" x-text="p.label"></div>
                 <div class="trend-val tabular-nums" x-text="p.value"></div>
@@ -173,7 +180,7 @@
 
         <!-- Collapsible 1-line AI Coach Strip -->
         <div class="card ai-strip">
-          <button class="ai-strip-btn" @click="aiExpanded = !aiExpanded">
+          <button class="ai-strip-btn" :aria-expanded="aiExpanded ? 'true' : 'false'" @click="aiExpanded = !aiExpanded">
             <div class="ai-strip-left">
               <span class="badge-chip" :style="briefBadgeStyle(snapshot.llm_brief)" x-text="briefBadgeLabel(snapshot.llm_brief)"></span>
               <span class="ai-headline" x-text="snapshot.llm_brief ? snapshot.llm_brief.headline : 'Daily AI analysis arrives in Phase 4'"></span>

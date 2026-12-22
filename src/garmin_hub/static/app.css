@@ -34,7 +34,7 @@
   --radius-sm: 8px;
 }
 
-body.theme-light {
+html.theme-light, body.theme-light {
   --bg: #f3f5f9;
   --card: #ffffff;
   --card-elev: #f7f9fc;
@@ -71,6 +71,14 @@ body.theme-light {
 
 [x-cloak] {
   display: none !important;
+}
+
+html {
+  min-height: 100%;
+}
+
+body {
+  min-height: 100vh;
 }
 
 html, body {
@@ -148,6 +156,7 @@ button {
 }
 
 .brand-title {
+  margin: 0;
   font-size: 14px;
   font-weight: 700;
   line-height: 1.2;
@@ -356,10 +365,26 @@ button {
 }
 
 /* Ring Strip */
+.ring-strip-wrap {
+  position: relative;
+}
+
+.ring-strip-wrap::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 4px;
+  width: 24px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--bg));
+}
+
 .ring-strip {
   display: flex;
   gap: 8px;
   overflow-x: auto;
+  padding-right: 14px;
   padding-bottom: 4px;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
@@ -371,9 +396,9 @@ button {
 }
 
 .ring-card {
-  flex: 0 0 84px;
+  flex: 0 0 74px;
   scroll-snap-align: start;
-  padding: 9px 6px;
+  padding: 9px 4px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: var(--card);
@@ -902,16 +927,22 @@ button {
     padding: 18px 20px 40px;
   }
 
+  .ring-strip-wrap::after {
+    display: none;
+  }
+
   .ring-strip {
     display: grid;
     grid-template-columns: repeat(6, 1fr);
     overflow-x: visible;
+    padding-right: 0;
     padding-bottom: 0;
   }
 
   .ring-card {
     flex: initial;
     width: auto;
+    padding: 9px 6px;
   }
 
   .trend-grid {

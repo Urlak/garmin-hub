@@ -180,8 +180,17 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(briefs_resp.status_code, 200)
                 self.assertEqual(briefs_resp.json()["count"], 0)
 
+                favicon_resp = client.get("/favicon.ico")
+                self.assertEqual(favicon_resp.status_code, 200)
+                self.assertIn("image/svg+xml", favicon_resp.headers.get("content-type", ""))
+
                 index_resp = client.get("/")
                 self.assertEqual(index_resp.status_code, 200)
+                self.assertIn("<title>Garmin Hub</title>", index_resp.text)
+                self.assertIn("/favicon.ico", index_resp.text)
+                self.assertIn('role="tablist"', index_resp.text)
+                self.assertIn('role="tab"', index_resp.text)
+                self.assertIn('<h1 class="brand-title">', index_resp.text)
                 self.assertIn("garminHub()", index_resp.text)
                 self.assertIn("is-hidden", index_resp.text)
                 self.assertNotIn('x-show="spotlight.hasData"', index_resp.text)

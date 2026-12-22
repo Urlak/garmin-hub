@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -37,6 +37,13 @@ from garmin_hub.snapshot import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="8" fill="#161822"/>'
+    '<polyline points="26 16 22 16 19 25 13 7 10 16 6 16" fill="none" '
+    'stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>'
+    "</svg>"
+)
 
 
 async def _send_json_error(
@@ -310,6 +317,14 @@ def create_app(settings: Settings) -> FastAPI:
                 }
             )
         return {"count": len(briefs), "briefs": briefs}
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(
+            content=FAVICON_SVG,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     @app.get("/")
     def index() -> FileResponse:

@@ -30,7 +30,7 @@ if (window.Chart) {
 }
 
 function cssVar(name) {
-  return getComputedStyle(document.body).getPropertyValue(name).trim();
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
 function hexToRgba(color, alpha) {
@@ -77,6 +77,34 @@ function safeStorageSet(key, value) {
   }
 }
 
+function localTodayIso() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function buildDateRange(endIso, days) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(endIso || ''));
+  const baseMs = match
+    ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : (() => {
+        const now = new Date();
+        return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      })();
+  const count = Math.max(1, Number(days) || 7);
+  const out = [];
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const dt = new Date(baseMs - i * 86400000);
+    const y = dt.getUTCFullYear();
+    const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(dt.getUTCDate()).padStart(2, '0');
+    out.push(`${y}-${m}-${d}`);
+  }
+  return out;
+}
+
 function garminHub() {
   return {
     loading: true,
@@ -88,6 +116,7 @@ function garminHub() {
     range: '7d',
     ranges: ['7d', '30d', '90d'],
     aiExpanded: false,
+    nowTick: Date.now(),
     snapshot: { meta: {}, today: {}, baselines: {}, series: {}, recent_activities: [], llm_brief: null },
     meta: { stale: false, stale_hours: null, last_error: null, api_key_warning: false, api_key_days_left: null, api_key_expires_at: null },
     today: {},
@@ -115,8 +144,10 @@ function garminHub() {
     async init() {
       const savedTheme = safeStorageGet('garmin_hub_theme');
       if (savedTheme === 'light') this.darkMode = false;
+      document.documentElement.classList.toggle('theme-light', !this.darkMode);
       document.body.classList.toggle('theme-light', !this.darkMode);
       this._lastIsDesktop = window.innerWidth >= 1024;
+      this._lastRefreshAt = 0;
 
       window.addEventListener('resize', () => {
         clearTimeout(this._resizeTimer);
@@ -129,12 +160,30 @@ function garminHub() {
         }, 120);
       });
 
+      this._tickTimer = setInterval(() => {
+        this.nowTick = Date.now();
+      }, 60000);
+
+      this._refreshTimer = setInterval(() => {
+        if (!document.hidden) {
+          this.refreshData();
+        }
+      }, 300000);
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && Date.now() - this._lastRefreshAt >= 300000) {
+          this.refreshData();
+        }
+      });
+
       try {
         const snapResp = await fetch('/garmin.json', { cache: 'no-store' });
         if (!snapResp.ok) throw new Error(`HTTP ${snapResp.status}`);
         this.snapshot = await snapResp.json();
         this.meta = this.snapshot.meta || {};
         this.today = this.snapshot.today || {};
+        this.nowTick = Date.now();
+        this._lastRefreshAt = this.nowTick;
         await this.ensureTrends(7);
         this.rebuildCards();
         this.updateSpotlightState();
@@ -146,9 +195,31 @@ function garminHub() {
       }
     },
 
+    async refreshData() {
+      try {
+        const snapResp = await fetch('/garmin.json', { cache: 'no-store' });
+        if (!snapResp.ok) return;
+        this.snapshot = await snapResp.json();
+        this.meta = this.snapshot.meta || {};
+        this.today = this.snapshot.today || {};
+        this.nowTick = Date.now();
+        this._lastRefreshAt = this.nowTick;
+        this.trendsCache = {};
+        await this.ensureTrends(parseInt(this.range, 10));
+        this.rebuildCards();
+        this.updateSpotlightState();
+        if (this.tab === 'today') {
+          this.$nextTick(() => this.drawSpotlight(false));
+        }
+      } catch (_err) {
+        // Ignore transient background refresh errors
+      }
+    },
+
     toggleTheme() {
       this.darkMode = !this.darkMode;
       safeStorageSet('garmin_hub_theme', this.darkMode ? 'dark' : 'light');
+      document.documentElement.classList.toggle('theme-light', !this.darkMode);
       document.body.classList.toggle('theme-light', !this.darkMode);
       this.$nextTick(() => this.drawSpotlight(false));
     },
@@ -329,7 +400,7 @@ function garminHub() {
         return this.meta.stale_hours !== null ? `Stale · ${Math.round(this.meta.stale_hours)}h` : 'No sync';
       }
       if (!this.meta.last_sync_ok_at) return 'Ready';
-      const mins = Math.max(0, Math.round((Date.now() - Date.parse(this.meta.last_sync_ok_at)) / 60000));
+      const mins = Math.max(0, Math.round((this.nowTick - Date.parse(this.meta.last_sync_ok_at)) / 60000));
       if (mins < 1) return 'Just now';
       if (mins < 60) return `${mins}m ago`;
       return `${Math.round(mins / 60)}h ago`;
@@ -467,15 +538,19 @@ function garminHub() {
       const days = parseInt(this.range, 10);
       const trend = this.trendsCache[days] || { daily: [], vo2_max: [], baselines: this.snapshot.baselines || {} };
       const allDaily = trend.daily || [];
-      const daily = this.metric === 'weight'
-        ? allDaily.filter((r) => r.weight_kg !== null && r.weight_kg !== undefined)
-        : allDaily.filter(hasCoreMetrics);
-      const labels = daily.map((r) => (r.date_iso || '').slice(5));
       const b = trend.baselines || this.snapshot.baselines || {};
       const t = this.today || {};
       const med28 = b.medians_28d || {};
 
-      const makeSeries = (fn) => daily.map(fn);
+      const weightRows = allDaily.filter((r) => r.weight_kg !== null && r.weight_kg !== undefined);
+      const coreDaily = allDaily.filter(hasCoreMetrics);
+      const byDate = new Map(coreDaily.map((r) => [r.date_iso, r]));
+      const lastCoreDate = coreDaily.length > 0 ? coreDaily[coreDaily.length - 1].date_iso : null;
+      const endIso = [t.date_iso, lastCoreDate].filter(Boolean).sort().pop() || localTodayIso();
+      const dateRange = buildDateRange(endIso, days);
+      const labels = dateRange.map((d) => d.slice(5));
+
+      const makeSeries = (fn) => dateRange.map((d) => (byDate.has(d) ? fn(byDate.get(d)) : null));
 
       switch (this.metric) {
         case 'body_battery':
@@ -632,8 +707,8 @@ function garminHub() {
             type: 'line',
             colorVar: '--c-weight',
             sparse: true,
-            labels,
-            values: makeSeries((r) => r.weight_kg),
+            labels: weightRows.map((r) => (r.date_iso || '').slice(5)),
+            values: weightRows.map((r) => r.weight_kg),
             stats: [
               { label: 'Latest date', value: t.weight ? t.weight.recorded_date : '—' },
               { label: 'Days ago', value: t.weight ? `${t.weight.days_ago}d` : '—' },
@@ -690,6 +765,7 @@ function garminHub() {
           };
         case 'load': {
           const acwr = t.acwr || {};
+          const insufficient = !acwr.status || acwr.status === 'insufficient_data';
           return {
             title: 'Load Ratio (ACWR)',
             latest: acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—',
@@ -699,9 +775,10 @@ function garminHub() {
             colorVar: '--c-load',
             labels,
             values: makeSeries((r) => r.acwr),
+            emptyMessage: insufficient ? 'Needs at least 14 days of activity history to calculate Load Ratio (ACWR).' : '',
             stats: [
               { label: 'Acute (7d)', value: acwr.acute_7d !== undefined ? String(acwr.acute_7d) : '—' },
-              { label: 'Chronic (wk)', value: acwr.chronic_28d_weekly !== undefined ? String(acwr.chronic_28d_weekly) : '—' },
+              { label: 'Chronic (wk)', value: insufficient ? '—' : (acwr.chronic_28d_weekly !== undefined ? String(acwr.chronic_28d_weekly) : '—') },
               { label: 'Target zone', value: '0.8 – 1.3' },
               { label: 'Source', value: 'TrainingLoad' },
             ],
@@ -710,27 +787,33 @@ function garminHub() {
             note: 'Proxy ratio from activityTrainingLoad: 7d acute load divided by 28d weekly average.',
           };
         }
-        default:
+        default: {
+          const values = makeSeries((r) => r.steps);
+          const stepVals = values.filter((v) => v !== null && v !== undefined);
+          const rangeAvg = stepVals.length > 0
+            ? stepVals.reduce((acc, v) => acc + v, 0) / stepVals.length
+            : (days === 7 ? b.steps_7d_avg : null);
           return {
             title: 'Steps',
             latest: this.fmtInt(t.steps),
-            badge: b.steps_7d_avg ? `${Math.round(b.steps_7d_avg).toLocaleString()} avg · 7d` : '',
+            badge: rangeAvg !== null && rangeAvg !== undefined ? `${Math.round(rangeAvg).toLocaleString()} avg · ${this.range}` : '',
             badgeColor: 'var(--c-steps)',
             type: 'bar',
             goal: t.step_goal || 10000,
             colorVar: '--c-steps',
             labels,
-            values: makeSeries((r) => r.steps),
+            values,
             stats: [
               { label: 'Goal', value: this.fmtInt(t.step_goal || 10000) },
               { label: 'Distance', value: this.fmtDistance(t.distance_m) },
               { label: 'Active kcal', value: this.fmtInt(t.active_kcal) },
-              { label: '7d avg', value: b.steps_7d_avg ? Math.round(b.steps_7d_avg).toLocaleString() : '—' },
+              { label: `${this.range} avg`, value: rangeAvg !== null && rangeAvg !== undefined ? Math.round(rangeAvg).toLocaleString() : '—' },
             ],
             stages: [],
             factors: [],
             note: 'Bright bar highlights the latest day; dashed line marks the daily step goal.',
           };
+        }
       }
     },
 
@@ -741,7 +824,7 @@ function garminHub() {
         ...cfg,
         hasData: nonNullCount > 0,
         emptyMessage: nonNullCount === 0
-          ? (this.trendsError || (this.range === '7d' ? 'No readings in last 7d — try 30d or 90d.' : 'No readings recorded in this range.'))
+          ? (this.trendsError || cfg.emptyMessage || (this.range === '7d' ? 'No readings in last 7d — try 30d or 90d.' : 'No readings recorded in this range.'))
           : '',
       };
     },
@@ -782,6 +865,8 @@ function garminHub() {
         const ctx = canvas.getContext('2d');
         const values = cfg.values;
         const labels = cfg.labels;
+        const lastNonNullIdx = values.reduce((acc, v, i) => (v !== null && v !== undefined ? i : acc), -1);
+        const baseRadius = values.length > 35 ? 2 : 3.5;
 
         const dataset = cfg.type === 'bar'
           ? {
@@ -793,7 +878,7 @@ function garminHub() {
                 const { chart, dataIndex } = context;
                 const area = chart.chartArea;
                 if (!area) return hexToRgba(accent, 0.7);
-                const isLast = dataIndex === values.length - 1;
+                const isLast = dataIndex === lastNonNullIdx;
                 const grad = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
                 grad.addColorStop(0, hexToRgba(accent, isLast ? 1.0 : 0.58));
                 grad.addColorStop(1, hexToRgba(accent, isLast ? 0.65 : 0.16));
@@ -808,8 +893,8 @@ function garminHub() {
               backgroundColor: cfg.sparse ? 'transparent' : hexToRgba(accent, 0.16),
               fill: !cfg.sparse,
               tension: 0.3,
-              spanGaps: true,
-              pointRadius: values.map((v, i) => (v === null || v === undefined ? 0 : (i === values.length - 1 ? 5 : 3.5))),
+              spanGaps: Boolean(cfg.sparse),
+              pointRadius: values.map((v, i) => (v === null || v === undefined ? 0 : (i === lastNonNullIdx ? 4.5 : baseRadius))),
               pointBackgroundColor: accent,
               pointBorderWidth: 0,
             };
@@ -865,7 +950,7 @@ function garminHub() {
     },
 
     briefBadgeLabel(brief) {
-      if (!brief || !brief.status_badge) return 'Phase 4';
+      if (!brief || !brief.status_badge) return 'AI Coach';
       if (brief.status_badge === 'green') return 'Good to push';
       if (brief.status_badge === 'yellow') return 'Steady day';
       if (brief.status_badge === 'red') return 'Recover';
