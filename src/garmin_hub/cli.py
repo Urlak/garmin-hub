@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from garmin_hub.collector import backfill, sync_recent
+from garmin_hub.collector import backfill, reparse_all_from_raw, sync_recent
 from garmin_hub.config import Settings, load_settings, require_garmin_api_key
 from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, set_sync_state
 from garmin_hub.garmin_client import GarminClientWrapper
@@ -192,9 +192,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Total historical days to backfill",
     )
 
-    subparsers.add_parser(
+    snapshot_parser = subparsers.add_parser(
         "snapshot",
         help="Rebuild atomic garmin.json offline from existing SQLite archive",
+    )
+    snapshot_parser.add_argument(
+        "--reparse",
+        action="store_true",
+        help="Re-normalize daily, sleep, and HRV fields from raw_snapshots offline before rebuilding snapshot",
     )
 
     backup_parser = subparsers.add_parser(
@@ -319,10 +324,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             conn = connect_db(_db_path(settings))
             try:
                 init_db(conn)
+                reparsed = reparse_all_from_raw(conn) if args.reparse else None
                 snap_path = _rebuild_snapshot(conn, settings)
             finally:
                 conn.close()
-            print(json.dumps({"snapshot_path": str(snap_path)}, indent=2))
+            out: dict[str, Any] = {"snapshot_path": str(snap_path)}
+            if reparsed is not None:
+                out["reparsed"] = reparsed
+            print(json.dumps(out, indent=2))
             return 0
 
         if args.command == "backup":

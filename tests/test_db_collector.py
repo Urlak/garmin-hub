@@ -11,7 +11,12 @@ from typing import Any
 
 from garmin_personal_api.errors import HttpError
 
-from garmin_hub.collector import backfill, reparse_daily_summaries_from_raw, sync_recent
+from garmin_hub.collector import (
+    backfill,
+    reparse_all_from_raw,
+    reparse_daily_summaries_from_raw,
+    sync_recent,
+)
 from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, upsert_raw_snapshot
 from garmin_hub.garmin_client import GarminClientWrapper
 
@@ -371,7 +376,111 @@ class TestDbAndCollector(unittest.TestCase):
                 self.assertIn("weight_kg", cols)
                 self.assertIn("floors_ascended", cols)
                 self.assertIn("intensity_moderate_min", cols)
+                self.assertIn("sleep_need_min", cols)
+                self.assertIn("hrv_baseline_low", cols)
+                self.assertIn("floors_goal", cols)
+                self.assertIn("stress_rest_pct", cols)
                 self.assertEqual(conn.execute("SELECT steps FROM daily_metrics").fetchone()[0], 5000)
+            finally:
+                conn.close()
+
+    def test_reparse_all_from_raw_and_optional_goals_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                client = _FakeClient()
+                client.get_effective_weight_goals = lambda s, e: [{"goalValue": 76500}]  # type: ignore[attr-defined]
+                client.get_heart_rate_zones = lambda: [{"trainingMethod": "HR_MAX", "zone1Floor": 95, "zone2Floor": 115, "zone3Floor": 135, "zone4Floor": 155, "zone5Floor": 172, "maxHeartRateUsed": 190}]  # type: ignore[attr-defined]
+                sync_recent(
+                    conn,
+                    client,
+                    days=2,
+                    today=dt.date(2026, 12, 21),
+                    now=dt.datetime(2026, 12, 21, 10, 0, tzinfo=dt.UTC),
+                )
+
+                self.assertEqual(get_sync_state(conn)["weight_goal_kg"], "76.5")
+                hr_zone_raw = conn.execute(
+                    "SELECT COUNT(*) FROM raw_snapshots WHERE endpoint = 'heart_rate_zones'"
+                ).fetchone()[0]
+                self.assertEqual(hr_zone_raw, 1)
+
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_summaries",
+                    "2026-12-21..2026-12-21",
+                    {
+                        "data": [
+                            {
+                                "calendarDate": "2026-12-21",
+                                "movement": {"floorsAscended": {"value": 9, "goal": 12}},
+                                "respiration": {"avgValue": 14.5},
+                                "pulseOx": {"minValue": 91},
+                                "stress": {"restProportion": 0.42, "highStressProportion": 0.08},
+                            }
+                        ]
+                    },
+                    "2026-12-21T15:00:00Z",
+                )
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_sleep_summaries",
+                    "2026-12-21..2026-12-21",
+                    [
+                        {
+                            "calendarDate": "2026-12-21",
+                            "sleepNeed": {"actual": 480},
+                            "nextSleepNeed": {"actual": 495},
+                            "avgHeartRate": 51.0,
+                            "avgSleepStress": 14.5,
+                            "averageRespirationValue": 14.2,
+                            "lowestSpO2Value": 90,
+                            "awakeCount": 2,
+                            "napTimeSeconds": 1200,
+                            "breathingDisruptionSeverity": "NONE",
+                        }
+                    ],
+                    "2026-12-21T15:00:00Z",
+                )
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_hrv_summaries",
+                    "2026-12-21..2026-12-21",
+                    {
+                        "hrvSummaries": [
+                            {
+                                "calendarDate": "2026-12-21",
+                                "lastNightAvg": 62.0,
+                                "lastNight5MinHigh": 88.0,
+                                "baseline": {"balancedLow": 54.0, "balancedUpper": 72.0},
+                            }
+                        ]
+                    },
+                    "2026-12-21T15:00:00Z",
+                )
+                conn.commit()
+                counts = reparse_all_from_raw(conn)
+                self.assertGreaterEqual(counts["daily_summaries"], 1)
+                self.assertGreaterEqual(counts["daily_sleep_summaries"], 1)
+                self.assertGreaterEqual(counts["daily_hrv_summaries"], 1)
+
+                row = conn.execute("SELECT * FROM daily_metrics WHERE date_iso = '2026-12-21'").fetchone()
+                self.assertEqual(row["floors_goal"], 12)
+                self.assertEqual(row["respiration_avg"], 14.2)
+                self.assertEqual(row["spo2_min"], 90)
+                self.assertEqual(row["stress_rest_pct"], 42.0)
+                self.assertEqual(row["stress_high_pct"], 8.0)
+                self.assertEqual(row["sleep_need_min"], 480)
+                self.assertEqual(row["next_sleep_need_min"], 495)
+                self.assertEqual(row["sleep_avg_hr"], 51.0)
+                self.assertEqual(row["sleep_avg_stress"], 14.5)
+                self.assertEqual(row["sleep_awake_count"], 2)
+                self.assertEqual(row["sleep_nap_seconds"], 1200)
+                self.assertEqual(row["breathing_disruption"], "NONE")
+                self.assertEqual(row["hrv_baseline_low"], 54.0)
+                self.assertEqual(row["hrv_baseline_upper"], 72.0)
+                self.assertEqual(row["hrv_5min_high"], 88.0)
             finally:
                 conn.close()
 

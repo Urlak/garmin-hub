@@ -158,6 +158,84 @@ def _extract_weight_entries(payload: Any) -> list[tuple[str, float]]:
     return parsed
 
 
+def _proportion_to_pct(value: Any) -> float | None:
+    parsed = _as_float(value)
+    if parsed is None:
+        return None
+    pct = parsed * 100.0 if parsed <= 1.0 else parsed
+    return round(pct, 1)
+
+
+def _extract_weight_goal_kg(payload: Any) -> float | None:
+    """Extract target weight in kg from Garmin effective weight goal payload (grams > 500 -> kg)."""
+    candidates: list[Mapping[str, Any]] = []
+    if isinstance(payload, list):
+        candidates = [item for item in payload if isinstance(item, Mapping)]
+    elif isinstance(payload, Mapping):
+        for key in ("goals", "weightGoals", "data"):
+            nested = payload.get(key)
+            if isinstance(nested, list):
+                candidates = [item for item in nested if isinstance(item, Mapping)]
+                break
+        if not candidates:
+            candidates = [payload]
+
+    for entry in reversed(candidates):
+        raw = _as_float(
+            _first_not_none(
+                entry.get("userGoalValue"),
+                entry.get("goalValue"),
+                entry.get("targetWeight"),
+                entry.get("value"),
+            )
+        )
+        if raw is not None and raw > 0:
+            return round(raw / 1000.0, 2) if raw > 500.0 else round(raw, 2)
+    return None
+
+
+def _parse_sleep_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
+    sleep_score = _as_int(_nested_get(item, "sleepScores", "overall", "value"))
+    if sleep_score is None:
+        sleep_score = _as_int(_nested_get(item, "sleepScores", "overallScore"))
+    disruption = item.get("breathingDisruptionSeverity")
+    return {
+        "sleep_seconds": _as_int(item.get("sleepTimeSeconds")),
+        "deep_sleep_seconds": _as_int(item.get("deepSleepSeconds")),
+        "light_sleep_seconds": _as_int(item.get("lightSleepSeconds")),
+        "rem_sleep_seconds": _as_int(item.get("remSleepSeconds")),
+        "awake_sleep_seconds": _as_int(item.get("awakeSleepSeconds")),
+        "sleep_score": sleep_score,
+        "sleep_start_ts": _as_int(item.get("sleepStartTimestampLocal")),
+        "sleep_end_ts": _as_int(item.get("sleepEndTimestampLocal")),
+        "spo2_avg": _as_float(item.get("averageSpO2Value")),
+        "spo2_min": _as_int(item.get("lowestSpO2Value")),
+        "respiration_avg": _as_float(item.get("averageRespirationValue")),
+        "sleep_need_min": _as_int(_nested_get(item, "sleepNeed", "actual")),
+        "next_sleep_need_min": _as_int(_nested_get(item, "nextSleepNeed", "actual")),
+        "sleep_avg_hr": _as_float(item.get("avgHeartRate")),
+        "sleep_avg_stress": _as_float(item.get("avgSleepStress")),
+        "sleep_awake_count": _as_int(item.get("awakeCount")),
+        "sleep_nap_seconds": _as_int(item.get("napTimeSeconds")),
+        "breathing_disruption": disruption.strip() if isinstance(disruption, str) and disruption.strip() else None,
+    }
+
+
+def _parse_hrv_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
+    last_night = _as_float(item.get("lastNightAvg"))
+    if last_night is None:
+        last_night = _as_float(item.get("lastNight"))
+    status = item.get("status")
+    return {
+        "hrv_last_night": last_night,
+        "hrv_weekly_avg": _as_float(item.get("weeklyAvg")),
+        "hrv_status": status if isinstance(status, str) else None,
+        "hrv_baseline_low": _as_float(_nested_get(item, "baseline", "balancedLow")),
+        "hrv_baseline_upper": _as_float(_nested_get(item, "baseline", "balancedUpper")),
+        "hrv_5min_high": _as_float(item.get("lastNight5MinHigh")),
+    }
+
+
 def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize a Garmin Personal API daily summary object (nested or flat fallback)."""
     return {
@@ -195,6 +273,8 @@ def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
         "stress_avg": _as_int(
             _first_not_none(_nested_get(item, "stress", "avgLevel"), item.get("averageStressLevel"))
         ),
+        "stress_rest_pct": _proportion_to_pct(_nested_get(item, "stress", "restProportion")),
+        "stress_high_pct": _proportion_to_pct(_nested_get(item, "stress", "highStressProportion")),
         "body_battery_high": _as_int(
             _first_not_none(_nested_get(item, "bodyBattery", "maxValue"), item.get("bodyBatteryHighestValue"))
         ),
@@ -207,6 +287,8 @@ def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
         "body_battery_charged": _as_int(_nested_get(item, "bodyBattery", "chargedValue")),
         "body_battery_drained": _as_int(_nested_get(item, "bodyBattery", "drainedValue")),
         "spo2_avg": _as_float(_nested_get(item, "pulseOx", "avgValue")),
+        "spo2_min": _as_int(_nested_get(item, "pulseOx", "minValue")),
+        "respiration_avg": _as_float(_nested_get(item, "respiration", "avgValue")),
         "floors_ascended": _as_float(
             _first_not_none(
                 _nested_get(item, "movement", "floorsAscended", "value"),
@@ -219,6 +301,7 @@ def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
                 _nested_get(item, "movement", "floorsDescended"),
             )
         ),
+        "floors_goal": _as_int(_nested_get(item, "movement", "floorsAscended", "goal")),
         "intensity_moderate_min": _as_int(_nested_get(item, "intensityMinutes", "moderate")),
         "intensity_vigorous_min": _as_int(_nested_get(item, "intensityMinutes", "vigorous")),
         "intensity_goal_min": _as_int(_nested_get(item, "intensityMinutes", "goal")),
@@ -244,6 +327,55 @@ def reparse_daily_summaries_from_raw(conn: sqlite3.Connection) -> int:
             updated += 1
     conn.commit()
     return updated
+
+
+def reparse_all_from_raw(conn: sqlite3.Connection) -> dict[str, int]:
+    """Re-apply daily, sleep, and HRV summary normalization over stored raw_snapshots offline."""
+    counts = {"daily_summaries": 0, "daily_sleep_summaries": 0, "daily_hrv_summaries": 0}
+    rows = conn.execute(
+        """
+        SELECT endpoint, fetched_at, payload_json
+        FROM raw_snapshots
+        WHERE endpoint IN ('daily_summaries', 'daily_sleep_summaries', 'daily_hrv_summaries')
+        ORDER BY fetched_at ASC,
+            CASE endpoint
+                WHEN 'daily_summaries' THEN 1
+                WHEN 'daily_sleep_summaries' THEN 2
+                WHEN 'daily_hrv_summaries' THEN 3
+                ELSE 4
+            END ASC
+        """
+    ).fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        endpoint = str(row["endpoint"])
+        fetched_at = str(row["fetched_at"])
+        if endpoint == "daily_summaries":
+            for item in _extract_list(payload, "data"):
+                day = item.get("calendarDate")
+                if not isinstance(day, str):
+                    continue
+                upsert_daily_metric(conn, day, _parse_daily_summary_fields(item), fetched_at)
+                counts["daily_summaries"] += 1
+        elif endpoint == "daily_sleep_summaries":
+            for item in _extract_list(payload, "data"):
+                day = item.get("calendarDate")
+                if not isinstance(day, str):
+                    continue
+                upsert_daily_metric(conn, day, _parse_sleep_summary_fields(item), fetched_at)
+                counts["daily_sleep_summaries"] += 1
+        elif endpoint == "daily_hrv_summaries":
+            for item in _extract_list(payload, "hrvSummaries", "data"):
+                day = item.get("calendarDate")
+                if not isinstance(day, str):
+                    continue
+                upsert_daily_metric(conn, day, _parse_hrv_summary_fields(item), fetched_at)
+                counts["daily_hrv_summaries"] += 1
+    conn.commit()
+    return counts
 
 
 def sync_window(
@@ -379,25 +511,7 @@ def sync_window(
             day = item.get("calendarDate")
             if not isinstance(day, str):
                 continue
-            sleep_score = _as_int(_nested_get(item, "sleepScores", "overall", "value"))
-            if sleep_score is None:
-                sleep_score = _as_int(_nested_get(item, "sleepScores", "overallScore"))
-            upsert_daily_metric(
-                conn,
-                day,
-                {
-                    "sleep_seconds": _as_int(item.get("sleepTimeSeconds")),
-                    "deep_sleep_seconds": _as_int(item.get("deepSleepSeconds")),
-                    "light_sleep_seconds": _as_int(item.get("lightSleepSeconds")),
-                    "rem_sleep_seconds": _as_int(item.get("remSleepSeconds")),
-                    "awake_sleep_seconds": _as_int(item.get("awakeSleepSeconds")),
-                    "sleep_score": sleep_score,
-                    "sleep_start_ts": _as_int(item.get("sleepStartTimestampLocal")),
-                    "sleep_end_ts": _as_int(item.get("sleepEndTimestampLocal")),
-                    "spo2_avg": _as_float(item.get("averageSpO2Value")),
-                },
-                fetched_at,
-            )
+            upsert_daily_metric(conn, day, _parse_sleep_summary_fields(item), fetched_at)
             daily_touched.add(day)
 
         hrv_payload = _run_endpoint(
@@ -410,20 +524,7 @@ def sync_window(
             day = item.get("calendarDate")
             if not isinstance(day, str):
                 continue
-            last_night = _as_float(item.get("lastNightAvg"))
-            if last_night is None:
-                last_night = _as_float(item.get("lastNight"))
-            status = item.get("status")
-            upsert_daily_metric(
-                conn,
-                day,
-                {
-                    "hrv_last_night": last_night,
-                    "hrv_weekly_avg": _as_float(item.get("weeklyAvg")),
-                    "hrv_status": status if isinstance(status, str) else None,
-                },
-                fetched_at,
-            )
+            upsert_daily_metric(conn, day, _parse_hrv_summary_fields(item), fetched_at)
             daily_touched.add(day)
 
         if core_ok == 0 and core_errors:
@@ -525,6 +626,25 @@ def sync_window(
                 upsert_daily_metric(conn, day, {"weight_kg": weight_kg}, fetched_at)
                 if start_iso <= day <= end_iso:
                     daily_touched.add(day)
+
+        weight_goal_fn = getattr(client, "get_effective_weight_goals", None)
+        if callable(weight_goal_fn):
+            weight_goal_payload = _run_endpoint(
+                "weight_goals",
+                vo2_range_key,
+                lambda fn=weight_goal_fn: fn(vo2_start_iso, end_iso),
+            )
+            goal_kg = _extract_weight_goal_kg(weight_goal_payload)
+            if goal_kg is not None:
+                set_sync_state(conn, "weight_goal_kg", str(goal_kg), fetched_at)
+
+        hr_zones_fn = getattr(client, "get_heart_rate_zones", None)
+        if callable(hr_zones_fn):
+            _run_endpoint(
+                "heart_rate_zones",
+                end_iso,
+                lambda fn=hr_zones_fn: fn(),
+            )
 
         activities_payload = _run_endpoint(
             "search_activities",
