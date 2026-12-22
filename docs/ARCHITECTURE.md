@@ -61,12 +61,12 @@ flowchart LR
 | `db.py` | SQLite WAL connection, idempotent DDL, `COALESCE` upserts, `sync_state`, atomic `backup_db()` | Local SQLite file (`./data/garmin.sqlite`) |
 | `garmin_client.py` | Single `GarminClientWrapper` around `garmin-connect-personal-api-python` (`401` force-refresh + `429/5xx` backoff) | Garmin Connect Personal API + token cache in `DATA_DIR` |
 | `collector.py` | `sync_window`, `sync_recent` (4d), chunked `backfill` (28d); handles nested `daily_summaries` and sparse `vo2_max` | Calls injected client, writes SQLite |
-| `analytics.py` | Pure deterministic `compute_baselines()` (`7d/28d/90d` medians, deltas, midnight-wrapped sleep regularity) and `select_latest_vo2_max()` | None (pure functions) |
-| `snapshot.py` | `build_snapshot()` (schema v1) and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
+| `analytics.py` | Pure deterministic baselines (`7d/28d/90d`), `Readiness (est.)`, `ACWR`, activity enrichment, `Health Signals`, `Sleep Intelligence`, `Weight EMA/Goal`, `Fitness Age levers`, and `Cardio/Load Quality` | None (pure functions) |
+| `snapshot.py` | `build_snapshot()` (schema v1 + `insights`), `build_insights_bundle()`, and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
 | `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 8 bounded tools | Opens short-lived SQLite connection per tool call |
 | `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/` |
 | `static/` | Self-contained Apple Fitness × widget dashboard (`index.html`, `app.css`, `app.js`, vendored `chart.umd.min.js` & `alpine.min.js`, zero external CDNs) | Fetches local `/garmin.json`, `/api/*` |
-| `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot`, `backup`, `serve`, `worker`, `analyze`, `compare-llm` | Dispatches to modules above |
+| `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot [--reparse]`, `backup`, `serve`, `worker`, `analyze`, `compare-llm` | Dispatches to modules above |
 | `llm.py` | Provider-agnostic daily brief generator (`openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`) and `compare-llm` benchmark | Calls configured LLM HTTP API via `httpx`; writes `llm_runs` |
 
 ## Data & API Contracts
