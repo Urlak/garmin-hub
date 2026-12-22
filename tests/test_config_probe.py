@@ -1,0 +1,63 @@
+"""Offline tests for config loading and SDK capability introspection."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from garmin_hub.config import load_settings, require_garmin_api_key
+from garmin_hub.probe import _summarize_shape, list_sdk_capabilities
+
+
+class TestConfigAndProbe(unittest.TestCase):
+    def test_load_settings_defaults_and_env_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env_path = Path(tmpdir) / ".env"
+            env_path.write_text(
+                "GARMIN_API_KEY=test-key-from-file\nSYNC_INTERVAL_MINUTES=30\nDATA_DIR=custom_data\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {}, clear=True):
+                settings = load_settings(env_file=env_path)
+                self.assertEqual(settings.garmin_api_key, "test-key-from-file")
+                self.assertEqual(settings.sync_interval_minutes, 30)
+                self.assertEqual(settings.data_dir, Path("custom_data"))
+                self.assertEqual(settings.llm_provider, "none")
+
+        with mock.patch.dict(os.environ, {"SYNC_INTERVAL_MINUTES": "15"}, clear=True):
+            settings = load_settings(env_file=Path("/nonexistent/.env"))
+            self.assertEqual(settings.garmin_api_key, "")
+            self.assertEqual(settings.sync_interval_minutes, 15)
+            self.assertEqual(settings.data_dir, Path("./data"))
+
+    def test_require_garmin_api_key_raises_when_missing(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            settings = load_settings(env_file=Path("/nonexistent/.env"))
+            with self.assertRaises(ValueError) as ctx:
+                require_garmin_api_key(settings)
+            self.assertIn("GARMIN_API_KEY", str(ctx.exception))
+
+    def test_list_sdk_capabilities_offline(self) -> None:
+        caps = list_sdk_capabilities()
+        self.assertIn("garmin_sdk", caps)
+        self.assertIn("mcp_sdk", caps)
+        self.assertTrue(caps["garmin_sdk"]["installed"], "garmin-connect-personal-api-python should be installed")
+        self.assertIsNotNone(caps["garmin_sdk"]["module"])
+        self.assertTrue(caps["garmin_sdk"]["classes"], "Expected exported classes in Garmin SDK")
+        self.assertTrue(caps["mcp_sdk"]["installed"], "mcp should be installed")
+        self.assertIsNotNone(caps["mcp_sdk"]["server_class"], "Expected MCPServer/FastMCP in mcp SDK")
+        self.assertTrue(caps["mcp_sdk"]["has_streamable_http_app"], "Expected streamable_http_app support")
+
+    def test_summarize_shape_omits_values(self) -> None:
+        shape = _summarize_shape({"heart_rate": 52, "secret_note": "PRIVATE"})
+        self.assertEqual(shape["type"], "dict")
+        self.assertEqual(shape["keys"], ["heart_rate", "secret_note"])
+        self.assertNotIn("PRIVATE", repr(shape))
+        self.assertNotIn("52", repr(shape))
+
+
+if __name__ == "__main__":
+    unittest.main()
