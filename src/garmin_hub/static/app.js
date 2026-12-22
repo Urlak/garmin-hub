@@ -80,10 +80,17 @@ function garminHub() {
       const savedTheme = localStorage.getItem('garmin_hub_theme');
       if (savedTheme === 'light') this.darkMode = false;
       document.body.classList.toggle('theme-light', !this.darkMode);
+      this._lastIsDesktop = window.innerWidth >= 1024;
 
       window.addEventListener('resize', () => {
         clearTimeout(this._resizeTimer);
-        this._resizeTimer = setTimeout(() => this.drawSpotlight(), 120);
+        this._resizeTimer = setTimeout(() => {
+          const isDesktop = window.innerWidth >= 1024;
+          if (isDesktop !== this._lastIsDesktop) {
+            this._lastIsDesktop = isDesktop;
+            this.drawSpotlight(false);
+          }
+        }, 120);
       });
 
       try {
@@ -597,7 +604,7 @@ function garminHub() {
       };
     },
 
-    drawSpotlight() {
+    drawSpotlight(animate = true) {
       if (this.tab !== 'today' || !window.Chart || !this.spotlight.hasData) return;
       const cfg = this.spotlight;
       const accent = cssVar(cfg.colorVar || '--c-steps');
@@ -656,7 +663,7 @@ function garminHub() {
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            animation: { duration: 220 },
+            animation: animate ? { duration: 200 } : false,
             interaction: { mode: 'index', intersect: false },
             layout: { padding: { left: 4, right: 4, top: 8, bottom: 2 } },
             plugins: {

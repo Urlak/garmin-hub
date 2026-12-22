@@ -11,8 +11,8 @@ from typing import Any
 
 from garmin_personal_api.errors import HttpError
 
-from garmin_hub.collector import backfill, sync_recent
-from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db
+from garmin_hub.collector import backfill, reparse_daily_summaries_from_raw, sync_recent
+from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, upsert_raw_snapshot
 from garmin_hub.garmin_client import GarminClientWrapper
 
 
@@ -44,7 +44,11 @@ class _FakeClient:
             "data": [
                 {
                     "calendarDate": start_date,
-                    "movement": {"steps": 8000, "floorsAscended": 8, "floorsDescended": 7},
+                    "movement": {
+                        "steps": {"value": 8000, "goal": 10000, "distanceInMeters": 6200.5},
+                        "floorsAscended": {"value": 8, "goal": 10, "distanceInMeters": 24.0},
+                        "floorsDescended": {"value": 7, "distanceInMeters": 21.0},
+                    },
                     "intensityMinutes": {"moderate": 20, "vigorous": 5, "goal": 150},
                     "calories": {"burnedActive": 450.0},
                     "heartRate": {"restingValue": 52, "minValue": 46, "maxValue": 140},
@@ -54,7 +58,11 @@ class _FakeClient:
                 },
                 {
                     "calendarDate": end_date,
-                    "movement": {"steps": 5000, "floorsAscended": 11, "floorsDescended": 9},
+                    "movement": {
+                        "steps": {"value": 5000, "goal": 10000, "distanceInMeters": 3900.0},
+                        "floorsAscended": {"value": 11, "goal": 10, "distanceInMeters": 33.0},
+                        "floorsDescended": {"value": 9, "distanceInMeters": 27.0},
+                    },
                     "intensityMinutes": {"moderate": 28, "vigorous": 10, "goal": 150},
                     "calories": {"burnedActive": 300.0},
                     "heartRate": {"restingValue": None},
@@ -278,6 +286,39 @@ class TestDbAndCollector(unittest.TestCase):
                 client = _FakeClient(fail_hr_dates={"2026-12-21"})
                 stats = sync_recent(conn, client, days=2, today=dt.date(2026, 12, 21))
                 self.assertTrue(any("daily_heart_rate: HTTP 404" in w for w in stats.warnings))
+            finally:
+                conn.close()
+
+    def test_reparse_daily_summaries_from_raw_nested_movement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_summaries",
+                    "2026-12-21..2026-12-21",
+                    {
+                        "data": [
+                            {
+                                "calendarDate": "2026-12-21",
+                                "movement": {
+                                    "steps": {"value": 9200, "goal": 10000, "distanceInMeters": 7100.0},
+                                    "floorsAscended": {"value": 12, "goal": 10, "distanceInMeters": 36.0},
+                                    "floorsDescended": {"value": 10, "distanceInMeters": 30.0},
+                                },
+                            }
+                        ]
+                    },
+                    "2026-12-21T10:00:00Z",
+                )
+                conn.commit()
+                count = reparse_daily_summaries_from_raw(conn)
+                self.assertEqual(count, 1)
+                row = conn.execute("SELECT * FROM daily_metrics WHERE date_iso = '2026-12-21'").fetchone()
+                self.assertEqual(row["steps"], 9200)
+                self.assertEqual(row["floors_ascended"], 12.0)
+                self.assertEqual(row["floors_descended"], 10.0)
             finally:
                 conn.close()
 

@@ -158,6 +158,94 @@ def _extract_weight_entries(payload: Any) -> list[tuple[str, float]]:
     return parsed
 
 
+def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize a Garmin Personal API daily summary object (nested or flat fallback)."""
+    return {
+        "steps": _as_int(
+            _first_not_none(
+                _nested_get(item, "movement", "steps", "value"),
+                _nested_get(item, "movement", "steps"),
+                item.get("totalSteps"),
+            )
+        ),
+        "step_goal": _as_int(
+            _first_not_none(
+                _nested_get(item, "movement", "steps", "goal"),
+                item.get("dailyStepGoal"),
+            )
+        ),
+        "distance_m": _as_float(
+            _first_not_none(
+                _nested_get(item, "movement", "steps", "distanceInMeters"),
+                item.get("totalDistanceMeters"),
+            )
+        ),
+        "active_kcal": _as_float(
+            _first_not_none(_nested_get(item, "calories", "burnedActive"), item.get("activeKilocalories"))
+        ),
+        "resting_hr": _as_int(
+            _first_not_none(_nested_get(item, "heartRate", "restingValue"), item.get("restingHeartRate"))
+        ),
+        "min_hr": _as_int(
+            _first_not_none(_nested_get(item, "heartRate", "minValue"), item.get("minHeartRate"))
+        ),
+        "max_hr": _as_int(
+            _first_not_none(_nested_get(item, "heartRate", "maxValue"), item.get("maxHeartRate"))
+        ),
+        "stress_avg": _as_int(
+            _first_not_none(_nested_get(item, "stress", "avgLevel"), item.get("averageStressLevel"))
+        ),
+        "body_battery_high": _as_int(
+            _first_not_none(_nested_get(item, "bodyBattery", "maxValue"), item.get("bodyBatteryHighestValue"))
+        ),
+        "body_battery_low": _as_int(
+            _first_not_none(_nested_get(item, "bodyBattery", "minValue"), item.get("bodyBatteryLowestValue"))
+        ),
+        "body_battery_latest": _as_int(
+            _first_not_none(_nested_get(item, "bodyBattery", "latestValue"), item.get("bodyBatteryMostRecentValue"))
+        ),
+        "body_battery_charged": _as_int(_nested_get(item, "bodyBattery", "chargedValue")),
+        "body_battery_drained": _as_int(_nested_get(item, "bodyBattery", "drainedValue")),
+        "spo2_avg": _as_float(_nested_get(item, "pulseOx", "avgValue")),
+        "floors_ascended": _as_float(
+            _first_not_none(
+                _nested_get(item, "movement", "floorsAscended", "value"),
+                _nested_get(item, "movement", "floorsAscended"),
+            )
+        ),
+        "floors_descended": _as_float(
+            _first_not_none(
+                _nested_get(item, "movement", "floorsDescended", "value"),
+                _nested_get(item, "movement", "floorsDescended"),
+            )
+        ),
+        "intensity_moderate_min": _as_int(_nested_get(item, "intensityMinutes", "moderate")),
+        "intensity_vigorous_min": _as_int(_nested_get(item, "intensityMinutes", "vigorous")),
+        "intensity_goal_min": _as_int(_nested_get(item, "intensityMinutes", "goal")),
+    }
+
+
+def reparse_daily_summaries_from_raw(conn: sqlite3.Connection) -> int:
+    """Re-apply daily summary normalization over stored raw_snapshots without calling Garmin API."""
+    rows = conn.execute(
+        "SELECT fetched_at, payload_json FROM raw_snapshots WHERE endpoint = 'daily_summaries'"
+    ).fetchall()
+    updated = 0
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        for item in _extract_list(payload, "data"):
+            day = item.get("calendarDate")
+            if not isinstance(day, str):
+                continue
+            upsert_daily_metric(conn, day, _parse_daily_summary_fields(item), row["fetched_at"])
+            updated += 1
+    conn.commit()
+    return updated
+
+
 def sync_window(
     conn: sqlite3.Connection,
     client: Any,
@@ -231,54 +319,7 @@ def sync_window(
             day = item.get("calendarDate")
             if not isinstance(day, str):
                 continue
-            upsert_daily_metric(
-                conn,
-                day,
-                {
-                    "steps": _as_int(_first_not_none(_nested_get(item, "movement", "steps"), item.get("totalSteps"))),
-                    "step_goal": _as_int(item.get("dailyStepGoal")),
-                    "distance_m": _as_float(item.get("totalDistanceMeters")),
-                    "active_kcal": _as_float(
-                        _first_not_none(_nested_get(item, "calories", "burnedActive"), item.get("activeKilocalories"))
-                    ),
-                    "resting_hr": _as_int(
-                        _first_not_none(_nested_get(item, "heartRate", "restingValue"), item.get("restingHeartRate"))
-                    ),
-                    "min_hr": _as_int(
-                        _first_not_none(_nested_get(item, "heartRate", "minValue"), item.get("minHeartRate"))
-                    ),
-                    "max_hr": _as_int(
-                        _first_not_none(_nested_get(item, "heartRate", "maxValue"), item.get("maxHeartRate"))
-                    ),
-                    "stress_avg": _as_int(
-                        _first_not_none(_nested_get(item, "stress", "avgLevel"), item.get("averageStressLevel"))
-                    ),
-                    "body_battery_high": _as_int(
-                        _first_not_none(
-                            _nested_get(item, "bodyBattery", "maxValue"), item.get("bodyBatteryHighestValue")
-                        )
-                    ),
-                    "body_battery_low": _as_int(
-                        _first_not_none(
-                            _nested_get(item, "bodyBattery", "minValue"), item.get("bodyBatteryLowestValue")
-                        )
-                    ),
-                    "body_battery_latest": _as_int(
-                        _first_not_none(
-                            _nested_get(item, "bodyBattery", "latestValue"), item.get("bodyBatteryMostRecentValue")
-                        )
-                    ),
-                    "body_battery_charged": _as_int(_nested_get(item, "bodyBattery", "chargedValue")),
-                    "body_battery_drained": _as_int(_nested_get(item, "bodyBattery", "drainedValue")),
-                    "spo2_avg": _as_float(_nested_get(item, "pulseOx", "avgValue")),
-                    "floors_ascended": _as_float(_nested_get(item, "movement", "floorsAscended")),
-                    "floors_descended": _as_float(_nested_get(item, "movement", "floorsDescended")),
-                    "intensity_moderate_min": _as_int(_nested_get(item, "intensityMinutes", "moderate")),
-                    "intensity_vigorous_min": _as_int(_nested_get(item, "intensityMinutes", "vigorous")),
-                    "intensity_goal_min": _as_int(_nested_get(item, "intensityMinutes", "goal")),
-                },
-                fetched_at,
-            )
+            upsert_daily_metric(conn, day, _parse_daily_summary_fields(item), fetched_at)
             daily_touched.add(day)
 
         steps_payload = _run_endpoint(
