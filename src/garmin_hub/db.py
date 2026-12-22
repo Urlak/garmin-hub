@@ -300,6 +300,48 @@ def upsert_activity(
     )
 
 
+def insert_llm_run(
+    conn: sqlite3.Connection,
+    *,
+    created_at: str,
+    window_days: int,
+    provider: str,
+    model: str,
+    prompt_hash: str | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    cost_usd: float | None,
+    latency_ms: int | None,
+    summary_json: str | None,
+    status: str,
+    error_text: str | None,
+) -> int:
+    cursor = conn.execute(
+        """
+        INSERT INTO llm_runs (
+            created_at, window_days, provider, model, prompt_hash,
+            input_tokens, output_tokens, cost_usd, latency_ms,
+            summary_json, status, error_text
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            created_at,
+            window_days,
+            provider,
+            model,
+            prompt_hash,
+            input_tokens,
+            output_tokens,
+            cost_usd,
+            latency_ms,
+            summary_json,
+            status,
+            error_text,
+        ),
+    )
+    return int(cursor.lastrowid)
+
+
 def set_sync_state(conn: sqlite3.Connection, key: str, value: str, updated_at: str) -> None:
     conn.execute(
         """

@@ -1,6 +1,6 @@
 # garmin-hub
 
-Self-hosted Garmin Connect Personal API hub inside Tailscale: single-client collector, SQLite archive, atomic `garmin.json` snapshot, FastAPI REST endpoints, read-only Streamable HTTP MCP server (`/mcp`) for Hermes Agent, and (Phase 3+) web dashboard and LLM daily brief.
+Self-hosted Garmin Connect Personal API hub inside Tailscale: single-client collector, SQLite archive, atomic `garmin.json` snapshot, FastAPI REST endpoints, read-only Streamable HTTP MCP server (`/mcp`) for Hermes Agent, interactive web dashboard, and provider-agnostic LLM daily brief.
 
 - **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Status & roadmap:** [docs/STATUS.md](docs/STATUS.md)
@@ -32,8 +32,17 @@ Self-hosted Garmin Connect Personal API hub inside Tailscale: single-client coll
 # Run FastAPI + Bearer-protected /mcp locally
 .venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080
 
-# Run periodic collector loop
+# Run periodic collector loop (plus optional daily LLM brief after LLM_DAILY_HOUR)
 .venv/bin/garmin-hub worker --interval-minutes 60
+
+# Preview compact PII-free LLM prompt offline
+.venv/bin/garmin-hub analyze --dry-run --window-days 14
+
+# Generate and save a daily LLM brief (providers: openrouter, deepseek, openai, ollama, openai_compatible, gemini)
+.venv/bin/garmin-hub analyze --window-days 14
+
+# Benchmark multiple candidate models side by side
+.venv/bin/garmin-hub compare-llm --models "openrouter:deepseek/deepseek-chat,openrouter:openai/gpt-4.1-mini,gemini:gemini-2.5-flash"
 ```
 
 ## Docker Compose + Tailscale Serve

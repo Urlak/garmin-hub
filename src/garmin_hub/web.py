@@ -287,7 +287,7 @@ def create_app(settings: Settings) -> FastAPI:
             init_db(conn)
             rows = conn.execute(
                 """
-                SELECT id, created_at, window_days, provider, model, cost_usd, latency_ms, summary_json
+                SELECT id, created_at, window_days, provider, model, input_tokens, output_tokens, cost_usd, latency_ms, summary_json
                 FROM llm_runs
                 WHERE status = 'ok' AND summary_json IS NOT NULL
                 ORDER BY id DESC
@@ -311,6 +311,8 @@ def create_app(settings: Settings) -> FastAPI:
                     "window_days": row["window_days"],
                     "provider": row["provider"],
                     "model": row["model"],
+                    "input_tokens": row["input_tokens"],
+                    "output_tokens": row["output_tokens"],
                     "cost_usd": row["cost_usd"],
                     "latency_ms": row["latency_ms"],
                     "summary": summary,

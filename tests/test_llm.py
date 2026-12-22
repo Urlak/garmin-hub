@@ -1,0 +1,345 @@
+"""Offline tests for provider-agnostic LLM daily briefs, compare-llm, CLI dry-run, and worker gate."""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import httpx
+
+from garmin_hub.cli import _maybe_run_daily_brief, main as cli_main
+from garmin_hub.config import Settings
+from garmin_hub.db import (
+    connect_db,
+    get_sync_state,
+    init_db,
+    upsert_activity,
+    upsert_daily_metric,
+    upsert_vo2_max,
+)
+from garmin_hub.llm import (
+    build_analysis_context,
+    compare_models,
+    estimate_cost_usd,
+    format_comparison_table,
+    parse_brief_json,
+    parse_model_spec,
+    resolve_api_key,
+    run_daily_brief,
+)
+from garmin_hub.snapshot import build_snapshot
+
+
+def _seed_sample_db(conn) -> dt.date:
+    today = dt.date(2026, 12, 22)
+    now_iso = "2026-12-22T12:00:00Z"
+    upsert_daily_metric(
+        conn,
+        today.isoformat(),
+        {
+            "steps": 9200,
+            "step_goal": 10000,
+            "resting_hr": 50,
+            "hrv_last_night": 58.0,
+            "hrv_status": "BALANCED",
+            "sleep_seconds": 26400,
+            "sleep_score": 82,
+            "body_battery_high": 89,
+            "body_battery_low": 35,
+            "body_battery_latest": 60,
+            "stress_avg": 23,
+            "active_kcal": 430.0,
+            "intensity_moderate_min": 30,
+            "intensity_vigorous_min": 10,
+            "floors_ascended": 8.0,
+        },
+        now_iso,
+    )
+    upsert_vo2_max(
+        conn,
+        today.isoformat(),
+        {"vo2_max_generic": 47.5, "fitness_age": 35.0},
+        "daily_vo2_max",
+        now_iso,
+    )
+    upsert_activity(
+        conn,
+        {
+            "activity_id": "act-99",
+            "start_time_utc": "2026-12-22 07:00:00",
+            "start_time_local": "2026-12-22 07:00:00",
+            "date_iso": today.isoformat(),
+            "activity_type": "running",
+            "name": "SECRET HOME NEIGHBORHOOD RUN",
+            "duration_s": 1800.0,
+            "distance_m": 5000.0,
+            "avg_hr": 144.0,
+            "max_hr": 162.0,
+            "calories": 360.0,
+            "elevation_gain_m": 20.0,
+            "vo2_max": 47.5,
+            "training_load": 62.0,
+            "aerobic_te": 3.0,
+            "anaerobic_te": 0.2,
+            "diff_body_battery": -9.0,
+            "raw_json": json.dumps(
+                {
+                    "startLatitude": 40.7128,
+                    "startLongitude": -74.0060,
+                    "trainingEffectLabel": "AEROBIC_BASE",
+                }
+            ),
+        },
+        now_iso,
+    )
+    conn.commit()
+    return today
+
+
+def _valid_brief_json(**overrides) -> str:
+    payload = {
+        "headline": "Steady recovery — good day for moderate effort",
+        "status_badge": "green",
+        "deviations": ["Sleep 7h 20m", "RHR 50 bpm"],
+        "recommendation": "Keep today aerobic and maintain hydration.",
+        "watch_outs": ["Monitor evening stress"],
+    }
+    payload.update(overrides)
+    return json.dumps(payload)
+
+
+class TestLlmBriefAndBenchmark(unittest.TestCase):
+    def test_context_excludes_activity_names_and_gps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                ctx = build_analysis_context(conn, window_days=14, today=today)
+            finally:
+                conn.close()
+
+        serialized = json.dumps(ctx)
+        self.assertNotIn("SECRET HOME NEIGHBORHOOD RUN", serialized)
+        self.assertNotIn("40.7128", serialized)
+        self.assertNotIn("-74.006", serialized)
+        self.assertEqual(len(ctx["recent_activities"]), 1)
+        self.assertEqual(ctx["recent_activities"][0]["activity_type"], "running")
+        self.assertEqual(ctx["recent_activities"][0]["effort_tag"], "Aerobic base")
+
+    def test_parse_brief_json_strips_fences_and_validates(self) -> None:
+        fenced = f"```json\n{_valid_brief_json(status_badge='RED', deviations=['a', 'b', 'c', 'd', 'e'])}\n```"
+        parsed = parse_brief_json(fenced)
+        self.assertEqual(parsed["status_badge"], "red")
+        self.assertEqual(len(parsed["deviations"]), 4)
+        self.assertEqual(parsed["watch_outs"], ["Monitor evening stress"])
+
+        with self.assertRaises(ValueError):
+            parse_brief_json("not json")
+        with self.assertRaises(ValueError):
+            parse_brief_json(json.dumps({"headline": "Only headline"}))
+
+    def test_resolve_api_key_and_model_spec_and_pricing(self) -> None:
+        self.assertEqual(resolve_api_key("ollama", "", env={}), "")
+        self.assertEqual(resolve_api_key("openai_compatible", "", base_url="http://127.0.0.1:8000/v1", env={}), "")
+        self.assertEqual(
+            resolve_api_key("openrouter", "", env={"OPENROUTER_API_KEY": "or-key", "LLM_API_KEY": "fallback"}),
+            "or-key",
+        )
+        with self.assertRaises(ValueError):
+            resolve_api_key("deepseek", "", env={})
+
+        self.assertEqual(parse_model_spec("openrouter:deepseek/deepseek-chat:free"), ("openrouter", "deepseek/deepseek-chat:free"))
+        self.assertEqual(parse_model_spec("ollama:llama3.1:8b"), ("ollama", "llama3.1:8b"))
+        self.assertEqual(parse_model_spec("deepseek/deepseek-chat", default_provider="openrouter"), ("openrouter", "deepseek/deepseek-chat"))
+
+        self.assertEqual(estimate_cost_usd("openrouter/model", 1000, 500, provider_cost=0.00123), 0.00123)
+        self.assertAlmostEqual(estimate_cost_usd("deepseek/deepseek-chat", 1000, 1000) or 0.0, 0.00137, places=6)
+
+    def test_openrouter_deepseek_gemini_and_snapshot_integration(self) -> None:
+        seen_requests: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_requests.append((str(request.url), request.headers.get("authorization", "") or request.headers.get("x-goog-api-key", "")))
+            if "openrouter.ai" in str(request.url):
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": _valid_brief_json()}}],
+                        "usage": {"prompt_tokens": 420, "completion_tokens": 110, "cost": 0.00042},
+                    },
+                )
+            if "api.deepseek.com" in str(request.url):
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": _valid_brief_json(headline="DeepSeek ok")}}],
+                        "usage": {"prompt_tokens": 400, "completion_tokens": 90},
+                    },
+                )
+            if "generativelanguage.googleapis.com" in str(request.url):
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [{"content": {"parts": [{"text": _valid_brief_json(headline="Gemini ok")}]}}],
+                        "usageMetadata": {"promptTokenCount": 410, "candidatesTokenCount": 100},
+                    },
+                )
+            return httpx.Response(500, text="unexpected url")
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        env = {"OPENROUTER_API_KEY": "or-test", "DEEPSEEK_API_KEY": "ds-test", "GEMINI_API_KEY": "gem-test"}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+
+                _, or_res = run_daily_brief(conn, provider="openrouter", model="deepseek/deepseek-chat", today=today, env=env, client=client)
+                self.assertEqual(or_res.status, "ok")
+                self.assertEqual(or_res.cost_usd, 0.00042)
+                self.assertEqual(or_res.input_tokens, 420)
+
+                _, ds_res = run_daily_brief(conn, provider="deepseek", model="deepseek-chat", today=today, env=env, client=client)
+                self.assertEqual(ds_res.status, "ok")
+                self.assertEqual(ds_res.summary["headline"], "DeepSeek ok")
+                self.assertIsNotNone(ds_res.cost_usd)
+
+                _, gm_res = run_daily_brief(conn, provider="gemini", model="gemini-2.5-flash", today=today, env=env, client=client)
+                self.assertEqual(gm_res.status, "ok")
+                self.assertEqual(gm_res.summary["headline"], "Gemini ok")
+                self.assertEqual(gm_res.output_tokens, 100)
+
+                snap = build_snapshot(conn, today=today)
+                self.assertIsNotNone(snap["llm_brief"])
+                self.assertEqual(snap["llm_brief"]["headline"], "Gemini ok")
+                self.assertEqual(snap["llm_brief"]["model"], "gemini-2.5-flash")
+            finally:
+                conn.close()
+                client.close()
+
+        self.assertEqual(len(seen_requests), 3)
+        self.assertEqual(seen_requests[0][1], "Bearer or-test")
+        self.assertEqual(seen_requests[1][1], "Bearer ds-test")
+        self.assertEqual(seen_requests[2][1], "gem-test")
+
+    def test_error_logged_and_compare_models_isolates_failures(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "bad-model" in request.content.decode("utf-8"):
+                return httpx.Response(500, text="upstream boom")
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": _valid_brief_json(headline="Good model")}}],
+                    "usage": {"prompt_tokens": 300, "completion_tokens": 80, "cost": 0.0002},
+                },
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        env = {"OPENROUTER_API_KEY": "or-test"}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+
+                results = compare_models(
+                    conn,
+                    specs=["openrouter:bad-model", "openrouter:good-model"],
+                    save=False,
+                    today=today,
+                    env=env,
+                    client=client,
+                )
+                self.assertEqual([r.status for r in results], ["error", "ok"])
+                self.assertIn("HTTP 500", results[0].error_text or "")
+                table = format_comparison_table(results)
+                self.assertIn("bad-model", table)
+                self.assertIn("Good model", table)
+                # save=False must not write to llm_runs
+                count = conn.execute("SELECT COUNT(*) FROM llm_runs").fetchone()[0]
+                self.assertEqual(count, 0)
+
+                _, err_res = run_daily_brief(
+                    conn,
+                    provider="openrouter",
+                    model="bad-model",
+                    today=today,
+                    env=env,
+                    client=client,
+                )
+                self.assertEqual(err_res.status, "error")
+                row = conn.execute("SELECT status, error_text FROM llm_runs").fetchone()
+                self.assertEqual(row["status"], "error")
+                self.assertIn("HTTP 500", row["error_text"])
+            finally:
+                conn.close()
+                client.close()
+
+    def test_cli_analyze_dry_run_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                _seed_sample_db(conn)
+            finally:
+                conn.close()
+
+            buf = io.StringIO()
+            with mock.patch.dict("os.environ", {"DATA_DIR": str(data_dir), "LLM_PROVIDER": "none"}, clear=True):
+                with redirect_stdout(buf):
+                    rc = cli_main(["analyze", "--dry-run", "--window-days", "14"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertGreater(payload["estimated_prompt_tokens"], 0)
+            self.assertNotIn("SECRET HOME NEIGHBORHOOD RUN", buf.getvalue())
+
+    def test_worker_daily_brief_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                settings = Settings(
+                    garmin_api_key="unused",
+                    garmin_api_key_expires_at="",
+                    mcp_api_key="",
+                    data_dir=data_dir,
+                    sync_interval_minutes=60,
+                    llm_provider="openrouter",
+                    llm_model="deepseek/deepseek-chat",
+                    llm_api_key="or-test",
+                    llm_base_url="",
+                    llm_language="en",
+                    llm_daily_hour=7,
+                )
+                # Before configured hour -> skipped
+                early = dt.datetime.combine(today, dt.time(6, 30))
+                self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=early))
+
+                # At/after configured hour -> runs once and records date
+                morning = dt.datetime.combine(today, dt.time(7, 15))
+                fake_result = mock.Mock(status="ok", provider="openrouter", model="deepseek/deepseek-chat", error_text=None)
+                with mock.patch("garmin_hub.cli.run_daily_brief", return_value=(1, fake_result)) as patched:
+                    res1 = _maybe_run_daily_brief(conn, settings, now=morning)
+                    self.assertIs(res1, fake_result)
+                    self.assertEqual(get_sync_state(conn)["last_llm_brief_date"], today.isoformat())
+
+                    # Second call same day -> skipped
+                    res2 = _maybe_run_daily_brief(conn, settings, now=morning + dt.timedelta(hours=2))
+                    self.assertIsNone(res2)
+                    self.assertEqual(patched.call_count, 1)
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

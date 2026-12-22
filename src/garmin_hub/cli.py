@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import signal
 import sys
@@ -13,8 +14,18 @@ from typing import Any
 
 from garmin_hub.collector import backfill, sync_recent
 from garmin_hub.config import Settings, load_settings, require_garmin_api_key
-from garmin_hub.db import backup_db, connect_db, init_db
+from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, set_sync_state
 from garmin_hub.garmin_client import GarminClientWrapper
+from garmin_hub.llm import (
+    LlmRunResult,
+    build_analysis_context,
+    build_prompts,
+    compare_models,
+    compute_prompt_hash,
+    estimate_prompt_tokens,
+    format_comparison_table,
+    run_daily_brief,
+)
 from garmin_hub.probe import list_sdk_capabilities, run_live_probe
 from garmin_hub.snapshot import build_snapshot, write_snapshot_atomic
 
@@ -57,6 +68,40 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
     }
 
 
+def _maybe_run_daily_brief(
+    conn: Any,
+    settings: Settings,
+    *,
+    now: dt.datetime | None = None,
+    window_days: int = 14,
+) -> LlmRunResult | None:
+    provider = settings.llm_provider.strip().lower()
+    if provider == "none" or not settings.llm_model.strip():
+        return None
+    local_now = now if now is not None else dt.datetime.now()
+    if local_now.hour < settings.llm_daily_hour:
+        return None
+    today_iso = local_now.date().isoformat()
+    state = get_sync_state(conn)
+    if state.get("last_llm_brief_date") == today_iso:
+        return None
+    _run_id, result = run_daily_brief(
+        conn,
+        provider=provider,
+        model=settings.llm_model,
+        window_days=window_days,
+        api_key=settings.llm_api_key,
+        base_url=settings.llm_base_url,
+        language=settings.llm_language,
+        today=local_now.date(),
+    )
+    if result.status == "ok":
+        updated_at = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        set_sync_state(conn, "last_llm_brief_date", today_iso, updated_at)
+        conn.commit()
+    return result
+
+
 def _run_worker(settings: Settings, *, interval_minutes: int, days: int, once: bool) -> int:
     if interval_minutes <= 0:
         raise ValueError(f"interval_minutes must be > 0, got {interval_minutes}")
@@ -72,6 +117,25 @@ def _run_worker(settings: Settings, *, interval_minutes: int, days: int, once: b
     while not stop_event.is_set():
         try:
             summary = _run_sync_cycle(settings, api_key, days=days)
+            try:
+                conn = connect_db(_db_path(settings))
+                try:
+                    init_db(conn)
+                    llm_result = _maybe_run_daily_brief(conn, settings)
+                    if llm_result is not None:
+                        summary["llm_brief_status"] = llm_result.status
+                        if llm_result.status == "ok":
+                            _rebuild_snapshot(conn, settings)
+                        else:
+                            print(
+                                f"worker llm error ({llm_result.provider}:{llm_result.model}): {llm_result.error_text}",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                finally:
+                    conn.close()
+            except Exception as exc:  # noqa: BLE001 — never fail sync cycle on LLM error
+                print(f"worker llm error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             print(json.dumps(summary), flush=True)
         except Exception as exc:  # noqa: BLE001 — keep worker alive on transient failures
             print(f"worker sync error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
@@ -172,6 +236,35 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run a single sync cycle and exit",
     )
+
+    analyze_parser = subparsers.add_parser(
+        "analyze",
+        help="Generate a structured daily LLM brief from compact SQLite metrics",
+    )
+    analyze_parser.add_argument("--window-days", type=int, default=14, help="Lookback window days (default: 14)")
+    analyze_parser.add_argument("--provider", default=None, help="Override LLM_PROVIDER")
+    analyze_parser.add_argument("--model", default=None, help="Override LLM_MODEL")
+    analyze_parser.add_argument("--base-url", default=None, help="Override LLM_BASE_URL")
+    analyze_parser.add_argument("--language", default=None, help="Output language override (default: LLM_LANGUAGE)")
+    analyze_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print compact PII-free context and estimated prompt tokens offline without calling any API",
+    )
+
+    compare_parser = subparsers.add_parser(
+        "compare-llm",
+        help="Benchmark multiple LLM models on the identical compact prompt",
+    )
+    compare_parser.add_argument(
+        "--models",
+        required=True,
+        help="Comma-separated list of specs (e.g. 'openrouter:deepseek/deepseek-chat,openrouter:openai/gpt-4.1-mini')",
+    )
+    compare_parser.add_argument("--window-days", type=int, default=14, help="Lookback window days (default: 14)")
+    compare_parser.add_argument("--language", default=None, help="Output language override (default: LLM_LANGUAGE)")
+    compare_parser.add_argument("--save", action="store_true", help="Persist benchmark rows into llm_runs")
+    compare_parser.add_argument("--json", action="store_true", dest="as_json", help="Print results as JSON")
     return parser
 
 
@@ -250,6 +343,118 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.interval_minutes if args.interval_minutes is not None else settings.sync_interval_minutes
             )
             return _run_worker(settings, interval_minutes=interval, days=args.days, once=args.once)
+
+        if args.command == "analyze":
+            language = args.language or settings.llm_language
+            conn = connect_db(_db_path(settings))
+            try:
+                init_db(conn)
+                if args.dry_run:
+                    context = build_analysis_context(conn, window_days=args.window_days)
+                    system_prompt, user_prompt = build_prompts(context, language=language)
+                    print(
+                        json.dumps(
+                            {
+                                "as_of_date": context["as_of_date"],
+                                "window_days": context["window_days"],
+                                "language": language,
+                                "estimated_prompt_tokens": estimate_prompt_tokens(system_prompt, user_prompt),
+                                "prompt_hash": compute_prompt_hash(system_prompt, user_prompt),
+                                "context": context,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                    return 0
+
+                provider = (args.provider or settings.llm_provider).strip().lower()
+                model = (args.model or settings.llm_model).strip()
+                if provider == "none" or not provider:
+                    raise ValueError("LLM_PROVIDER is 'none'. Set LLM_PROVIDER in .env or pass --provider.")
+                base_url = (args.base_url if args.base_url is not None else settings.llm_base_url).strip()
+                run_id, result = run_daily_brief(
+                    conn,
+                    provider=provider,
+                    model=model,
+                    window_days=args.window_days,
+                    api_key=settings.llm_api_key,
+                    base_url=base_url,
+                    language=language,
+                )
+                snap_path = str(_rebuild_snapshot(conn, settings)) if result.status == "ok" else None
+            finally:
+                conn.close()
+            print(
+                json.dumps(
+                    {
+                        "run_id": run_id,
+                        "provider": result.provider,
+                        "model": result.model,
+                        "status": result.status,
+                        "input_tokens": result.input_tokens,
+                        "output_tokens": result.output_tokens,
+                        "cost_usd": result.cost_usd,
+                        "latency_ms": result.latency_ms,
+                        "prompt_hash": result.prompt_hash,
+                        "summary": result.summary,
+                        "error_text": result.error_text,
+                        "snapshot_path": snap_path,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 0 if result.status == "ok" else 1
+
+        if args.command == "compare-llm":
+            specs = [part.strip() for part in args.models.split(",") if part.strip()]
+            if not specs:
+                raise ValueError("Pass at least one model in --models.")
+            language = args.language or settings.llm_language
+            default_provider = settings.llm_provider if settings.llm_provider != "none" else "openrouter"
+            conn = connect_db(_db_path(settings))
+            try:
+                init_db(conn)
+                results = compare_models(
+                    conn,
+                    specs=specs,
+                    window_days=args.window_days,
+                    language=language,
+                    default_provider=default_provider,
+                    api_key=settings.llm_api_key,
+                    base_url=settings.llm_base_url,
+                    save=args.save,
+                )
+                if args.save and any(r.status == "ok" for r in results):
+                    _rebuild_snapshot(conn, settings)
+            finally:
+                conn.close()
+            if args.as_json:
+                print(
+                    json.dumps(
+                        [
+                            {
+                                "provider": r.provider,
+                                "model": r.model,
+                                "status": r.status,
+                                "input_tokens": r.input_tokens,
+                                "output_tokens": r.output_tokens,
+                                "cost_usd": r.cost_usd,
+                                "latency_ms": r.latency_ms,
+                                "prompt_hash": r.prompt_hash,
+                                "summary": r.summary,
+                                "error_text": r.error_text,
+                            }
+                            for r in results
+                        ],
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(format_comparison_table(results))
+            return 0 if any(r.status == "ok" for r in results) else 1
     except Exception as exc:  # noqa: BLE001 — fail fast with actionable CLI message
         print(f"error: {exc}", file=sys.stderr)
         return 1

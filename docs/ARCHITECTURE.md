@@ -21,7 +21,7 @@ flowchart LR
 
     subgraph serving["Serving Layer"]
         api["web.py + mcp_server.py\nFastAPI + Bearer /mcp"]
-        llm["llm.py (Phase 4)\nDaily brief analyzer"]
+        llm["llm.py\nDaily brief analyzer"]
     end
 
     subgraph consumers["Consumers"]
@@ -40,17 +40,17 @@ flowchart LR
     worker -->|"atomic replace"| snap
     db -->|"read trends"| api
     snap -->|"serve snapshot"| api
-    db -.->|"compact deltas"| llm
+    db -->|"compact deltas"| llm
     api -->|"Bearer /mcp"| hermes
     api -->|"HTTP static UI"| ui
-    llm -.->|"brief card"| ui
+    llm -->|"brief card"| ui
     db -.->|"read-only export"| obsidian
 
     classDef planned stroke-dasharray: 5 5
-    class llm,obsidian,l3 planned
+    class obsidian,l3 planned
 ```
 
-> **Note:** In Phase 4, `llm.py` will also persist run metrics and brief JSON into the `llm_runs` table inside `garmin.sqlite`, after which `snapshot.py` includes the latest brief in `garmin.json`. `.env` loading and Bearer token checks happen at entrypoints/middleware and are omitted from the overview diagram.
+> **Note:** `llm.py` persists run metrics and brief JSON into `llm_runs` inside `garmin.sqlite`, after which `snapshot.py` includes the latest brief in `garmin.json`. `.env` loading and Bearer token checks happen at entrypoints/middleware and are omitted from the overview diagram.
 
 ## Module Boundaries
 
@@ -66,7 +66,8 @@ flowchart LR
 | `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 8 bounded tools | Opens short-lived SQLite connection per tool call |
 | `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/` |
 | `static/` | Self-contained Apple Fitness × widget dashboard (`index.html`, `app.css`, `app.js`, vendored `chart.umd.min.js` & `alpine.min.js`, zero external CDNs) | Fetches local `/garmin.json`, `/api/*` |
-| `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot`, `backup`, `serve`, `worker` (`SIGTERM`/`SIGINT` clean exit) | Dispatches to modules above |
+| `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot`, `backup`, `serve`, `worker`, `analyze`, `compare-llm` | Dispatches to modules above |
+| `llm.py` | Provider-agnostic daily brief generator (`openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`) and `compare-llm` benchmark | Calls configured LLM HTTP API via `httpx`; writes `llm_runs` |
 
 ## Data & API Contracts
 

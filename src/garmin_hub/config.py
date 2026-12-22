@@ -20,6 +20,8 @@ class Settings:
     llm_model: str
     llm_api_key: str
     llm_base_url: str
+    llm_language: str = "en"
+    llm_daily_hour: int = 7
 
 
 def load_settings(env_file: Path | None = None) -> Settings:
@@ -37,6 +39,14 @@ def load_settings(env_file: Path | None = None) -> Settings:
     if sync_interval <= 0:
         raise ValueError(f"SYNC_INTERVAL_MINUTES must be > 0, got {sync_interval}")
 
+    raw_daily_hour = os.environ.get("LLM_DAILY_HOUR", "7").strip()
+    try:
+        llm_daily_hour = int(raw_daily_hour)
+    except ValueError as exc:
+        raise ValueError(f"LLM_DAILY_HOUR must be an integer (0..23), got {raw_daily_hour!r}") from exc
+    if not (0 <= llm_daily_hour <= 23):
+        raise ValueError(f"LLM_DAILY_HOUR must be between 0 and 23, got {llm_daily_hour}")
+
     return Settings(
         garmin_api_key=os.environ.get("GARMIN_API_KEY", "").strip(),
         garmin_api_key_expires_at=os.environ.get("GARMIN_API_KEY_EXPIRES_AT", "").strip(),
@@ -47,6 +57,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         llm_model=os.environ.get("LLM_MODEL", "").strip(),
         llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
         llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
+        llm_language=os.environ.get("LLM_LANGUAGE", "en").strip() or "en",
+        llm_daily_hour=llm_daily_hour,
     )
 
 

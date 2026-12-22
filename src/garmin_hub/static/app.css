@@ -713,6 +713,11 @@ button {
   font-weight: 500;
 }
 
+.warn-chip {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
 .link-btn {
   color: var(--primary);
   font-size: 12.5px;

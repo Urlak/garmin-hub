@@ -28,4 +28,6 @@
 - **Atomic SQLite backup:** `.venv/bin/garmin-hub backup --dest /path/to/backup.sqlite`
 - **Run API + read-only MCP (`/mcp`):** `.venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080`
 - **Run scheduled sync worker:** `.venv/bin/garmin-hub worker [--interval-minutes N] [--days 4] [--once]`
+- **Generate LLM daily brief (or offline preview):** `.venv/bin/garmin-hub analyze [--dry-run] [--provider P] [--model M] [--window-days 14] [--language en]`
+- **Benchmark candidate LLM models:** `.venv/bin/garmin-hub compare-llm --models "openrouter:deepseek/deepseek-chat,openrouter:openai/gpt-4.1-mini" [--save] [--json]`
 - **Docker Compose:** `docker compose up -d --build` (binds `127.0.0.1:8080` only; expose via `tailscale serve`)

@@ -1,6 +1,6 @@
 # Status — `garmin-hub`
 
-**Active Phase:** Phase 3 Complete (offline verified) — ready for live browser check, backfill, and Phase 4 LLM brief
+**Active Phase:** Phase 4 Complete (offline verified) — ready for live `compare-llm` benchmark and Phase 5 backup/Obsidian hooks
 
 ## Milestones
 
@@ -9,8 +9,8 @@
 | 0 | Repo scaffold, `.venv`, SDK introspection, live API probe (14/14 ok) | Done (`9054562`) |
 | 1 | Collector (nested `daily_summaries`), SQLite WAL (`raw_snapshots` + normalized), 3d rolling window, `analytics.py`, atomic `garmin.json`, CLI | Done (`1503377`) |
 | 2 | Read-only MCP (`MCPServer` on `/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, `worker`, Docker Compose, architecture docs | Done (`ee0a1c4`) |
-| 3 | Weight/floors/intensity minutes + proxy metrics (`Readiness est.`, `ACWR`) + vendored UI (`Chart.js` + `Alpine.js`, dark/light, responsive) | Done (offline verified) |
-| 4 | Provider-agnostic LLM daily brief + `compare-llm` benchmark CLI | Pending |
+| 3 | Weight/floors/intensity minutes + proxy metrics (`Readiness est.`, `ACWR`) + vendored UI (`Chart.js` + `Alpine.js`, dark/light, responsive) + QA fixes + Activities range selector | Done (`c36cb1e`) |
+| 4 | Provider-agnostic LLM daily brief (`openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`) + `analyze` & `compare-llm` CLI + worker daily gate | Done (offline verified) |
 | 5 | Automated `sqlite3 .backup` to NAS, optional `03_Health_Medical/Garmin_Trends.md` export, travel context hook | Pending |
 
 ## Key Verification Findings
@@ -18,6 +18,14 @@
 - **Phase 1 live sync (verified locally against Personal API):** `garmin-hub sync --days 4` returned `daily_rows=4`, `vo2_rows=6`, `activity_rows=5`, `raw_rows=9`, `warnings=[]`; produced `data/garmin.sqlite` (176 KB) and `data/garmin.json` (11.6 KB, `schema_version=1`, `stale=false`).
 - **Nested `daily_summaries` schema:** Personal API nests daily fields under `calories.burnedActive`, `stress.avgLevel`, `heartRate.{resting,min,max}Value`, `bodyBattery.{max,min,latest,charged,drained}Value`, `movement.steps`, and `pulseOx.avgValue`; fixed in `collector.py` using `_first_not_none` to preserve valid zero values (commit `1503377`).
 - **Phase 2 offline integration tests:** `14/14 OK` (`0.113s`) covering REST endpoints, fail-closed `503`/`401` Bearer auth on `/mcp`, `initialize`, `tools/list` (all 8 `garmin_*` tools), and `tools/call`.
+- **Phase 3 UI & QA fixes (committed through `c36cb1e`):** vendored `Chart.js 4.4.8` + `Alpine.js 3.14.8` dashboard (zero external CDNs), dark/light theme fix, full calendar X-axis with honest gaps, range-accurate Steps average, ACWR `<14d` empty state, Activities enrichment + `7d/30d/90d/All` selector, live freshness ticker, `/favicon.ico`, and accessibility semantics.
+- **Phase 4 offline verification:** `28/28 OK` (`0.106s`) + `node --check src/garmin_hub/static/app.js` exit `0`; covers PII-free LLM context (excludes activity names and GPS), OpenRouter (`usage.cost`) / DeepSeek / Gemini adapters via `httpx.MockTransport`, error logging in `llm_runs`, `compare-llm` (`save=False` side-effect-free), `analyze --dry-run`, worker daily gate (`LLM_DAILY_HOUR` + `last_llm_brief_date`), and `/api/briefs` token fields.
+
+## Key Decisions & Open Choices
+
+- **LLM model not locked yet:** benchmark cost vs. quality on real local metrics via `compare-llm` (e.g. DeepSeek / OpenRouter / GPT-4.1-mini / Gemini / Ollama) before picking the daily default; `LLM_PROVIDER=none` stays safe by default until decided.
+- **Local runtime vs. target host:** Docker/Colima are not installed on this Mac, so local runs use `.venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080`. Target always-on deployment is HP ProDesk 600 G6 Mini (`docker compose up -d --build` + `tailscale serve`).
+- **Privacy invariant:** prompts contain only compact numeric/enum deltas and `effort_tag` — never activity `name`, GPS coordinates, or user identifiers.
 
 ## Discovered SDK Surface (Phase 0)
 
@@ -34,6 +42,25 @@
 
 ## Exact Next Step
 
-1. Optional: run `.venv/bin/garmin-hub backfill --days 30` (or `sync --days 4`) to populate `weight_kg`, `floors_ascended`, and `intensity_*` history.
-2. Start locally via `.venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080` and inspect `http://127.0.0.1:8080/` on desktop and mobile.
-3. Start Phase 4: provider-agnostic LLM daily brief + `compare-llm` benchmark CLI.
+1. Restart the running `garmin-hub serve` process (if active on port `8080`) so `/api/briefs` returns `input_tokens`/`output_tokens` and `/favicon.ico` serves cleanly.
+2. *(Optional)* Backfill history so `ACWR` (`>=14d`) and LLM deltas have a full baseline:
+   ```bash
+   cd /Users/romanstrijac/Developer/personal-hub/garmin-hub
+   .venv/bin/garmin-hub backfill --days 30   # or --days 90
+   ```
+3. Preview the compact PII-free prompt and estimated token count offline (no API key needed):
+   ```bash
+   .venv/bin/garmin-hub analyze --dry-run --window-days 14 --language ru
+   ```
+4. Add provider key(s) (`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, and/or `GEMINI_API_KEY`) to your **existing** `.env` (never overwrite `.env`), then benchmark candidate models on the identical prompt (`--save` persists rows into `llm_runs`; `--json` outputs full payloads):
+   ```bash
+   .venv/bin/garmin-hub compare-llm \
+     --models "openrouter:deepseek/deepseek-chat,openrouter:openai/gpt-4.1-mini,gemini:gemini-2.5-flash" \
+     --window-days 14 --language ru
+   ```
+   *(For local Ollama without a key, include `ollama:llama3.1:8b`.)*
+5. Lock in the winner in `.env` (`LLM_PROVIDER`, `LLM_MODEL`, `LLM_LANGUAGE=ru`, `LLM_DAILY_HOUR=7`), run a live check, and verify the brief appears in the `AI Coach` tab:
+   ```bash
+   .venv/bin/garmin-hub analyze --window-days 14
+   ```
+6. **Phase 5 (next milestone):** automated `sqlite3 .backup` to NAS, optional read-only `03_Health_Medical/Garmin_Trends.md` Obsidian export, optional travel context hook from `gmail-knowledge-db-dotnet`, and HP ProDesk 600 G6 Mini Docker + Tailscale + Hermes MCP cutover from `garminmcp.com`.

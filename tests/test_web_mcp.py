@@ -15,6 +15,7 @@ from garmin_hub.config import Settings
 from garmin_hub.db import (
     connect_db,
     init_db,
+    insert_llm_run,
     set_sync_state,
     upsert_activity,
     upsert_daily_metric,
@@ -115,6 +116,29 @@ def _seed_db(data_dir: Path) -> None:
             },
             now_iso,
         )
+        insert_llm_run(
+            conn,
+            created_at=now_iso,
+            window_days=14,
+            provider="openrouter",
+            model="deepseek/deepseek-chat",
+            prompt_hash="abc123",
+            input_tokens=320,
+            output_tokens=90,
+            cost_usd=0.0002,
+            latency_ms=850,
+            summary_json=json.dumps(
+                {
+                    "headline": "Steady recovery",
+                    "status_badge": "green",
+                    "deviations": ["RHR steady"],
+                    "recommendation": "Moderate session today.",
+                    "watch_outs": ["Hydrate well"],
+                }
+            ),
+            status="ok",
+            error_text=None,
+        )
         set_sync_state(conn, "last_sync_ok_at", now_iso, now_iso)
         set_sync_state(conn, "last_error", "", now_iso)
         conn.commit()
@@ -178,7 +202,11 @@ class TestWebAndMcp(unittest.TestCase):
 
                 briefs_resp = client.get("/api/briefs?limit=5")
                 self.assertEqual(briefs_resp.status_code, 200)
-                self.assertEqual(briefs_resp.json()["count"], 0)
+                briefs_data = briefs_resp.json()
+                self.assertEqual(briefs_data["count"], 1)
+                self.assertEqual(briefs_data["briefs"][0]["input_tokens"], 320)
+                self.assertEqual(briefs_data["briefs"][0]["output_tokens"], 90)
+                self.assertEqual(briefs_data["briefs"][0]["summary"]["watch_outs"], ["Hydrate well"])
 
                 favicon_resp = client.get("/favicon.ico")
                 self.assertEqual(favicon_resp.status_code, 200)

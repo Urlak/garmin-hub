@@ -183,15 +183,20 @@
           <button class="ai-strip-btn" :aria-expanded="aiExpanded ? 'true' : 'false'" @click="aiExpanded = !aiExpanded">
             <div class="ai-strip-left">
               <span class="badge-chip" :style="briefBadgeStyle(snapshot.llm_brief)" x-text="briefBadgeLabel(snapshot.llm_brief)"></span>
-              <span class="ai-headline" x-text="snapshot.llm_brief ? snapshot.llm_brief.headline : 'Daily AI analysis arrives in Phase 4'"></span>
+              <span class="ai-headline" x-text="snapshot.llm_brief ? snapshot.llm_brief.headline : 'Configure LLM_PROVIDER in .env to enable daily briefs'"></span>
             </div>
             <span class="meta-label" style="flex-shrink:0;" x-text="aiExpanded ? 'Hide ▲' : 'AI ▼'"></span>
           </button>
           <div class="ai-body" x-show="aiExpanded">
-            <p class="spotlight-note" x-text="snapshot.llm_brief ? snapshot.llm_brief.recommendation : 'Morning LLM briefs will summarize 7d vs 28d/90d deterministic deltas and log cost/tokens in llm_runs.'"></p>
+            <p class="spotlight-note" x-text="snapshot.llm_brief ? snapshot.llm_brief.recommendation : 'Configure LLM_PROVIDER + LLM_MODEL in .env and run garmin-hub analyze or compare-llm.'"></p>
             <div class="chip-row" x-show="snapshot.llm_brief && snapshot.llm_brief.deviations && snapshot.llm_brief.deviations.length">
               <template x-for="dev in (snapshot.llm_brief ? snapshot.llm_brief.deviations || [] : [])" :key="dev">
                 <span class="info-chip tabular-nums" x-text="dev"></span>
+              </template>
+            </div>
+            <div class="chip-row" x-show="snapshot.llm_brief && snapshot.llm_brief.watch_outs && snapshot.llm_brief.watch_outs.length">
+              <template x-for="w in (snapshot.llm_brief ? snapshot.llm_brief.watch_outs || [] : [])" :key="'sw-' + w">
+                <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
               </template>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -372,11 +377,11 @@
     <section x-show="!loading && tab === 'coach'" class="list-stack">
       <div>
         <h2 class="page-title">AI Coach</h2>
-        <div class="meta-label">Structured daily briefs stored in llm_runs (Phase 4)</div>
+        <div class="meta-label">Structured daily briefs stored in llm_runs</div>
       </div>
 
       <div class="card empty-state" x-show="briefs.length === 0">
-        No AI briefs yet. Phase 4 adds provider-agnostic daily analysis and model benchmarking (<code>compare-llm</code>).
+        No AI briefs yet. Configure <code>LLM_PROVIDER</code> + <code>LLM_MODEL</code> in <code>.env</code> and run <code>garmin-hub analyze</code> or <code>compare-llm</code>.
       </div>
 
       <template x-for="b in briefs" :key="b.id">
@@ -386,13 +391,18 @@
               <strong x-text="formatDate(b.created_at)"></strong>
               <span class="badge-chip" :style="briefBadgeStyle(b.summary)" x-text="briefBadgeLabel(b.summary)"></span>
             </div>
-            <span class="meta-label tabular-nums" x-text="b.model + (b.cost_usd !== null ? ' · $' + Number(b.cost_usd).toFixed(4) : '')"></span>
+            <span class="meta-label tabular-nums" x-text="b.model + (b.input_tokens !== null && b.input_tokens !== undefined ? ' · ' + b.input_tokens + '/' + (b.output_tokens ?? '—') + ' tok' : '') + (b.cost_usd !== null && b.cost_usd !== undefined ? ' · $' + Number(b.cost_usd).toFixed(4) : '') + (b.latency_ms !== null && b.latency_ms !== undefined ? ' · ' + b.latency_ms + 'ms' : '')"></span>
           </div>
           <div style="font-size:15px;font-weight:700;" x-text="b.summary.headline || 'Daily Brief'"></div>
           <p class="spotlight-note" x-text="b.summary.recommendation || ''"></p>
           <div class="chip-row" x-show="b.summary.deviations && b.summary.deviations.length">
             <template x-for="dev in (b.summary.deviations || [])" :key="dev">
               <span class="info-chip tabular-nums" x-text="dev"></span>
+            </template>
+          </div>
+          <div class="chip-row" x-show="b.summary.watch_outs && b.summary.watch_outs.length">
+            <template x-for="w in (b.summary.watch_outs || [])" :key="'bw-' + w">
+              <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
             </template>
           </div>
         </article>

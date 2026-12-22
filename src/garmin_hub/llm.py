@@ -1,0 +1,715 @@
+"""Provider-agnostic LLM daily brief generator and model benchmark helpers."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from garmin_hub.analytics import (
+    compute_active_minutes,
+    compute_acwr,
+    compute_baselines,
+    compute_readiness,
+    enrich_activity,
+    has_core_daily_metrics,
+    select_latest_vo2_max,
+    select_latest_weight,
+)
+from garmin_hub.db import insert_llm_run
+from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS
+
+SUPPORTED_PROVIDERS = (
+    "openrouter",
+    "deepseek",
+    "openai",
+    "ollama",
+    "openai_compatible",
+    "gemini",
+)
+
+DEFAULT_BASE_URLS: dict[str, str] = {
+    "openrouter": "https://openrouter.ai/api/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "ollama": "http://127.0.0.1:11434/v1",
+}
+
+PROVIDER_ENV_KEYS: dict[str, str] = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+}
+
+# Reference USD per 1M tokens (input, output). Provider-reported cost (e.g. OpenRouter usage.cost) takes precedence.
+MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "deepseek-chat": (0.27, 1.10),
+    "deepseek-reasoner": (0.55, 2.19),
+    "gpt-4.1-mini": (0.40, 1.60),
+    "gpt-4.1-nano": (0.10, 0.40),
+    "gpt-4o-mini": (0.15, 0.60),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemini-2.0-flash": (0.10, 0.40),
+    "claude-3.5-haiku": (0.80, 4.00),
+    "claude-haiku-4.5": (1.00, 5.00),
+}
+
+_TODAY_CONTEXT_FIELDS = (
+    "date_iso",
+    "steps",
+    "step_goal",
+    "resting_hr",
+    "hrv_last_night",
+    "hrv_status",
+    "sleep_seconds",
+    "sleep_score",
+    "body_battery_high",
+    "body_battery_low",
+    "body_battery_latest",
+    "body_battery_charged",
+    "body_battery_drained",
+    "stress_avg",
+    "active_kcal",
+    "active_minutes",
+    "floors_ascended",
+    "spo2_avg",
+)
+
+_DAILY_CONTEXT_FIELDS = (
+    "date_iso",
+    "steps",
+    "resting_hr",
+    "hrv_last_night",
+    "sleep_seconds",
+    "sleep_score",
+    "body_battery_high",
+    "body_battery_low",
+    "stress_avg",
+    "active_minutes",
+    "floors_ascended",
+)
+
+_VALID_BADGES = frozenset({"green", "yellow", "red"})
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL | re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class LlmRunResult:
+    provider: str
+    model: str
+    status: str
+    summary: dict[str, Any] | None
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_usd: float | None
+    latency_ms: int
+    prompt_hash: str
+    error_text: str | None = None
+
+
+def _is_local_url(url: str) -> bool:
+    if not url:
+        return False
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
+def _utc_now_iso() -> str:
+    return dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def resolve_api_key(
+    provider: str,
+    explicit_key: str = "",
+    *,
+    base_url: str = "",
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve API key: explicit arg -> provider env var -> LLM_API_KEY (optional for Ollama/localhost)."""
+    norm_provider = provider.strip().lower()
+    if explicit_key.strip():
+        return explicit_key.strip()
+
+    source = os.environ if env is None else env
+    provider_var = PROVIDER_ENV_KEYS.get(norm_provider)
+    if provider_var and source.get(provider_var, "").strip():
+        return source[provider_var].strip()
+
+    fallback = source.get("LLM_API_KEY", "").strip()
+    if fallback:
+        return fallback
+
+    effective_base = base_url.strip() or DEFAULT_BASE_URLS.get(norm_provider, "")
+    if norm_provider == "ollama" or _is_local_url(effective_base):
+        return ""
+
+    hint = f"{provider_var} or LLM_API_KEY" if provider_var else "LLM_API_KEY"
+    raise ValueError(f"Missing API key for provider {norm_provider!r}. Set {hint}.")
+
+
+def estimate_cost_usd(
+    model: str,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    *,
+    provider_cost: float | None = None,
+) -> float | None:
+    """Prefer provider-reported cost; fall back to MODEL_PRICING_PER_1M reference rates."""
+    if provider_cost is not None:
+        try:
+            cost = float(provider_cost)
+        except (TypeError, ValueError):
+            cost = math.nan
+        if math.isfinite(cost) and cost >= 0:
+            return round(cost, 6)
+
+    if input_tokens is None or output_tokens is None:
+        return None
+
+    norm_model = model.strip().lower().split("/")[-1]
+    rates = MODEL_PRICING_PER_1M.get(norm_model)
+    if rates is None:
+        for key, candidate in MODEL_PRICING_PER_1M.items():
+            if key in norm_model:
+                rates = candidate
+                break
+    if rates is None:
+        return None
+
+    in_rate, out_rate = rates
+    return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0, 6)
+
+
+def estimate_prompt_tokens(system_prompt: str, user_prompt: str) -> int:
+    """Rough char-based token estimate (~4 chars/token) for offline dry-run checks."""
+    return max(1, (len(system_prompt) + len(user_prompt) + 3) // 4)
+
+
+def compute_prompt_hash(system_prompt: str, user_prompt: str) -> str:
+    digest = hashlib.sha256(f"{system_prompt}\n---\n{user_prompt}".encode("utf-8")).hexdigest()
+    return digest[:16]
+
+
+def _compact_dict(data: Mapping[str, Any], fields: Sequence[str] | None = None) -> dict[str, Any]:
+    keys = fields if fields is not None else tuple(data.keys())
+    return {k: data[k] for k in keys if data.get(k) is not None}
+
+
+def build_analysis_context(
+    conn: sqlite3.Connection,
+    *,
+    window_days: int = 14,
+    today: dt.date | None = None,
+) -> dict[str, Any]:
+    """Build compact, PII-free numeric context from local SQLite (no activity names or GPS)."""
+    bounded_window = max(1, min(90, int(window_days)))
+    target_today = today if today is not None else dt.date.today()
+    baseline_start = (target_today - dt.timedelta(days=max(bounded_window, 90) - 1)).isoformat()
+    window_start = (target_today - dt.timedelta(days=bounded_window - 1)).isoformat()
+    acwr_load_start = (target_today - dt.timedelta(days=max(bounded_window, 90) + 27)).isoformat()
+
+    daily_rows = conn.execute(
+        f"""
+        SELECT {", ".join(DAILY_SERIES_FIELDS)}
+        FROM daily_metrics
+        WHERE date_iso BETWEEN ? AND ?
+        ORDER BY date_iso ASC
+        """,
+        (baseline_start, target_today.isoformat()),
+    ).fetchall()
+    daily_dicts = [
+        {**dict(row), "active_minutes": compute_active_minutes(dict(row))}
+        for row in daily_rows
+    ]
+
+    vo2_rows = conn.execute(
+        """
+        SELECT date_iso, vo2_max_running, vo2_max_cycling, vo2_max_generic,
+               fitness_age, achievable_fitness_age, source_endpoint
+        FROM vo2_max_records
+        ORDER BY date_iso DESC
+        """
+    ).fetchall()
+    vo2_latest = select_latest_vo2_max([dict(row) for row in vo2_rows], today=target_today)
+
+    load_rows = conn.execute(
+        """
+        SELECT date_iso, training_load
+        FROM activities
+        WHERE date_iso BETWEEN ? AND ?
+        """,
+        (acwr_load_start, target_today.isoformat()),
+    ).fetchall()
+    load_dicts = [dict(row) for row in load_rows]
+
+    act_rows = conn.execute(
+        f"""
+        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
+        FROM activities
+        WHERE date_iso BETWEEN ? AND ?
+        ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
+        LIMIT 10
+        """,
+        (window_start, target_today.isoformat()),
+    ).fetchall()
+
+    baselines = compute_baselines(daily_dicts, today=target_today)
+    readiness = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
+    acwr = compute_acwr(load_dicts, today=target_today)
+    weight = select_latest_weight(daily_dicts, today=target_today)
+
+    core_daily = [row for row in daily_dicts if has_core_daily_metrics(row)]
+    latest_daily = core_daily[-1] if core_daily else (daily_dicts[-1] if daily_dicts else {})
+    today_ctx = _compact_dict(latest_daily, _TODAY_CONTEXT_FIELDS)
+    if readiness.get("score") is not None:
+        today_ctx["readiness"] = {"score": readiness["score"], "label": readiness.get("label")}
+    if acwr:
+        today_ctx["acwr"] = _compact_dict(acwr, ("ratio", "status", "acute_7d", "chronic_28d_weekly"))
+    if weight:
+        today_ctx["weight"] = _compact_dict(weight, ("value", "recorded_date", "days_ago", "delta_30d"))
+    if vo2_latest:
+        today_ctx["vo2_max"] = _compact_dict(
+            vo2_latest, ("value", "sport", "recorded_date", "days_ago", "fitness_age")
+        )
+
+    recent_days = [
+        _compact_dict(row, _DAILY_CONTEXT_FIELDS)
+        for row in core_daily
+        if str(row.get("date_iso", "")) >= window_start
+    ]
+
+    recent_activities: list[dict[str, Any]] = []
+    for row in act_rows:
+        enriched = enrich_activity(dict(row))
+        dur_s = enriched.get("moving_duration_s") or enriched.get("duration_s")
+        dist_m = enriched.get("distance_m")
+        item: dict[str, Any] = {
+            "date_iso": enriched.get("date_iso"),
+            "activity_type": enriched.get("activity_type"),
+            "effort_tag": enriched.get("effort_tag"),
+            "duration_min": round(float(dur_s) / 60.0, 1) if dur_s is not None else None,
+            "distance_km": round(float(dist_m) / 1000.0, 2) if dist_m is not None else None,
+            "avg_hr": enriched.get("avg_hr"),
+            "training_load": enriched.get("training_load"),
+            "diff_body_battery": enriched.get("diff_body_battery"),
+        }
+        recent_activities.append(_compact_dict(item))
+
+    return {
+        "as_of_date": target_today.isoformat(),
+        "window_days": bounded_window,
+        "today": today_ctx,
+        "baselines": {
+            "window_counts": baselines.get("window_counts"),
+            "medians_7d": _compact_dict(baselines.get("medians_7d") or {}),
+            "medians_28d": _compact_dict(baselines.get("medians_28d") or {}),
+            "rhr_delta": baselines.get("rhr_delta"),
+            "hrv_delta_pct": baselines.get("hrv_delta_pct"),
+            "sleep_delta_min": baselines.get("sleep_delta_min"),
+            "steps_7d_avg": baselines.get("steps_7d_avg"),
+            "sleep_regularity_std_min": baselines.get("sleep_regularity_std_min"),
+        },
+        "recent_days": recent_days,
+        "recent_activities": recent_activities,
+    }
+
+
+def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[str, str]:
+    """Return compact (system_prompt, user_prompt) requesting strict structured JSON."""
+    lang_label = language.strip().lower() or "en"
+    system_prompt = (
+        "You are a concise personal recovery and fitness analyst. "
+        "Analyze ONLY the numeric Garmin summary provided; never invent missing metrics or give medical diagnoses. "
+        f"Write all user-facing strings in language '{lang_label}'. "
+        "Return ONLY valid JSON with this exact schema:\n"
+        '{"headline": "short <= 90 char daily summary", '
+        '"status_badge": "green|yellow|red", '
+        '"deviations": ["up to 4 short factual deltas vs baseline"], '
+        '"recommendation": "1-2 actionable sentences for today", '
+        '"watch_outs": ["up to 3 short cautions, or empty array"]}'
+    )
+    user_prompt = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+    return system_prompt, user_prompt
+
+
+def parse_brief_json(raw_text: str) -> dict[str, Any]:
+    """Parse and validate structured LLM brief JSON, stripping optional markdown fences."""
+    cleaned = raw_text.strip()
+    fence_match = _CODE_FENCE_RE.match(cleaned)
+    if fence_match:
+        cleaned = fence_match.group(1).strip()
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"LLM returned invalid JSON: {exc.msg}") from exc
+
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM brief JSON must be an object")
+
+    headline = str(parsed.get("headline") or "").strip()
+    recommendation = str(parsed.get("recommendation") or "").strip()
+    if not headline:
+        raise ValueError("LLM brief JSON missing non-empty 'headline'")
+    if not recommendation:
+        raise ValueError("LLM brief JSON missing non-empty 'recommendation'")
+
+    raw_badge = str(parsed.get("status_badge") or "").strip().lower()
+    status_badge = raw_badge if raw_badge in _VALID_BADGES else "yellow"
+
+    raw_devs = parsed.get("deviations")
+    deviations = (
+        [str(item).strip() for item in raw_devs if str(item).strip()][:4]
+        if isinstance(raw_devs, list)
+        else []
+    )
+    raw_watch = parsed.get("watch_outs")
+    watch_outs = (
+        [str(item).strip() for item in raw_watch if str(item).strip()][:3]
+        if isinstance(raw_watch, list)
+        else []
+    )
+
+    return {
+        "headline": headline,
+        "status_badge": status_badge,
+        "deviations": deviations,
+        "recommendation": recommendation,
+        "watch_outs": watch_outs,
+    }
+
+
+def _extract_gemini_text(data: Mapping[str, Any]) -> str:
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("Gemini response contained no candidates")
+    content = candidates[0].get("content") if isinstance(candidates[0], Mapping) else None
+    parts = content.get("parts") if isinstance(content, Mapping) else None
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("Gemini response contained no text parts")
+    texts = [str(p.get("text", "")) for p in parts if isinstance(p, Mapping) and p.get("text")]
+    if not texts:
+        raise ValueError("Gemini response text was empty")
+    return "\n".join(texts)
+
+
+def _extract_openai_text(data: Mapping[str, Any]) -> str:
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("Chat completion response contained no choices")
+    message = choices[0].get("message") if isinstance(choices[0], Mapping) else None
+    content = message.get("content") if isinstance(message, Mapping) else None
+    if isinstance(content, str) and content.strip():
+        return content
+    if isinstance(content, list):
+        parts = [str(item.get("text", "")) for item in content if isinstance(item, Mapping)]
+        joined = "\n".join(p for p in parts if p)
+        if joined.strip():
+            return joined
+    raise ValueError("Chat completion response content was empty")
+
+
+def _safe_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def call_llm(
+    *,
+    provider: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    api_key: str = "",
+    base_url: str = "",
+    env: Mapping[str, str] | None = None,
+    client: httpx.Client | None = None,
+    timeout_s: float = 60.0,
+) -> LlmRunResult:
+    """Call configured LLM provider and return structured LlmRunResult (never raises on API errors)."""
+    norm_provider = provider.strip().lower()
+    norm_model = model.strip()
+    prompt_hash = compute_prompt_hash(system_prompt, user_prompt)
+    started = time.monotonic()
+
+    if norm_provider not in SUPPORTED_PROVIDERS:
+        return LlmRunResult(
+            provider=norm_provider,
+            model=norm_model,
+            status="error",
+            summary=None,
+            input_tokens=None,
+            output_tokens=None,
+            cost_usd=None,
+            latency_ms=0,
+            prompt_hash=prompt_hash,
+            error_text=f"Unsupported LLM provider {norm_provider!r}. Choose one of: {', '.join(SUPPORTED_PROVIDERS)}",
+        )
+    if not norm_model:
+        return LlmRunResult(
+            provider=norm_provider,
+            model=norm_model,
+            status="error",
+            summary=None,
+            input_tokens=None,
+            output_tokens=None,
+            cost_usd=None,
+            latency_ms=0,
+            prompt_hash=prompt_hash,
+            error_text="LLM model is empty. Set LLM_MODEL or pass --model.",
+        )
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    provider_cost: float | None = None
+
+    try:
+        resolved_key = resolve_api_key(norm_provider, api_key, base_url=base_url, env=env)
+        owns_client = client is None
+        http = client if client is not None else httpx.Client(timeout=timeout_s)
+        try:
+            if norm_provider == "gemini":
+                root = (base_url.strip() or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+                url = f"{root}/models/{norm_model}:generateContent"
+                headers = {"Content-Type": "application/json", "x-goog-api-key": resolved_key}
+                payload: dict[str, Any] = {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                    "generationConfig": {
+                        "temperature": 0.2,
+                        "responseMimeType": "application/json",
+                    },
+                }
+                resp = http.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                raw_text = _extract_gemini_text(data)
+                usage = data.get("usageMetadata") if isinstance(data, Mapping) else None
+                if isinstance(usage, Mapping):
+                    input_tokens = _safe_int(usage.get("promptTokenCount"))
+                    output_tokens = _safe_int(usage.get("candidatesTokenCount"))
+            else:
+                root = (base_url.strip() or DEFAULT_BASE_URLS.get(norm_provider, "")).rstrip("/")
+                if not root:
+                    raise ValueError(f"LLM_BASE_URL is required for provider {norm_provider!r}.")
+                url = f"{root}/chat/completions"
+                headers = {"Content-Type": "application/json"}
+                if resolved_key:
+                    headers["Authorization"] = f"Bearer {resolved_key}"
+                payload = {
+                    "model": norm_model,
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                resp = http.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                raw_text = _extract_openai_text(data)
+                usage = data.get("usage") if isinstance(data, Mapping) else None
+                if isinstance(usage, Mapping):
+                    input_tokens = _safe_int(usage.get("prompt_tokens"))
+                    output_tokens = _safe_int(usage.get("completion_tokens"))
+                    raw_cost = usage.get("cost")
+                    if raw_cost is not None:
+                        try:
+                            provider_cost = float(raw_cost)
+                        except (TypeError, ValueError):
+                            provider_cost = None
+        finally:
+            if owns_client:
+                http.close()
+
+        summary = parse_brief_json(raw_text)
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        cost_usd = estimate_cost_usd(norm_model, input_tokens, output_tokens, provider_cost=provider_cost)
+        return LlmRunResult(
+            provider=norm_provider,
+            model=norm_model,
+            status="ok",
+            summary=summary,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+            prompt_hash=prompt_hash,
+        )
+    except httpx.HTTPStatusError as exc:
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        body_snippet = exc.response.text[:240].strip() if exc.response is not None else ""
+        detail = f"HTTP {exc.response.status_code}" + (f": {body_snippet}" if body_snippet else "")
+        return LlmRunResult(
+            provider=norm_provider,
+            model=norm_model,
+            status="error",
+            summary=None,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=estimate_cost_usd(norm_model, input_tokens, output_tokens, provider_cost=provider_cost),
+            latency_ms=latency_ms,
+            prompt_hash=prompt_hash,
+            error_text=detail,
+        )
+    except Exception as exc:  # noqa: BLE001 — record structured error for caller/benchmark
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        return LlmRunResult(
+            provider=norm_provider,
+            model=norm_model,
+            status="error",
+            summary=None,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=estimate_cost_usd(norm_model, input_tokens, output_tokens, provider_cost=provider_cost),
+            latency_ms=latency_ms,
+            prompt_hash=prompt_hash,
+            error_text=f"{type(exc).__name__}: {exc}",
+        )
+
+
+def _persist_run(conn: sqlite3.Connection, window_days: int, result: LlmRunResult) -> int:
+    summary_json = (
+        json.dumps(result.summary, ensure_ascii=False, separators=(",", ":"))
+        if result.summary is not None
+        else None
+    )
+    run_id = insert_llm_run(
+        conn,
+        created_at=_utc_now_iso(),
+        window_days=window_days,
+        provider=result.provider,
+        model=result.model,
+        prompt_hash=result.prompt_hash,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        cost_usd=result.cost_usd,
+        latency_ms=result.latency_ms,
+        summary_json=summary_json,
+        status=result.status,
+        error_text=result.error_text,
+    )
+    conn.commit()
+    return run_id
+
+
+def run_daily_brief(
+    conn: sqlite3.Connection,
+    *,
+    provider: str,
+    model: str,
+    window_days: int = 14,
+    api_key: str = "",
+    base_url: str = "",
+    language: str = "en",
+    today: dt.date | None = None,
+    env: Mapping[str, str] | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[int, LlmRunResult]:
+    """Generate one daily brief from compact SQLite context and persist ok/error row in llm_runs."""
+    context = build_analysis_context(conn, window_days=window_days, today=today)
+    system_prompt, user_prompt = build_prompts(context, language=language)
+    result = call_llm(
+        provider=provider,
+        model=model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        api_key=api_key,
+        base_url=base_url,
+        env=env,
+        client=client,
+    )
+    run_id = _persist_run(conn, context["window_days"], result)
+    return run_id, result
+
+
+def parse_model_spec(spec: str, *, default_provider: str = "openrouter") -> tuple[str, str]:
+    """Parse 'provider:model' (only when prefix is a known provider) or bare 'model'."""
+    cleaned = spec.strip()
+    if not cleaned:
+        raise ValueError("Empty model specification")
+    if ":" in cleaned:
+        prefix, rest = cleaned.split(":", 1)
+        if prefix.strip().lower() in SUPPORTED_PROVIDERS and rest.strip():
+            return prefix.strip().lower(), rest.strip()
+    return default_provider.strip().lower() or "openrouter", cleaned
+
+
+def compare_models(
+    conn: sqlite3.Connection,
+    *,
+    specs: Sequence[str],
+    window_days: int = 14,
+    language: str = "en",
+    default_provider: str = "openrouter",
+    api_key: str = "",
+    base_url: str = "",
+    save: bool = False,
+    today: dt.date | None = None,
+    env: Mapping[str, str] | None = None,
+    client: httpx.Client | None = None,
+) -> list[LlmRunResult]:
+    """Run the identical compact prompt across multiple candidate models for cost/quality comparison."""
+    context = build_analysis_context(conn, window_days=window_days, today=today)
+    system_prompt, user_prompt = build_prompts(context, language=language)
+    results: list[LlmRunResult] = []
+    for raw_spec in specs:
+        cleaned = raw_spec.strip()
+        if not cleaned:
+            continue
+        provider, model = parse_model_spec(cleaned, default_provider=default_provider)
+        result = call_llm(
+            provider=provider,
+            model=model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            api_key=api_key,
+            base_url=base_url if provider == default_provider.strip().lower() else "",
+            env=env,
+            client=client,
+        )
+        if save:
+            _persist_run(conn, context["window_days"], result)
+        results.append(result)
+    return results
+
+
+def format_comparison_table(results: Sequence[LlmRunResult]) -> str:
+    """Format model benchmark results as a compact terminal table with headline snippets."""
+    lines = [
+        f"{'MODEL':<34} {'STATUS':<7} {'IN/OUT':<11} {'COST $':<10} {'LATENCY':<8} SUMMARY",
+        "-" * 104,
+    ]
+    for res in results:
+        label = f"{res.provider}:{res.model}"
+        if len(label) > 33:
+            label = label[:32] + "…"
+        toks = f"{res.input_tokens or '—'}/{res.output_tokens or '—'}"
+        cost = f"{res.cost_usd:.5f}" if res.cost_usd is not None else "—"
+        latency = f"{res.latency_ms}ms"
+        if res.status == "ok" and res.summary:
+            badge = res.summary.get("status_badge", "")
+            headline = str(res.summary.get("headline", ""))[:46]
+            detail = f"[{badge}] {headline}"
+        else:
+            detail = (res.error_text or "error")[:54]
+        lines.append(f"{label:<34} {res.status:<7} {toks:<11} {cost:<10} {latency:<8} {detail}")
+    return "\n".join(lines)
