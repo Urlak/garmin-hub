@@ -1,14 +1,14 @@
 # Status — `garmin-hub`
 
-**Active Phase:** Phase 0 — Bootstrap & API Probe
+**Active Phase:** Phase 1 Complete (offline verified) — ready for live `sync` and Phase 2
 
 ## Milestones
 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
-| 0 | Repo scaffold, `.venv`, SDK introspection, live API probe | In progress |
-| 1 | Collector, SQLite WAL (`raw_snapshots` + normalized), 3d rolling window, `analytics.py`, atomic `garmin.json` | Pending |
-| 2 | Read-only FastMCP (`/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, Docker Compose, retire `garminmcp.com` | Pending |
+| 0 | Repo scaffold, `.venv`, SDK introspection, live API probe (14/14 ok) | Done (`9054562`) |
+| 1 | Collector, SQLite WAL (`raw_snapshots` + normalized), 3d rolling window, `analytics.py`, atomic `garmin.json`, CLI | Done (offline verified) |
+| 2 | Read-only MCP (`MCPServer` on `/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, Docker Compose, retire `garminmcp.com` | Pending |
 | 3 | Interactive vendored UI (`Chart.js` + `Alpine.js` + `Lucide`) | Pending |
 | 4 | Provider-agnostic LLM daily brief + `compare-llm` benchmark CLI | Pending |
 | 5 | Automated `sqlite3 .backup` to NAS, optional `03_Health_Medical/Garmin_Trends.md` export, travel context hook | Pending |
@@ -28,5 +28,5 @@
 
 ## Exact Next Step
 
-1. Add `GARMIN_API_KEY` (and `GARMIN_API_KEY_EXPIRES_AT`) to `.env`.
-2. Run `.venv/bin/garmin-hub probe --days 2` to confirm live endpoint shapes before implementing Phase 1 schema/collector.
+1. Run `.venv/bin/garmin-hub sync --days 4` locally against your `.env` to verify real SQLite ingestion and `data/garmin.json` output.
+2. Start Phase 2: FastAPI + `MCPServer` (`/mcp`, Streamable HTTP + `Bearer MCP_API_KEY`) + Docker Compose.

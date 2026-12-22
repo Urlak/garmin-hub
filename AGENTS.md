@@ -16,3 +16,7 @@
 - **Tests (offline):** `.venv/bin/python -m unittest discover -s tests -v`
 - **SDK introspection (offline):** `.venv/bin/garmin-hub probe --list-methods`
 - **Live API probe (requires `GARMIN_API_KEY` in `.env`):** `.venv/bin/garmin-hub probe --days 2`
+- **Sync recent window & rebuild snapshot:** `.venv/bin/garmin-hub sync --days 4`
+- **Chunked historical backfill (<= 28d slices):** `.venv/bin/garmin-hub backfill --days 60`
+- **Rebuild `data/garmin.json` offline:** `.venv/bin/garmin-hub snapshot`
+- **Atomic SQLite backup:** `.venv/bin/garmin-hub backup --dest /path/to/backup.sqlite`

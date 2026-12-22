@@ -1,0 +1,233 @@
+"""Atomic builder and writer for data/garmin.json (schema v1)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import sqlite3
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from garmin_hub.analytics import compute_baselines, select_latest_vo2_max
+from garmin_hub.db import get_sync_state
+
+SCHEMA_VERSION = 1
+KEY_WARNING_DAYS = 30
+
+DAILY_SERIES_FIELDS = (
+    "date_iso",
+    "steps",
+    "step_goal",
+    "distance_m",
+    "active_kcal",
+    "resting_hr",
+    "min_hr",
+    "max_hr",
+    "body_battery_high",
+    "body_battery_low",
+    "body_battery_latest",
+    "body_battery_charged",
+    "body_battery_drained",
+    "stress_avg",
+    "sleep_seconds",
+    "deep_sleep_seconds",
+    "light_sleep_seconds",
+    "rem_sleep_seconds",
+    "awake_sleep_seconds",
+    "sleep_score",
+    "sleep_start_ts",
+    "sleep_end_ts",
+    "hrv_last_night",
+    "hrv_weekly_avg",
+    "hrv_status",
+    "spo2_avg",
+)
+
+ACTIVITY_SNAPSHOT_FIELDS = (
+    "activity_id",
+    "date_iso",
+    "start_time_local",
+    "activity_type",
+    "name",
+    "duration_s",
+    "distance_m",
+    "avg_hr",
+    "max_hr",
+    "calories",
+    "elevation_gain_m",
+    "vo2_max",
+    "training_load",
+    "aerobic_te",
+    "anaerobic_te",
+    "diff_body_battery",
+)
+
+
+def _utc_now(now: dt.datetime | None) -> dt.datetime:
+    if now is None:
+        return dt.datetime.now(dt.UTC)
+    return now if now.tzinfo is not None else now.replace(tzinfo=dt.UTC)
+
+
+def _to_iso_z(value: dt.datetime) -> str:
+    return value.astimezone(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _parse_iso_utc(value: str | None) -> dt.datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=dt.UTC)
+
+
+def _compute_key_expiry(expires_at: str, today: dt.date) -> tuple[str | None, int | None, bool]:
+    cleaned = expires_at.strip()
+    if not cleaned or cleaned.upper() == "YYYY-MM-DD":
+        return None, None, False
+    try:
+        expiry_date = dt.date.fromisoformat(cleaned[:10])
+    except ValueError:
+        return cleaned, None, False
+    days_left = (expiry_date - today).days
+    return expiry_date.isoformat(), days_left, days_left < KEY_WARNING_DAYS
+
+
+def _load_latest_llm_brief(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT created_at, model, summary_json
+        FROM llm_runs
+        WHERE status = 'ok' AND summary_json IS NOT NULL
+        ORDER BY id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        parsed = json.loads(row["summary_json"])
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return {
+        "created_at": row["created_at"],
+        "model": row["model"],
+        **parsed,
+    }
+
+
+def _project_row(row: sqlite3.Row, fields: tuple[str, ...]) -> dict[str, Any]:
+    return {key: row[key] for key in fields}
+
+
+def build_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    api_key_expires_at: str = "",
+    stale_after_hours: float = 6.0,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Build compact schema v1 garmin.json payload from local SQLite only."""
+    current_dt = _utc_now(now)
+    today = current_dt.date()
+    state = get_sync_state(conn)
+
+    last_sync_ok_at = state.get("last_sync_ok_at") or None
+    last_attempt_at = state.get("last_attempt_at") or None
+    last_error = state.get("last_error") or None
+
+    last_sync_dt = _parse_iso_utc(last_sync_ok_at)
+    if last_sync_dt is None:
+        stale = True
+        stale_hours: float | None = None
+    else:
+        stale_hours = round(max(0.0, (current_dt - last_sync_dt).total_seconds() / 3600.0), 2)
+        stale = stale_hours > stale_after_hours
+
+    expires_iso, days_left, key_warning = _compute_key_expiry(api_key_expires_at, today)
+
+    earliest_90d = (today - dt.timedelta(days=89)).isoformat()
+    daily_rows = conn.execute(
+        f"""
+        SELECT {", ".join(DAILY_SERIES_FIELDS)}
+        FROM daily_metrics
+        WHERE date_iso >= ? AND date_iso <= ?
+        ORDER BY date_iso ASC
+        """,
+        (earliest_90d, today.isoformat()),
+    ).fetchall()
+    daily_dicts = [_project_row(row, DAILY_SERIES_FIELDS) for row in daily_rows]
+
+    vo2_rows = conn.execute(
+        """
+        SELECT date_iso, vo2_max_running, vo2_max_cycling, vo2_max_generic,
+               fitness_age, achievable_fitness_age, source_endpoint
+        FROM vo2_max_records
+        ORDER BY date_iso DESC
+        """
+    ).fetchall()
+    vo2_latest = select_latest_vo2_max([dict(row) for row in vo2_rows], today=today)
+
+    activity_rows = conn.execute(
+        f"""
+        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}
+        FROM activities
+        ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
+        LIMIT 10
+        """
+    ).fetchall()
+    recent_activities = [_project_row(row, ACTIVITY_SNAPSHOT_FIELDS) for row in activity_rows]
+
+    earliest_30d = (today - dt.timedelta(days=29)).isoformat()
+    earliest_7d = (today - dt.timedelta(days=6)).isoformat()
+    series_30d = [row for row in daily_dicts if row["date_iso"] >= earliest_30d]
+    series_7d = [row for row in daily_dicts if row["date_iso"] >= earliest_7d]
+
+    latest_daily = daily_dicts[-1] if daily_dicts else None
+    today_summary: dict[str, Any] = dict(latest_daily) if latest_daily is not None else {}
+    today_summary["vo2_max"] = vo2_latest
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "meta": {
+            "generated_at": _to_iso_z(current_dt),
+            "last_sync_ok_at": last_sync_ok_at,
+            "last_attempt_at": last_attempt_at,
+            "stale": stale,
+            "stale_hours": stale_hours,
+            "last_error": last_error,
+            "api_key_expires_at": expires_iso,
+            "api_key_days_left": days_left,
+            "api_key_warning": key_warning,
+        },
+        "today": today_summary,
+        "baselines": compute_baselines(daily_dicts, today=today),
+        "series": {
+            "last_7d": series_7d,
+            "last_30d": series_30d,
+        },
+        "recent_activities": recent_activities,
+        "llm_brief": _load_latest_llm_brief(conn),
+    }
+
+
+def write_snapshot_atomic(snapshot: dict[str, Any], output_path: Path) -> Path:
+    """Atomically write UTF-8 JSON snapshot via sibling temp file and os.replace."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{output_path.name}.", suffix=".tmp", dir=output_path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(snapshot, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.replace(tmp_path, output_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return output_path

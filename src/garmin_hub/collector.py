@@ -1,0 +1,535 @@
+"""Rolling-window collector and chunked backfill from Garmin Personal API into SQLite."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from garmin_personal_api.errors import HttpError
+
+from garmin_hub.db import (
+    set_sync_state,
+    upsert_activity,
+    upsert_daily_metric,
+    upsert_raw_snapshot,
+    upsert_vo2_max,
+)
+
+
+@dataclass
+class SyncStats:
+    start_date: str
+    end_date: str
+    daily_rows: int = 0
+    vo2_rows: int = 0
+    activity_rows: int = 0
+    raw_rows: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+def _utc_now(now: dt.datetime | None) -> dt.datetime:
+    if now is None:
+        return dt.datetime.now(dt.UTC)
+    return now if now.tzinfo is not None else now.replace(tzinfo=dt.UTC)
+
+
+def _to_iso_z(value: dt.datetime) -> str:
+    return value.astimezone(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _extract_list(payload: Any, *wrapper_keys: str) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        for key in wrapper_keys:
+            nested = payload.get(key)
+            if isinstance(nested, list):
+                return [item for item in nested if isinstance(item, dict)]
+    return []
+
+
+def _nested_get(mapping: Mapping[str, Any], *keys: str) -> Any:
+    current: Any = mapping
+    for key in keys:
+        if not isinstance(current, Mapping):
+            return None
+        current = current.get(key)
+    return current
+
+
+def _first_not_none(*values: Any) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _as_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_body_battery_levels(item: Mapping[str, Any]) -> tuple[int | None, int | None, int | None]:
+    raw_array = item.get("bodyBatteryValuesArray")
+    levels: list[int] = []
+    if isinstance(raw_array, list):
+        for entry in raw_array:
+            val: Any = None
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                val = entry[1]
+            elif isinstance(entry, Mapping):
+                val = entry.get("value", entry.get("bodyBatteryLevel"))
+            level = _as_int(val)
+            if level is not None:
+                levels.append(level)
+    if not levels:
+        return None, None, None
+    return max(levels), min(levels), levels[-1]
+
+
+def _extract_activity_date(item: Mapping[str, Any]) -> str | None:
+    for key in ("startTimeLocal", "startTimeGMT"):
+        raw = item.get(key)
+        if isinstance(raw, str) and len(raw) >= 10:
+            candidate = raw[:10]
+            if candidate[4] == "-" and candidate[7] == "-":
+                return candidate
+    return None
+
+
+def _extract_vo2_value(block: Mapping[str, Any]) -> float | None:
+    for key in ("vo2MaxPreciseValue", "vo2MaxValue"):
+        val = _as_float(block.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def sync_window(
+    conn: sqlite3.Connection,
+    client: Any,
+    start_date: dt.date,
+    end_date: dt.date,
+    *,
+    vo2_lookback_days: int = 30,
+    now: dt.datetime | None = None,
+) -> SyncStats:
+    """Sync a closed [start_date, end_date] date window into SQLite."""
+    if start_date > end_date:
+        raise ValueError(f"start_date ({start_date}) must be <= end_date ({end_date})")
+
+    current_dt = _utc_now(now)
+    fetched_at = _to_iso_z(current_dt)
+    start_iso = start_date.isoformat()
+    end_iso = end_date.isoformat()
+    range_key = f"{start_iso}..{end_iso}"
+    vo2_start_iso = (end_date - dt.timedelta(days=max(vo2_lookback_days, 1) - 1)).isoformat()
+    vo2_range_key = f"{vo2_start_iso}..{end_iso}"
+
+    stats = SyncStats(start_date=start_iso, end_date=end_iso)
+    set_sync_state(conn, "last_attempt_at", fetched_at, fetched_at)
+    conn.commit()
+
+    daily_touched: set[str] = set()
+    vo2_touched: set[str] = set()
+    core_ok = 0
+    core_errors: list[str] = []
+
+    def _run_endpoint(
+        endpoint: str,
+        raw_key: str,
+        fn: Callable[[], Any],
+        *,
+        is_core: bool = False,
+    ) -> Any | None:
+        nonlocal core_ok
+        try:
+            payload = fn()
+        except HttpError as exc:
+            if exc.status_code == 401:
+                raise
+            msg = f"{endpoint}: HTTP {exc.status_code}"
+            stats.warnings.append(msg)
+            if is_core:
+                core_errors.append(msg)
+            return None
+        except Exception as exc:  # noqa: BLE001 — isolate non-fatal endpoint failures
+            msg = f"{endpoint}: {type(exc).__name__}: {exc}"
+            stats.warnings.append(msg)
+            if is_core:
+                core_errors.append(msg)
+            return None
+
+        if is_core:
+            core_ok += 1
+        if payload is not None:
+            upsert_raw_snapshot(conn, endpoint, raw_key, payload, fetched_at)
+            stats.raw_rows += 1
+        return payload
+
+    try:
+        summaries_payload = _run_endpoint(
+            "daily_summaries",
+            range_key,
+            lambda: client.get_daily_summaries(start_iso, end_iso),
+            is_core=True,
+        )
+        for item in _extract_list(summaries_payload, "data"):
+            day = item.get("calendarDate")
+            if not isinstance(day, str):
+                continue
+            upsert_daily_metric(
+                conn,
+                day,
+                {
+                    "steps": _as_int(_first_not_none(_nested_get(item, "movement", "steps"), item.get("totalSteps"))),
+                    "step_goal": _as_int(item.get("dailyStepGoal")),
+                    "distance_m": _as_float(item.get("totalDistanceMeters")),
+                    "active_kcal": _as_float(
+                        _first_not_none(_nested_get(item, "calories", "burnedActive"), item.get("activeKilocalories"))
+                    ),
+                    "resting_hr": _as_int(
+                        _first_not_none(_nested_get(item, "heartRate", "restingValue"), item.get("restingHeartRate"))
+                    ),
+                    "min_hr": _as_int(
+                        _first_not_none(_nested_get(item, "heartRate", "minValue"), item.get("minHeartRate"))
+                    ),
+                    "max_hr": _as_int(
+                        _first_not_none(_nested_get(item, "heartRate", "maxValue"), item.get("maxHeartRate"))
+                    ),
+                    "stress_avg": _as_int(
+                        _first_not_none(_nested_get(item, "stress", "avgLevel"), item.get("averageStressLevel"))
+                    ),
+                    "body_battery_high": _as_int(
+                        _first_not_none(
+                            _nested_get(item, "bodyBattery", "maxValue"), item.get("bodyBatteryHighestValue")
+                        )
+                    ),
+                    "body_battery_low": _as_int(
+                        _first_not_none(
+                            _nested_get(item, "bodyBattery", "minValue"), item.get("bodyBatteryLowestValue")
+                        )
+                    ),
+                    "body_battery_latest": _as_int(
+                        _first_not_none(
+                            _nested_get(item, "bodyBattery", "latestValue"), item.get("bodyBatteryMostRecentValue")
+                        )
+                    ),
+                    "body_battery_charged": _as_int(_nested_get(item, "bodyBattery", "chargedValue")),
+                    "body_battery_drained": _as_int(_nested_get(item, "bodyBattery", "drainedValue")),
+                    "spo2_avg": _as_float(_nested_get(item, "pulseOx", "avgValue")),
+                },
+                fetched_at,
+            )
+            daily_touched.add(day)
+
+        steps_payload = _run_endpoint(
+            "daily_steps",
+            range_key,
+            lambda: client.get_daily_steps(start_iso, end_iso),
+            is_core=True,
+        )
+        for item in _extract_list(steps_payload, "data"):
+            day = item.get("calendarDate")
+            if not isinstance(day, str):
+                continue
+            upsert_daily_metric(
+                conn,
+                day,
+                {
+                    "steps": _as_int(item.get("totalSteps")),
+                    "step_goal": _as_int(item.get("stepGoal")),
+                    "distance_m": _as_float(item.get("totalDistance")),
+                },
+                fetched_at,
+            )
+            daily_touched.add(day)
+
+        bb_payload = _run_endpoint(
+            "daily_body_battery",
+            range_key,
+            lambda: client.get_daily_body_battery(start_iso, end_iso),
+            is_core=True,
+        )
+        for item in _extract_list(bb_payload, "data"):
+            day = item.get("date") or item.get("calendarDate")
+            if not isinstance(day, str):
+                continue
+            bb_high, bb_low, bb_latest = _extract_body_battery_levels(item)
+            upsert_daily_metric(
+                conn,
+                day,
+                {
+                    "body_battery_high": bb_high,
+                    "body_battery_low": bb_low,
+                    "body_battery_latest": bb_latest,
+                    "body_battery_charged": _as_int(item.get("charged")),
+                    "body_battery_drained": _as_int(item.get("drained")),
+                },
+                fetched_at,
+            )
+            daily_touched.add(day)
+
+        sleep_payload = _run_endpoint(
+            "daily_sleep_summaries",
+            range_key,
+            lambda: client.get_daily_sleep_summaries(start_iso, end_iso),
+            is_core=True,
+        )
+        for item in _extract_list(sleep_payload, "data"):
+            day = item.get("calendarDate")
+            if not isinstance(day, str):
+                continue
+            sleep_score = _as_int(_nested_get(item, "sleepScores", "overall", "value"))
+            if sleep_score is None:
+                sleep_score = _as_int(_nested_get(item, "sleepScores", "overallScore"))
+            upsert_daily_metric(
+                conn,
+                day,
+                {
+                    "sleep_seconds": _as_int(item.get("sleepTimeSeconds")),
+                    "deep_sleep_seconds": _as_int(item.get("deepSleepSeconds")),
+                    "light_sleep_seconds": _as_int(item.get("lightSleepSeconds")),
+                    "rem_sleep_seconds": _as_int(item.get("remSleepSeconds")),
+                    "awake_sleep_seconds": _as_int(item.get("awakeSleepSeconds")),
+                    "sleep_score": sleep_score,
+                    "sleep_start_ts": _as_int(item.get("sleepStartTimestampLocal")),
+                    "sleep_end_ts": _as_int(item.get("sleepEndTimestampLocal")),
+                    "spo2_avg": _as_float(item.get("averageSpO2Value")),
+                },
+                fetched_at,
+            )
+            daily_touched.add(day)
+
+        hrv_payload = _run_endpoint(
+            "daily_hrv_summaries",
+            range_key,
+            lambda: client.get_daily_hrv_summaries(start_iso, end_iso),
+            is_core=True,
+        )
+        for item in _extract_list(hrv_payload, "hrvSummaries", "data"):
+            day = item.get("calendarDate")
+            if not isinstance(day, str):
+                continue
+            last_night = _as_float(item.get("lastNightAvg"))
+            if last_night is None:
+                last_night = _as_float(item.get("lastNight"))
+            status = item.get("status")
+            upsert_daily_metric(
+                conn,
+                day,
+                {
+                    "hrv_last_night": last_night,
+                    "hrv_weekly_avg": _as_float(item.get("weeklyAvg")),
+                    "hrv_status": status if isinstance(status, str) else None,
+                },
+                fetched_at,
+            )
+            daily_touched.add(day)
+
+        if core_ok == 0 and core_errors:
+            raise RuntimeError(f"All core Garmin endpoints failed: {'; '.join(core_errors)}")
+
+        # Fill resting/min/max HR for end_date and any day inside the window still missing resting_hr.
+        window_days = [
+            (start_date + dt.timedelta(days=offset)).isoformat()
+            for offset in range((end_date - start_date).days + 1)
+        ]
+        existing_rhr = {
+            str(row["date_iso"]): row["resting_hr"]
+            for row in conn.execute(
+                "SELECT date_iso, resting_hr FROM daily_metrics WHERE date_iso BETWEEN ? AND ?",
+                (start_iso, end_iso),
+            ).fetchall()
+        }
+        hr_days_to_fetch = [day for day in window_days if day == end_iso or existing_rhr.get(day) is None]
+        for day in hr_days_to_fetch:
+            hr_payload = _run_endpoint(
+                "daily_heart_rate",
+                day,
+                lambda d=day: client.get_daily_heart_rate(d),
+            )
+            if isinstance(hr_payload, Mapping):
+                upsert_daily_metric(
+                    conn,
+                    day,
+                    {
+                        "resting_hr": _as_int(hr_payload.get("restingHeartRate")),
+                        "min_hr": _as_int(hr_payload.get("minHeartRate")),
+                        "max_hr": _as_int(hr_payload.get("maxHeartRate")),
+                    },
+                    fetched_at,
+                )
+                daily_touched.add(day)
+
+        vo2_payload = _run_endpoint(
+            "daily_vo2_max",
+            vo2_range_key,
+            lambda: client.get_daily_vo2_max(vo2_start_iso, end_iso),
+        )
+        for item in _extract_list(vo2_payload, "data"):
+            for sport_key, col_name in (
+                ("generic", "vo2_max_generic"),
+                ("cycling", "vo2_max_cycling"),
+                ("running", "vo2_max_running"),
+            ):
+                block = item.get(sport_key)
+                if not isinstance(block, Mapping):
+                    continue
+                day = block.get("calendarDate")
+                vo2_val = _extract_vo2_value(block)
+                if isinstance(day, str) and vo2_val is not None:
+                    upsert_vo2_max(
+                        conn,
+                        day,
+                        {col_name: vo2_val},
+                        source_endpoint="daily_vo2_max",
+                        updated_at=fetched_at,
+                    )
+                    vo2_touched.add(day)
+
+        fitness_payload = _run_endpoint(
+            "fitness_age",
+            end_iso,
+            lambda: client.get_fitness_age(end_iso),
+        )
+        if isinstance(fitness_payload, Mapping):
+            fitness_age = _as_float(fitness_payload.get("fitnessAge"))
+            achievable = _as_float(fitness_payload.get("achievableFitnessAge"))
+            last_updated = fitness_payload.get("lastUpdated")
+            fitness_day = (
+                last_updated[:10]
+                if isinstance(last_updated, str) and len(last_updated) >= 10 and last_updated[4] == "-"
+                else end_iso
+            )
+            if fitness_age is not None or achievable is not None:
+                upsert_vo2_max(
+                    conn,
+                    fitness_day,
+                    {
+                        "fitness_age": fitness_age,
+                        "achievable_fitness_age": achievable,
+                    },
+                    source_endpoint="fitness_age",
+                    updated_at=fetched_at,
+                )
+                vo2_touched.add(fitness_day)
+
+        activities_payload = _run_endpoint(
+            "search_activities",
+            range_key,
+            lambda: client.search_activities(start=0, limit=50, start_date=start_iso, end_date=end_iso),
+        )
+        for item in _extract_list(activities_payload, "activities", "data"):
+            activity_id = item.get("activityId")
+            if activity_id is None:
+                continue
+            activity_type = _nested_get(item, "activityType", "typeKey")
+            if not isinstance(activity_type, str):
+                raw_type = item.get("activityType")
+                activity_type = raw_type if isinstance(raw_type, str) else None
+            upsert_activity(
+                conn,
+                {
+                    "activity_id": str(activity_id),
+                    "start_time_utc": item.get("startTimeGMT"),
+                    "start_time_local": item.get("startTimeLocal"),
+                    "date_iso": _extract_activity_date(item),
+                    "activity_type": activity_type,
+                    "name": item.get("activityName"),
+                    "duration_s": _as_float(item.get("duration")),
+                    "distance_m": _as_float(item.get("distance")),
+                    "avg_hr": _as_float(item.get("averageHR")),
+                    "max_hr": _as_float(item.get("maxHR")),
+                    "calories": _as_float(item.get("calories")),
+                    "elevation_gain_m": _as_float(item.get("elevationGain")),
+                    "vo2_max": _as_float(item.get("vO2MaxValue")),
+                    "training_load": _as_float(item.get("activityTrainingLoad")),
+                    "aerobic_te": _as_float(item.get("aerobicTrainingEffect")),
+                    "anaerobic_te": _as_float(item.get("anaerobicTrainingEffect")),
+                    "diff_body_battery": _as_float(item.get("differenceBodyBattery")),
+                    "raw_json": json.dumps(item, ensure_ascii=False, separators=(",", ":")),
+                },
+                fetched_at,
+            )
+            stats.activity_rows += 1
+
+        stats.daily_rows = len(daily_touched)
+        stats.vo2_rows = len(vo2_touched)
+        set_sync_state(conn, "last_sync_ok_at", fetched_at, fetched_at)
+        set_sync_state(conn, "last_error", "", fetched_at)
+        conn.commit()
+        return stats
+    except Exception as exc:
+        conn.rollback()
+        err_dt = _to_iso_z(current_dt)
+        set_sync_state(conn, "last_error", f"{type(exc).__name__}: {exc}", err_dt)
+        conn.commit()
+        raise
+
+
+def sync_recent(
+    conn: sqlite3.Connection,
+    client: Any,
+    *,
+    days: int = 4,
+    today: dt.date | None = None,
+    now: dt.datetime | None = None,
+) -> SyncStats:
+    """Sync rolling recent window ending at today (default: today + previous 3 days)."""
+    if days <= 0:
+        raise ValueError(f"days must be > 0, got {days}")
+    end_date = today if today is not None else dt.date.today()
+    start_date = end_date - dt.timedelta(days=days - 1)
+    return sync_window(conn, client, start_date, end_date, now=now)
+
+
+def backfill(
+    conn: sqlite3.Connection,
+    client: Any,
+    *,
+    days: int,
+    chunk_days: int = 28,
+    today: dt.date | None = None,
+    now: dt.datetime | None = None,
+) -> list[SyncStats]:
+    """Backfill history oldest-to-newest in bounded <= chunk_days slices."""
+    if days <= 0:
+        raise ValueError(f"days must be > 0, got {days}")
+    if chunk_days <= 0:
+        raise ValueError(f"chunk_days must be > 0, got {chunk_days}")
+
+    end_date = today if today is not None else dt.date.today()
+    cursor = end_date - dt.timedelta(days=days - 1)
+    results: list[SyncStats] = []
+    while cursor <= end_date:
+        chunk_end = min(cursor + dt.timedelta(days=chunk_days - 1), end_date)
+        results.append(
+            sync_window(
+                conn,
+                client,
+                cursor,
+                chunk_end,
+                vo2_lookback_days=(chunk_end - cursor).days + 1,
+                now=now,
+            )
+        )
+        cursor = chunk_end + dt.timedelta(days=1)
+    return results

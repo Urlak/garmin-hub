@@ -1,0 +1,311 @@
+"""SQLite WAL archive for raw Garmin payloads, normalized metrics, and run metadata."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+DAILY_METRIC_COLUMNS = (
+    "steps",
+    "step_goal",
+    "distance_m",
+    "active_kcal",
+    "resting_hr",
+    "min_hr",
+    "max_hr",
+    "body_battery_high",
+    "body_battery_low",
+    "body_battery_latest",
+    "body_battery_charged",
+    "body_battery_drained",
+    "stress_avg",
+    "sleep_seconds",
+    "deep_sleep_seconds",
+    "light_sleep_seconds",
+    "rem_sleep_seconds",
+    "awake_sleep_seconds",
+    "sleep_score",
+    "sleep_start_ts",
+    "sleep_end_ts",
+    "hrv_last_night",
+    "hrv_weekly_avg",
+    "hrv_status",
+    "spo2_avg",
+)
+
+VO2_MAX_COLUMNS = (
+    "vo2_max_running",
+    "vo2_max_cycling",
+    "vo2_max_generic",
+    "fitness_age",
+    "achievable_fitness_age",
+)
+
+ACTIVITY_COLUMNS = (
+    "start_time_utc",
+    "start_time_local",
+    "date_iso",
+    "activity_type",
+    "name",
+    "duration_s",
+    "distance_m",
+    "avg_hr",
+    "max_hr",
+    "calories",
+    "elevation_gain_m",
+    "vo2_max",
+    "training_load",
+    "aerobic_te",
+    "anaerobic_te",
+    "diff_body_battery",
+    "raw_json",
+)
+
+SCHEMA_DDL = """
+CREATE TABLE IF NOT EXISTS raw_snapshots (
+    endpoint TEXT NOT NULL,
+    date_iso TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (endpoint, date_iso)
+);
+
+CREATE TABLE IF NOT EXISTS daily_metrics (
+    date_iso TEXT PRIMARY KEY,
+    steps INTEGER,
+    step_goal INTEGER,
+    distance_m REAL,
+    active_kcal REAL,
+    resting_hr INTEGER,
+    min_hr INTEGER,
+    max_hr INTEGER,
+    body_battery_high INTEGER,
+    body_battery_low INTEGER,
+    body_battery_latest INTEGER,
+    body_battery_charged INTEGER,
+    body_battery_drained INTEGER,
+    stress_avg INTEGER,
+    sleep_seconds INTEGER,
+    deep_sleep_seconds INTEGER,
+    light_sleep_seconds INTEGER,
+    rem_sleep_seconds INTEGER,
+    awake_sleep_seconds INTEGER,
+    sleep_score INTEGER,
+    sleep_start_ts INTEGER,
+    sleep_end_ts INTEGER,
+    hrv_last_night REAL,
+    hrv_weekly_avg REAL,
+    hrv_status TEXT,
+    spo2_avg REAL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vo2_max_records (
+    date_iso TEXT PRIMARY KEY,
+    vo2_max_running REAL,
+    vo2_max_cycling REAL,
+    vo2_max_generic REAL,
+    fitness_age REAL,
+    achievable_fitness_age REAL,
+    source_endpoint TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS activities (
+    activity_id TEXT PRIMARY KEY,
+    start_time_utc TEXT,
+    start_time_local TEXT,
+    date_iso TEXT,
+    activity_type TEXT,
+    name TEXT,
+    duration_s REAL,
+    distance_m REAL,
+    avg_hr REAL,
+    max_hr REAL,
+    calories REAL,
+    elevation_gain_m REAL,
+    vo2_max REAL,
+    training_load REAL,
+    aerobic_te REAL,
+    anaerobic_te REAL,
+    diff_body_battery REAL,
+    raw_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS llm_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    window_days INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_hash TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cost_usd REAL,
+    latency_ms INTEGER,
+    summary_json TEXT,
+    status TEXT NOT NULL,
+    error_text TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sync_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+def connect_db(db_path: Path) -> sqlite3.Connection:
+    """Open SQLite connection with WAL mode, foreign keys, and dict-like rows."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Create all schema tables idempotently."""
+    conn.executescript(SCHEMA_DDL)
+    conn.commit()
+
+
+def upsert_raw_snapshot(
+    conn: sqlite3.Connection,
+    endpoint: str,
+    date_iso: str,
+    payload: Any,
+    fetched_at: str,
+) -> None:
+    payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    conn.execute(
+        """
+        INSERT INTO raw_snapshots (endpoint, date_iso, fetched_at, payload_json)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(endpoint, date_iso) DO UPDATE SET
+            fetched_at = excluded.fetched_at,
+            payload_json = excluded.payload_json
+        """,
+        (endpoint, date_iso, fetched_at, payload_json),
+    )
+
+
+def upsert_daily_metric(
+    conn: sqlite3.Connection,
+    date_iso: str,
+    fields: Mapping[str, Any],
+    updated_at: str,
+) -> None:
+    """Merge partial daily metrics using COALESCE so non-null values from other endpoints stay intact."""
+    columns = ("date_iso", *DAILY_METRIC_COLUMNS, "updated_at")
+    values = [date_iso, *(fields.get(col) for col in DAILY_METRIC_COLUMNS), updated_at]
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{col} = COALESCE(excluded.{col}, daily_metrics.{col})" for col in DAILY_METRIC_COLUMNS)
+    conn.execute(
+        f"""
+        INSERT INTO daily_metrics ({", ".join(columns)})
+        VALUES ({placeholders})
+        ON CONFLICT(date_iso) DO UPDATE SET
+            {updates},
+            updated_at = excluded.updated_at
+        """,
+        values,
+    )
+
+
+def upsert_vo2_max(
+    conn: sqlite3.Connection,
+    date_iso: str,
+    fields: Mapping[str, Any],
+    source_endpoint: str,
+    updated_at: str,
+) -> None:
+    """Merge sparse VO2 max and fitness age readings without wiping previously saved values."""
+    columns = ("date_iso", *VO2_MAX_COLUMNS, "source_endpoint", "updated_at")
+    values = [date_iso, *(fields.get(col) for col in VO2_MAX_COLUMNS), source_endpoint, updated_at]
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{col} = COALESCE(excluded.{col}, vo2_max_records.{col})" for col in VO2_MAX_COLUMNS)
+    conn.execute(
+        f"""
+        INSERT INTO vo2_max_records ({", ".join(columns)})
+        VALUES ({placeholders})
+        ON CONFLICT(date_iso) DO UPDATE SET
+            {updates},
+            source_endpoint = CASE
+                WHEN excluded.vo2_max_running IS NOT NULL
+                  OR excluded.vo2_max_cycling IS NOT NULL
+                  OR excluded.vo2_max_generic IS NOT NULL
+                THEN excluded.source_endpoint
+                ELSE vo2_max_records.source_endpoint
+            END,
+            updated_at = excluded.updated_at
+        """,
+        values,
+    )
+
+
+def upsert_activity(
+    conn: sqlite3.Connection,
+    record: Mapping[str, Any],
+    updated_at: str,
+) -> None:
+    activity_id = str(record["activity_id"])
+    columns = ("activity_id", *ACTIVITY_COLUMNS, "updated_at")
+    values = [activity_id, *(record.get(col) for col in ACTIVITY_COLUMNS), updated_at]
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{col} = excluded.{col}" for col in ACTIVITY_COLUMNS)
+    conn.execute(
+        f"""
+        INSERT INTO activities ({", ".join(columns)})
+        VALUES ({placeholders})
+        ON CONFLICT(activity_id) DO UPDATE SET
+            {updates},
+            updated_at = excluded.updated_at
+        """,
+        values,
+    )
+
+
+def set_sync_state(conn: sqlite3.Connection, key: str, value: str, updated_at: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO sync_state (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at
+        """,
+        (key, value, updated_at),
+    )
+
+
+def get_sync_state(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute("SELECT key, value FROM sync_state").fetchall()
+    return {str(row["key"]): str(row["value"]) for row in rows}
+
+
+def backup_db(src_path: Path, dst_path: Path) -> Path:
+    """Create a consistent SQLite backup atomically using sqlite3 backup API."""
+    if not src_path.exists():
+        raise FileNotFoundError(f"Source database not found: {src_path}")
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{dst_path.name}.", suffix=".tmp", dir=dst_path.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with sqlite3.connect(src_path) as src_conn, sqlite3.connect(tmp_path) as dst_conn:
+            src_conn.backup(dst_conn)
+        os.replace(tmp_path, dst_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return dst_path
