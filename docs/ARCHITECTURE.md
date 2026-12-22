@@ -26,7 +26,7 @@ flowchart LR
 
     subgraph consumers["Consumers"]
         hermes(["Hermes / Antigravity\nMCP Client"])
-        ui["Web Dashboard (Ph.3)\nChart.js + Alpine"]
+        ui["Web Dashboard\nChart.js + Alpine.js"]
         obsidian(["Obsidian Vault (Ph.5)\nGarmin_Trends.md"])
     end
 
@@ -42,12 +42,12 @@ flowchart LR
     snap -->|"serve snapshot"| api
     db -.->|"compact deltas"| llm
     api -->|"Bearer /mcp"| hermes
-    api -.->|"HTTPS tailnet"| ui
+    api -->|"HTTP static UI"| ui
     llm -.->|"brief card"| ui
     db -.->|"read-only export"| obsidian
 
     classDef planned stroke-dasharray: 5 5
-    class llm,ui,obsidian,l3 planned
+    class llm,obsidian,l3 planned
 ```
 
 > **Note:** In Phase 4, `llm.py` will also persist run metrics and brief JSON into the `llm_runs` table inside `garmin.sqlite`, after which `snapshot.py` includes the latest brief in `garmin.json`. `.env` loading and Bearer token checks happen at entrypoints/middleware and are omitted from the overview diagram.
@@ -64,7 +64,8 @@ flowchart LR
 | `analytics.py` | Pure deterministic `compute_baselines()` (`7d/28d/90d` medians, deltas, midnight-wrapped sleep regularity) and `select_latest_vo2_max()` | None (pure functions) |
 | `snapshot.py` | `build_snapshot()` (schema v1) and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
 | `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 8 bounded tools | Opens short-lived SQLite connection per tool call |
-| `web.py` | FastAPI app (`/health`, `/garmin.json`, `/api/trends`, `/`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` |
+| `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/` |
+| `static/` | Self-contained Apple Fitness × widget dashboard (`index.html`, `app.css`, `app.js`, vendored `chart.umd.min.js` & `alpine.min.js`, zero external CDNs) | Fetches local `/garmin.json`, `/api/*` |
 | `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot`, `backup`, `serve`, `worker` (`SIGTERM`/`SIGINT` clean exit) | Dispatches to modules above |
 
 ## Data & API Contracts
@@ -87,9 +88,12 @@ flowchart LR
 - `llm_brief`: latest successful `llm_runs` summary or `null`.
 
 ### HTTP & MCP Interface
+- `GET /` — responsive web dashboard (`static/index.html`, dark default + light toggle, zero external CDNs).
 - `GET /health` — liveness, `db_exists`, `snapshot_exists`, `stale`, `last_sync_ok_at`, `mcp_configured`.
 - `GET /garmin.json` — serves `data/garmin.json` (or builds on demand) with `Cache-Control: no-store`.
-- `GET /api/trends?days=30` — clamped `1..365`; returns `daily`, `vo2_max`, and `baselines`.
+- `GET /api/trends?days=30` — clamped `1..365`; returns enriched `daily` (`active_minutes`, `readiness_est`, `acwr`, `weight_kg`, `floors_ascended`), `vo2_max`, `baselines`, `readiness`, `acwr`, `weight`.
+- `GET /api/activities?days=90&activity_type=&limit=50` — recent workouts from SQLite.
+- `GET /api/briefs?limit=14` — recent successful AI briefs from `llm_runs`.
 - `POST /mcp` — Streamable HTTP (`stateless_http=True`, `json_response=True`). Protected by `BearerAuthMiddleware`: returns `503` if `MCP_API_KEY` is unset (fail closed), `401` with `WWW-Authenticate: Bearer` on invalid/missing token. Mounted last at `/` to avoid `307` redirects.
   - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`.
 

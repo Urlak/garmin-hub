@@ -8,7 +8,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from garmin_hub.analytics import compute_baselines, select_latest_vo2_max
+from garmin_hub.analytics import (
+    compute_active_minutes,
+    compute_acwr,
+    compute_baselines,
+    compute_readiness,
+    select_latest_vo2_max,
+    select_latest_weight,
+)
 from garmin_hub.db import connect_db, init_db, set_sync_state, upsert_daily_metric, upsert_vo2_max
 from garmin_hub.snapshot import SCHEMA_VERSION, build_snapshot, write_snapshot_atomic
 
@@ -104,9 +111,54 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 self.assertTrue(snap["meta"]["stale"])
                 self.assertIsNone(snap["meta"]["stale_hours"])
                 self.assertIsNone(snap["today"]["vo2_max"])
+                self.assertIsNone(snap["today"]["weight"])
+                self.assertIsNone(snap["today"]["readiness"]["score"])
+                self.assertEqual(snap["today"]["acwr"]["status"], "insufficient_data")
                 self.assertEqual(snap["recent_activities"], [])
             finally:
                 conn.close()
+
+    def test_proxy_metrics_active_minutes_weight_acwr_and_readiness(self) -> None:
+        today = dt.date(2026, 12, 21)
+        self.assertEqual(compute_active_minutes({"intensity_moderate_min": 28, "intensity_vigorous_min": 10}), 48)
+        self.assertIsNone(compute_active_minutes({}))
+
+        weight = select_latest_weight(
+            [
+                {"date_iso": "2026-11-20", "weight_kg": 79.0},
+                {"date_iso": "2026-12-20", "weight_kg": 78.4},
+            ],
+            today=today,
+        )
+        assert weight is not None
+        self.assertEqual(weight["value"], 78.4)
+        self.assertEqual(weight["delta_30d"], -0.6)
+        self.assertEqual(weight["days_ago"], 1)
+
+        acts = [
+            {"date_iso": (today - dt.timedelta(days=2)).isoformat(), "training_load": 100.0},
+            {"date_iso": (today - dt.timedelta(days=10)).isoformat(), "training_load": 100.0},
+            {"date_iso": (today - dt.timedelta(days=17)).isoformat(), "training_load": 100.0},
+            {"date_iso": (today - dt.timedelta(days=24)).isoformat(), "training_load": 100.0},
+        ]
+        acwr = compute_acwr(acts, today=today)
+        self.assertEqual(acwr["acute_7d"], 100.0)
+        self.assertEqual(acwr["chronic_28d_weekly"], 100.0)
+        self.assertEqual(acwr["ratio"], 1.0)
+        self.assertEqual(acwr["status"], "optimal")
+
+        # Readiness re-normalizes weights cleanly when HRV/RHR baselines are absent.
+        baselines = {"medians_28d": {"hrv_last_night": None, "resting_hr": None}}
+        readiness = compute_readiness(
+            [{"date_iso": today.isoformat(), "sleep_score": 85, "body_battery_high": 90, "stress_avg": 20}],
+            acts,
+            today=today,
+            baselines=baselines,
+        )
+        self.assertTrue(readiness["is_estimate"])
+        self.assertIsNotNone(readiness["score"])
+        self.assertEqual(sum(f["weight_pct"] for f in readiness["factors"]), 100)
+        self.assertGreaterEqual(readiness["score"], 80)
 
 
 if __name__ == "__main__":

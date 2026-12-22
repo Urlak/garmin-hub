@@ -1,6 +1,6 @@
 # Status — `garmin-hub`
 
-**Active Phase:** Phase 2 Complete (offline verified) — ready for Docker/Tailscale deploy, Hermes switch, and Phase 3 UI
+**Active Phase:** Phase 3 Complete (offline verified) — ready for live browser check, backfill, and Phase 4 LLM brief
 
 ## Milestones
 
@@ -8,8 +8,8 @@
 | :--- | :--- | :--- |
 | 0 | Repo scaffold, `.venv`, SDK introspection, live API probe (14/14 ok) | Done (`9054562`) |
 | 1 | Collector (nested `daily_summaries`), SQLite WAL (`raw_snapshots` + normalized), 3d rolling window, `analytics.py`, atomic `garmin.json`, CLI | Done (`1503377`) |
-| 2 | Read-only MCP (`MCPServer` on `/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, `worker`, Docker Compose | Done (offline verified) |
-| 3 | Interactive vendored UI (`Chart.js` + `Alpine.js` + `Lucide`) | Pending |
+| 2 | Read-only MCP (`MCPServer` on `/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, `worker`, Docker Compose, architecture docs | Done (`ee0a1c4`) |
+| 3 | Weight/floors/intensity minutes + proxy metrics (`Readiness est.`, `ACWR`) + vendored UI (`Chart.js` + `Alpine.js`, dark/light, responsive) | Done (offline verified) |
 | 4 | Provider-agnostic LLM daily brief + `compare-llm` benchmark CLI | Pending |
 | 5 | Automated `sqlite3 .backup` to NAS, optional `03_Health_Medical/Garmin_Trends.md` export, travel context hook | Pending |
 
@@ -34,6 +34,6 @@
 
 ## Exact Next Step
 
-1. Add `MCP_API_KEY` to `.env`, run `docker compose up -d --build` and `tailscale serve --bg http://127.0.0.1:8080`.
-2. Connect Hermes Agent to `https://<tailnet-host>/mcp` (`Authorization: Bearer <MCP_API_KEY>`), verify queries, then revoke/delete data at `garminmcp.com/data`.
-3. Start Phase 3: interactive vendored web UI (`Chart.js` + `Alpine.js` + `Lucide`).
+1. Optional: run `.venv/bin/garmin-hub backfill --days 30` (or `sync --days 4`) to populate `weight_kg`, `floors_ascended`, and `intensity_*` history.
+2. Start locally via `.venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080` and inspect `http://127.0.0.1:8080/` on desktop and mobile.
+3. Start Phase 4: provider-agnostic LLM daily brief + `compare-llm` benchmark CLI.

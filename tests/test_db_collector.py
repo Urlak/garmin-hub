@@ -44,7 +44,8 @@ class _FakeClient:
             "data": [
                 {
                     "calendarDate": start_date,
-                    "movement": {"steps": 8000},
+                    "movement": {"steps": 8000, "floorsAscended": 8, "floorsDescended": 7},
+                    "intensityMinutes": {"moderate": 20, "vigorous": 5, "goal": 150},
                     "calories": {"burnedActive": 450.0},
                     "heartRate": {"restingValue": 52, "minValue": 46, "maxValue": 140},
                     "stress": {"avgLevel": 0},
@@ -53,7 +54,8 @@ class _FakeClient:
                 },
                 {
                     "calendarDate": end_date,
-                    "movement": {"steps": 5000},
+                    "movement": {"steps": 5000, "floorsAscended": 11, "floorsDescended": 9},
+                    "intensityMinutes": {"moderate": 28, "vigorous": 10, "goal": 150},
                     "calories": {"burnedActive": 300.0},
                     "heartRate": {"restingValue": None},
                     "stress": {"avgLevel": 28},
@@ -61,6 +63,21 @@ class _FakeClient:
                     "pulseOx": {"avgValue": 96.5},
                 },
             ]
+        }
+
+    def get_weight_measurements(self, start_date: str, end_date: str) -> dict[str, Any]:
+        self.calls.append(("weight_measurements", (start_date, end_date)))
+        return {
+            "dailyWeightSummaries": [
+                {
+                    "summaryDate": end_date,
+                    "latestWeight": {"weight": 78400},
+                }
+            ],
+            "previousDateWeight": {
+                "calendarDate": "2026-12-01",
+                "weight": 78.8,
+            },
         }
 
     def get_daily_steps(self, start_date: str, end_date: str) -> list[dict[str, Any]]:
@@ -203,6 +220,15 @@ class TestDbAndCollector(unittest.TestCase):
                 self.assertEqual(row["resting_hr"], 50)
                 self.assertEqual(row["active_kcal"], 300.0)
                 self.assertEqual(row["stress_avg"], 28)
+                self.assertEqual(row["floors_ascended"], 11.0)
+                self.assertEqual(row["floors_descended"], 9.0)
+                self.assertEqual(row["intensity_moderate_min"], 28)
+                self.assertEqual(row["intensity_vigorous_min"], 10)
+                self.assertEqual(row["intensity_goal_min"], 150)
+                self.assertEqual(row["weight_kg"], 78.4)
+
+                prev_weight_row = conn.execute("SELECT weight_kg FROM daily_metrics WHERE date_iso = ?", ("2026-12-01",)).fetchone()
+                self.assertEqual(prev_weight_row["weight_kg"], 78.8)
 
                 start_row = conn.execute("SELECT * FROM daily_metrics WHERE date_iso = ?", ("2026-12-18",)).fetchone()
                 self.assertEqual(start_row["stress_avg"], 0)
@@ -252,6 +278,32 @@ class TestDbAndCollector(unittest.TestCase):
                 client = _FakeClient(fail_hr_dates={"2026-12-21"})
                 stats = sync_recent(conn, client, days=2, today=dt.date(2026, 12, 21))
                 self.assertTrue(any("daily_heart_rate: HTTP 404" in w for w in stats.warnings))
+            finally:
+                conn.close()
+
+    def test_init_db_migrates_legacy_daily_metrics_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy.sqlite"
+            conn = connect_db(db_path)
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE daily_metrics (
+                        date_iso TEXT PRIMARY KEY,
+                        steps INTEGER,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute("INSERT INTO daily_metrics VALUES ('2026-12-20', 5000, '2026-12-20T00:00:00Z')")
+                conn.commit()
+
+                init_db(conn)
+                cols = {row["name"] for row in conn.execute("PRAGMA table_info(daily_metrics)").fetchall()}
+                self.assertIn("weight_kg", cols)
+                self.assertIn("floors_ascended", cols)
+                self.assertIn("intensity_moderate_min", cols)
+                self.assertEqual(conn.execute("SELECT steps FROM daily_metrics").fetchone()[0], 5000)
             finally:
                 conn.close()
 

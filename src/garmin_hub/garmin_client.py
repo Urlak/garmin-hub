@@ -114,6 +114,10 @@ class GarminClientWrapper:
         client = self._ensure_client()
         return self._call(client.get_fitness_age, calendar_date)
 
+    def get_weight_measurements(self, start_date: str, end_date: str) -> Any:
+        client = self._ensure_client()
+        return self._call(client.get_weight_measurements, start_date, end_date)
+
     def search_activities(
         self,
         *,

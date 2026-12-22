@@ -1,4 +1,4 @@
-"""Deterministic baselines, deltas, sleep regularity, and sparse VO2 max selection."""
+"""Deterministic baselines, deltas, sleep regularity, VO2 max/weight selectors, and proxy metrics."""
 
 from __future__ import annotations
 
@@ -16,6 +16,10 @@ BASELINE_METRICS = (
 )
 
 
+def _clamp_score(value: float) -> int:
+    return int(round(max(0.0, min(100.0, value))))
+
+
 def _parse_date(value: Any) -> dt.date | None:
     if not isinstance(value, str) or len(value) < 10:
         return None
@@ -25,16 +29,21 @@ def _parse_date(value: Any) -> dt.date | None:
         return None
 
 
+def _as_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _numeric_values(rows: Sequence[Mapping[str, Any]], field: str) -> list[float]:
     values: list[float] = []
     for row in rows:
-        raw = row.get(field)
-        if raw is None or isinstance(raw, bool):
-            continue
-        try:
-            values.append(float(raw))
-        except (TypeError, ValueError):
-            continue
+        parsed = _as_float(row.get(field))
+        if parsed is not None:
+            values.append(parsed)
     return values
 
 
@@ -52,11 +61,8 @@ def _mean_or_none(values: Sequence[float]) -> float | None:
 
 def _sleep_start_minutes_wrapped(raw_ts: Any) -> float | None:
     """Convert epoch seconds/ms timestamp to minutes relative to midnight in [-720, 720]."""
-    if raw_ts is None or isinstance(raw_ts, bool):
-        return None
-    try:
-        ts_val = float(raw_ts)
-    except (TypeError, ValueError):
+    ts_val = _as_float(raw_ts)
+    if ts_val is None:
         return None
     if abs(ts_val) > 10_000_000_000:
         ts_val /= 1000.0
@@ -83,6 +89,15 @@ def _filter_window(
         if day is not None and start <= day <= today:
             result.append(row)
     return result
+
+
+def compute_active_minutes(row: Mapping[str, Any]) -> int | None:
+    """Compute Garmin intensity minutes total (moderate + 2 * vigorous)."""
+    mod = _as_float(row.get("intensity_moderate_min"))
+    vig = _as_float(row.get("intensity_vigorous_min"))
+    if mod is None and vig is None:
+        return None
+    return int(round((mod or 0.0) + 2.0 * (vig or 0.0)))
 
 
 def compute_baselines(
@@ -197,3 +212,238 @@ def select_latest_vo2_max(
             "achievable_fitness_age": latest_achievable,
         }
     return None
+
+
+def select_latest_weight(
+    daily_rows: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+) -> dict[str, Any] | None:
+    """Return latest non-null weight_kg reading and ~30-day delta."""
+    readings: list[tuple[dt.date, float]] = []
+    for row in daily_rows:
+        day = _parse_date(row.get("date_iso"))
+        weight = _as_float(row.get("weight_kg"))
+        if day is not None and weight is not None and weight > 0:
+            readings.append((day, weight))
+    if not readings:
+        return None
+    readings.sort(key=lambda item: item[0])
+    latest_day, latest_weight = readings[-1]
+    target_day = latest_day - dt.timedelta(days=30)
+    older_candidates = [item for item in readings[:-1] if item[0] <= target_day]
+    ref_weight = older_candidates[-1][1] if older_candidates else (readings[0][1] if len(readings) > 1 else None)
+    delta_30d = round(latest_weight - ref_weight, 2) if ref_weight is not None else None
+    return {
+        "value": round(latest_weight, 2),
+        "recorded_date": latest_day.isoformat(),
+        "days_ago": (today - latest_day).days,
+        "delta_30d": delta_30d,
+    }
+
+
+def _load_by_date(activities: Sequence[Mapping[str, Any]]) -> dict[dt.date, float]:
+    totals: dict[dt.date, float] = {}
+    for act in activities:
+        day = _parse_date(act.get("date_iso"))
+        load = _as_float(act.get("training_load"))
+        if day is not None and load is not None and load > 0:
+            totals[day] = totals.get(day, 0.0) + load
+    return totals
+
+
+def compute_acwr(
+    activities: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+) -> dict[str, Any]:
+    """Compute Acute (7d) : Chronic (28d weekly avg) Training Load Ratio proxy."""
+    totals = _load_by_date(activities)
+    start_7d = today - dt.timedelta(days=6)
+    start_28d = today - dt.timedelta(days=27)
+
+    acute_7d = sum(load for day, load in totals.items() if start_7d <= day <= today)
+    sum_28d = sum(load for day, load in totals.items() if start_28d <= day <= today)
+    chronic_weekly = sum_28d / 4.0
+
+    if chronic_weekly <= 0:
+        return {
+            "ratio": None,
+            "acute_7d": round(acute_7d, 1),
+            "chronic_28d_weekly": 0.0,
+            "status": "insufficient_data",
+            "is_estimate": True,
+        }
+
+    ratio = round(acute_7d / chronic_weekly, 2)
+    if ratio < 0.8:
+        status = "low"
+    elif ratio <= 1.3:
+        status = "optimal"
+    elif ratio <= 1.5:
+        status = "elevated"
+    else:
+        status = "high"
+
+    return {
+        "ratio": ratio,
+        "acute_7d": round(acute_7d, 1),
+        "chronic_28d_weekly": round(chronic_weekly, 1),
+        "status": status,
+        "is_estimate": True,
+    }
+
+
+def compute_daily_acwr_series(
+    activities: Sequence[Mapping[str, Any]],
+    dates: Sequence[str],
+) -> dict[str, float | None]:
+    """Compute ACWR ratio for each ISO date string in `dates`."""
+    totals = _load_by_date(activities)
+    out: dict[str, float | None] = {}
+    for raw_date in dates:
+        day = _parse_date(raw_date)
+        if day is None:
+            out[raw_date] = None
+            continue
+        start_7d = day - dt.timedelta(days=6)
+        start_28d = day - dt.timedelta(days=27)
+        acute = sum(load for d, load in totals.items() if start_7d <= d <= day)
+        chronic = sum(load for d, load in totals.items() if start_28d <= d <= day) / 4.0
+        out[raw_date] = round(acute / chronic, 2) if chronic > 0 else None
+    return out
+
+
+def _score_readiness_for_row(
+    row: Mapping[str, Any],
+    *,
+    day: dt.date,
+    baselines: Mapping[str, Any],
+    load_totals: Mapping[dt.date, float],
+) -> dict[str, Any]:
+    med_28 = baselines.get("medians_28d") or {}
+    raw_factors: list[tuple[str, float, float | None]] = []
+
+    # 1. Sleep (30%): Garmin sleep_score preferred, fallback to duration vs 7.5h target.
+    sleep_score = _as_float(row.get("sleep_score"))
+    if sleep_score is None:
+        sleep_sec = _as_float(row.get("sleep_seconds"))
+        if sleep_sec is not None:
+            sleep_score = min(100.0, (sleep_sec / (7.5 * 3600.0)) * 90.0)
+    raw_factors.append(("Sleep score & duration", 0.30, sleep_score))
+
+    # 2. HRV vs 28d median (25%).
+    hrv = _as_float(row.get("hrv_last_night"))
+    hrv_base = _as_float(med_28.get("hrv_last_night"))
+    hrv_score: float | None = None
+    if hrv is not None and hrv_base and hrv_base > 0:
+        pct_diff = ((hrv - hrv_base) / hrv_base) * 100.0
+        hrv_score = 75.0 + pct_diff * 1.5
+    raw_factors.append(("HRV vs 28d baseline", 0.25, hrv_score))
+
+    # 3. Resting HR vs 28d median (15%): lower RHR than baseline raises score.
+    rhr = _as_float(row.get("resting_hr"))
+    rhr_base = _as_float(med_28.get("resting_hr"))
+    rhr_score: float | None = None
+    if rhr is not None and rhr_base is not None:
+        rhr_score = 78.0 + (rhr_base - rhr) * 6.0
+    raw_factors.append(("Resting HR vs 28d", 0.15, rhr_score))
+
+    # 4. Body Battery peak & stress (20%).
+    bb_peak = _as_float(row.get("body_battery_high"))
+    stress = _as_float(row.get("stress_avg"))
+    energy_parts: list[float] = []
+    if bb_peak is not None:
+        energy_parts.append(bb_peak)
+    if stress is not None:
+        energy_parts.append(100.0 - stress * 1.1)
+    energy_score = statistics.fmean(energy_parts) if energy_parts else None
+    raw_factors.append(("Body Battery & stress", 0.20, energy_score))
+
+    # 5. Recent 3d training load fatigue (10%): only scored if load history exists.
+    load_3d = sum(load_totals.get(day - dt.timedelta(days=off), 0.0) for off in range(3))
+    load_score: float | None = None
+    if load_totals:
+        load_score = 95.0 - max(0.0, load_3d - 120.0) * 0.22
+    raw_factors.append(("3d training load", 0.10, load_score))
+
+    available = [(name, weight, score) for name, weight, score in raw_factors if score is not None]
+    if not available:
+        return {"score": None, "label": "No data", "is_estimate": True, "factors": []}
+
+    total_weight = sum(weight for _, weight, _ in available)
+    weighted_sum = 0.0
+    factors_out: list[dict[str, Any]] = []
+    for name, weight, score in available:
+        clamped = _clamp_score(score)
+        norm_weight = weight / total_weight
+        weighted_sum += clamped * norm_weight
+        factors_out.append(
+            {
+                "name": name,
+                "weight_pct": int(round(norm_weight * 100)),
+                "score": clamped,
+            }
+        )
+
+    final_score = _clamp_score(weighted_sum)
+    if final_score >= 80:
+        label = "Good to push"
+    elif final_score >= 60:
+        label = "Moderate"
+    else:
+        label = "Recover"
+
+    return {
+        "score": final_score,
+        "label": label,
+        "is_estimate": True,
+        "factors": factors_out,
+    }
+
+
+def compute_readiness(
+    daily_rows: Sequence[Mapping[str, Any]],
+    activities: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+    baselines: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Compute transparent weighted Readiness (est., 0..100) for the latest available day."""
+    dated_rows = [
+        (day, row)
+        for row in daily_rows
+        if (day := _parse_date(row.get("date_iso"))) is not None and day <= today
+    ]
+    if not dated_rows:
+        return {"score": None, "label": "No data", "is_estimate": True, "factors": []}
+    dated_rows.sort(key=lambda item: item[0])
+    target_day, target_row = dated_rows[-1]
+    return _score_readiness_for_row(
+        target_row,
+        day=target_day,
+        baselines=baselines,
+        load_totals=_load_by_date(activities),
+    )
+
+
+def compute_daily_readiness_series(
+    daily_rows: Sequence[Mapping[str, Any]],
+    activities: Sequence[Mapping[str, Any]],
+    baselines: Mapping[str, Any],
+) -> dict[str, int | None]:
+    """Compute Readiness (est.) score per date_iso for trend charts."""
+    load_totals = _load_by_date(activities)
+    out: dict[str, int | None] = {}
+    for row in daily_rows:
+        raw_date = row.get("date_iso")
+        day = _parse_date(raw_date)
+        if not isinstance(raw_date, str) or day is None:
+            continue
+        out[raw_date] = _score_readiness_for_row(
+            row,
+            day=day,
+            baselines=baselines,
+            load_totals=load_totals,
+        )["score"]
+    return out

@@ -1,0 +1,773 @@
+/* Alpine.js state + Chart.js renderer for garmin-hub (100% local, zero external CDNs). */
+
+const _charts = { mobile: null, desktop: null };
+
+const goalLinePlugin = {
+  id: 'goalLine',
+  afterDatasetsDraw(chart, _args, pluginOptions) {
+    const goal = pluginOptions && pluginOptions.value;
+    if (goal === null || goal === undefined) return;
+    const yScale = chart.scales.y;
+    const area = chart.chartArea;
+    if (!yScale || !area) return;
+    const y = yScale.getPixelForValue(goal);
+    if (y < area.top || y > area.bottom) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = pluginOptions.color || 'rgba(182, 189, 208, 0.7)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(area.left, y);
+    ctx.lineTo(area.right, y);
+    ctx.stroke();
+    ctx.restore();
+  },
+};
+
+if (window.Chart) {
+  window.Chart.register(goalLinePlugin);
+}
+
+function cssVar(name) {
+  return getComputedStyle(document.body).getPropertyValue(name).trim();
+}
+
+function hexToRgba(color, alpha) {
+  if (!color || !color.startsWith('#')) return color;
+  let hex = color.slice(1);
+  if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function garminHub() {
+  return {
+    loading: true,
+    loadError: '',
+    darkMode: true,
+    tab: 'today',
+    metric: 'steps',
+    range: '7d',
+    ranges: ['7d', '30d', '90d'],
+    aiExpanded: false,
+    snapshot: { meta: {}, today: {}, baselines: {}, series: {}, recent_activities: [], llm_brief: null },
+    meta: { stale: false, stale_hours: null, last_error: null, api_key_warning: false, api_key_days_left: null, api_key_expires_at: null },
+    today: {},
+    trendsCache: {},
+    activities: [],
+    activityTypes: ['All'],
+    activityFilter: 'All',
+    briefs: [],
+    dailyRings: [],
+    trendPills: [],
+    spotlight: {
+      title: 'Steps',
+      latest: '—',
+      badge: '',
+      badgeColor: 'var(--text-muted)',
+      hasData: false,
+      emptyMessage: 'No readings yet for this range.',
+      stats: [],
+      stages: [],
+      factors: [],
+      note: '',
+    },
+
+    async init() {
+      const savedTheme = localStorage.getItem('garmin_hub_theme');
+      if (savedTheme === 'light') this.darkMode = false;
+      document.body.classList.toggle('theme-light', !this.darkMode);
+
+      window.addEventListener('resize', () => {
+        clearTimeout(this._resizeTimer);
+        this._resizeTimer = setTimeout(() => this.drawSpotlight(), 120);
+      });
+
+      try {
+        const snapResp = await fetch('/garmin.json', { cache: 'no-store' });
+        if (!snapResp.ok) throw new Error(`HTTP ${snapResp.status}`);
+        this.snapshot = await snapResp.json();
+        this.meta = this.snapshot.meta || {};
+        this.today = this.snapshot.today || {};
+        await this.ensureTrends(7);
+        this.rebuildCards();
+        this.updateSpotlightState();
+      } catch (err) {
+        this.loadError = `Failed to load dashboard data: ${err.message}`;
+      } finally {
+        this.loading = false;
+        this.$nextTick(() => this.drawSpotlight());
+      }
+    },
+
+    toggleTheme() {
+      this.darkMode = !this.darkMode;
+      localStorage.setItem('garmin_hub_theme', this.darkMode ? 'dark' : 'light');
+      document.body.classList.toggle('theme-light', !this.darkMode);
+      this.$nextTick(() => this.drawSpotlight());
+    },
+
+    async setTab(nextTab) {
+      this.tab = nextTab;
+      if (nextTab === 'activities' && this.activities.length === 0) {
+        await this.loadActivities();
+      } else if (nextTab === 'coach' && this.briefs.length === 0) {
+        await this.loadBriefs();
+      } else if (nextTab === 'today') {
+        this.$nextTick(() => this.drawSpotlight());
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+
+    async selectMetric(id, scrollToChart) {
+      this.metric = id;
+      this.updateSpotlightState();
+      this.$nextTick(() => {
+        this.drawSpotlight();
+        if (scrollToChart) {
+          const target = ['spotlight-mobile', 'spotlight-desktop']
+            .map((elId) => document.getElementById(elId))
+            .find((el) => el && el.offsetParent !== null);
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+    },
+
+    async setRange(nextRange) {
+      this.range = nextRange;
+      const days = parseInt(nextRange, 10);
+      await this.ensureTrends(days);
+      this.updateSpotlightState();
+      this.$nextTick(() => this.drawSpotlight());
+    },
+
+    async ensureTrends(days) {
+      if (this.trendsCache[days]) return this.trendsCache[days];
+      const resp = await fetch(`/api/trends?days=${days}`, { cache: 'no-store' });
+      if (resp.ok) {
+        this.trendsCache[days] = await resp.json();
+      }
+      return this.trendsCache[days];
+    },
+
+    async loadActivities() {
+      try {
+        const resp = await fetch('/api/activities?days=90&limit=50', { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        this.activities = data.activities || [];
+        const types = new Set(['All']);
+        for (const a of this.activities) {
+          if (a.activity_type) types.add(a.activity_type);
+        }
+        this.activityTypes = Array.from(types);
+      } catch (_err) {
+        // Non-fatal UI fetch error
+      }
+    },
+
+    async loadBriefs() {
+      try {
+        const resp = await fetch('/api/briefs?limit=14', { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        this.briefs = data.briefs || [];
+      } catch (_err) {
+        // Non-fatal UI fetch error
+      }
+    },
+
+    filteredActivities() {
+      if (this.activityFilter === 'All') return this.activities;
+      return this.activities.filter((a) => a.activity_type === this.activityFilter);
+    },
+
+    headerSubtitle() {
+      const d = this.today.date_iso;
+      return d ? `Latest · ${d}` : 'Personal API';
+    },
+
+    freshnessText() {
+      if (this.meta.stale) {
+        return this.meta.stale_hours !== null ? `Stale · ${Math.round(this.meta.stale_hours)}h` : 'No sync';
+      }
+      if (!this.meta.last_sync_ok_at) return 'Ready';
+      const mins = Math.max(0, Math.round((Date.now() - Date.parse(this.meta.last_sync_ok_at)) / 60000));
+      if (mins < 1) return 'Just now';
+      if (mins < 60) return `${mins}m ago`;
+      return `${Math.round(mins / 60)}h ago`;
+    },
+
+    bodyBatteryPct() {
+      const val = Number(this.today.body_battery_latest);
+      return Number.isFinite(val) ? Math.max(0, Math.min(1, val / 100)) : 0;
+    },
+
+    bodyBatterySubline() {
+      const ch = this.today.body_battery_charged;
+      const dr = this.today.body_battery_drained;
+      const stress = this.today.stress_avg;
+      const parts = [];
+      if (ch !== null && ch !== undefined) parts.push(`+${ch}`);
+      if (dr !== null && dr !== undefined) parts.push(`−${Math.abs(dr)}`);
+      let line = parts.length ? `${parts.join(' / ')} today` : 'No charge data';
+      if (stress !== null && stress !== undefined) line += ` · Stress ${stress}`;
+      return line;
+    },
+
+    ringDash(pct, r) {
+      const c = 2 * Math.PI * r;
+      const clamped = Math.max(0.03, Math.min(1, Number(pct) || 0));
+      return `${(c * clamped).toFixed(1)} ${c.toFixed(1)}`;
+    },
+
+    rebuildCards() {
+      const t = this.today || {};
+      const b = this.snapshot.baselines || {};
+      const steps = t.steps ?? 0;
+      const stepGoal = t.step_goal || 10000;
+      const sleepSec = t.sleep_seconds;
+      const sleepScore = t.sleep_score;
+      const activeMin = t.active_minutes;
+      const activeGoal = Math.max(15, Math.round((t.intensity_goal_min || 150) / 7));
+      const floors = t.floors_ascended;
+      const ready = t.readiness || {};
+      const rhr = t.resting_hr;
+
+      this.dailyRings = [
+        {
+          id: 'steps',
+          label: 'Steps',
+          sub: `${this.fmtK(stepGoal)} goal`,
+          center: t.steps !== null && t.steps !== undefined ? this.fmtK(steps) : '—',
+          pct: stepGoal > 0 ? steps / stepGoal : 0,
+          color: 'var(--c-steps)',
+        },
+        {
+          id: 'sleep',
+          label: 'Sleep',
+          sub: sleepSec ? this.fmtDuration(sleepSec) : 'No data',
+          center: sleepScore !== null && sleepScore !== undefined ? String(sleepScore) : '—',
+          pct: sleepScore !== null && sleepScore !== undefined ? sleepScore / 100 : (sleepSec ? sleepSec / 28800 : 0),
+          color: 'var(--c-sleep)',
+        },
+        {
+          id: 'active',
+          label: 'Active',
+          sub: `${activeGoal}m goal`,
+          center: activeMin !== null && activeMin !== undefined ? `${activeMin}m` : '—',
+          pct: activeMin !== null && activeMin !== undefined ? activeMin / activeGoal : 0,
+          color: 'var(--c-active)',
+        },
+        {
+          id: 'floors',
+          label: 'Floors',
+          sub: '10 goal',
+          center: floors !== null && floors !== undefined ? String(Math.round(floors)) : '—',
+          pct: floors !== null && floors !== undefined ? floors / 10 : 0,
+          color: 'var(--c-floors)',
+        },
+        {
+          id: 'readiness',
+          label: 'Ready',
+          sub: 'est./100',
+          center: ready.score !== null && ready.score !== undefined ? String(ready.score) : '—',
+          pct: ready.score !== null && ready.score !== undefined ? ready.score / 100 : 0,
+          color: 'var(--c-ready)',
+        },
+        {
+          id: 'rhr',
+          label: 'Rest HR',
+          sub: 'bpm',
+          center: rhr !== null && rhr !== undefined ? String(rhr) : '—',
+          pct: rhr ? Math.max(0.2, Math.min(1, (90 - rhr) / 50)) : 0,
+          color: 'var(--c-rhr)',
+        },
+      ];
+
+      const w = t.weight;
+      const vo2 = t.vo2_max;
+      const acwr = t.acwr || {};
+      const hrvDelta = b.hrv_delta_pct;
+
+      this.trendPills = [
+        {
+          id: 'weight',
+          label: 'Weight',
+          value: w ? `${w.value.toFixed(1)} kg` : '—',
+          delta: w && w.delta_30d !== null ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : (w ? `${w.days_ago}d ago` : 'No readings'),
+          tone: w && w.delta_30d !== null && w.delta_30d <= 0 ? 'var(--success)' : 'var(--text-muted)',
+          color: 'var(--c-weight)',
+        },
+        {
+          id: 'vo2',
+          label: 'VO2 max',
+          value: vo2 && vo2.value !== null ? vo2.value.toFixed(1) : '—',
+          delta: vo2 && vo2.recorded_date ? `${vo2.days_ago}d ago${vo2.fitness_age ? ' · Age ' + Math.round(vo2.fitness_age) : ''}` : 'No readings',
+          tone: 'var(--text-muted)',
+          color: 'var(--c-vo2)',
+        },
+        {
+          id: 'hrv',
+          label: 'HRV',
+          value: t.hrv_last_night !== null && t.hrv_last_night !== undefined ? `${Math.round(t.hrv_last_night)} ms` : '—',
+          delta: hrvDelta !== null && hrvDelta !== undefined ? `${hrvDelta > 0 ? '+' : ''}${hrvDelta.toFixed(1)}% vs 28d` : (t.hrv_status || '—'),
+          tone: hrvDelta !== null && hrvDelta >= 0 ? 'var(--success)' : (hrvDelta !== null ? 'var(--warning)' : 'var(--text-muted)'),
+          color: 'var(--c-hrv)',
+        },
+        {
+          id: 'load',
+          label: 'Load Ratio',
+          value: acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—',
+          delta: this.formatAcwrStatus(acwr.status),
+          tone: acwr.status === 'optimal' ? 'var(--success)' : (acwr.status === 'elevated' || acwr.status === 'high' ? 'var(--warning)' : 'var(--text-muted)'),
+          color: 'var(--c-load)',
+        },
+      ];
+    },
+
+    buildMetricConfig() {
+      const days = parseInt(this.range, 10);
+      const trend = this.trendsCache[days] || { daily: [], vo2_max: [], baselines: this.snapshot.baselines || {} };
+      const daily = trend.daily || [];
+      const labels = daily.map((r) => (r.date_iso || '').slice(5));
+      const b = trend.baselines || this.snapshot.baselines || {};
+      const t = this.today || {};
+      const med28 = b.medians_28d || {};
+
+      const makeSeries = (fn) => daily.map(fn);
+
+      switch (this.metric) {
+        case 'body_battery':
+          return {
+            title: 'Body battery',
+            latest: this.fmtInt(t.body_battery_latest),
+            badge: `Peak ${this.fmtInt(t.body_battery_high)} · low ${this.fmtInt(t.body_battery_low)}`,
+            badgeColor: 'var(--c-bb)',
+            type: 'line',
+            colorVar: '--c-bb',
+            labels,
+            values: makeSeries((r) => r.body_battery_high),
+            stats: [
+              { label: 'Charged', value: t.body_battery_charged !== null && t.body_battery_charged !== undefined ? `+${t.body_battery_charged}` : '—' },
+              { label: 'Drained', value: t.body_battery_drained !== null && t.body_battery_drained !== undefined ? `−${Math.abs(t.body_battery_drained)}` : '—' },
+              { label: 'Stress avg', value: this.fmtInt(t.stress_avg) },
+              { label: '28d peak', value: med28.body_battery_high !== null && med28.body_battery_high !== undefined ? String(Math.round(med28.body_battery_high)) : '—' },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Daily peak Body Battery over the selected window.',
+          };
+        case 'sleep': {
+          const total = (t.deep_sleep_seconds || 0) + (t.light_sleep_seconds || 0) + (t.rem_sleep_seconds || 0) + (t.awake_sleep_seconds || 0);
+          const stages = total > 0 ? [
+            { label: 'Deep', pct: Math.round(((t.deep_sleep_seconds || 0) / total) * 100), text: this.fmtDuration(t.deep_sleep_seconds), color: 'var(--c-sleep)' },
+            { label: 'Light', pct: Math.round(((t.light_sleep_seconds || 0) / total) * 100), text: this.fmtDuration(t.light_sleep_seconds), color: 'var(--c-steps)' },
+            { label: 'REM', pct: Math.round(((t.rem_sleep_seconds || 0) / total) * 100), text: this.fmtDuration(t.rem_sleep_seconds), color: 'var(--c-floors)' },
+            { label: 'Awake', pct: Math.max(1, Math.round(((t.awake_sleep_seconds || 0) / total) * 100)), text: this.fmtDuration(t.awake_sleep_seconds), color: 'var(--warning)' },
+          ] : [];
+          return {
+            title: 'Sleep',
+            latest: this.fmtDuration(t.sleep_seconds),
+            badge: t.sleep_score !== null && t.sleep_score !== undefined ? `Score ${t.sleep_score}` : '',
+            badgeColor: 'var(--c-sleep)',
+            type: 'line',
+            colorVar: '--c-sleep',
+            labels,
+            values: makeSeries((r) => (r.sleep_seconds !== null && r.sleep_seconds !== undefined ? Number((r.sleep_seconds / 3600).toFixed(2)) : null)),
+            stats: [
+              { label: 'Deep', value: this.fmtDuration(t.deep_sleep_seconds) },
+              { label: 'REM', value: this.fmtDuration(t.rem_sleep_seconds) },
+              { label: 'Delta 28d', value: b.sleep_delta_min !== null && b.sleep_delta_min !== undefined ? `${b.sleep_delta_min > 0 ? '+' : ''}${b.sleep_delta_min}m` : '—' },
+              { label: 'Regularity', value: b.sleep_regularity_std_min !== null && b.sleep_regularity_std_min !== undefined ? `σ ${b.sleep_regularity_std_min}m` : '—' },
+            ],
+            stages,
+            factors: [],
+            note: 'Hours slept per night plus 14-day bedtime regularity (σ around midnight).',
+          };
+        }
+        case 'active': {
+          const goal = Math.max(15, Math.round((t.intensity_goal_min || 150) / 7));
+          return {
+            title: 'Active Minutes',
+            latest: t.active_minutes !== null && t.active_minutes !== undefined ? `${t.active_minutes} min` : '—',
+            badge: `Goal ${goal}m / day`,
+            badgeColor: 'var(--c-active)',
+            type: 'bar',
+            goal,
+            colorVar: '--c-active',
+            labels,
+            values: makeSeries((r) => r.active_minutes),
+            stats: [
+              { label: 'Moderate', value: t.intensity_moderate_min !== null && t.intensity_moderate_min !== undefined ? `${t.intensity_moderate_min}m` : '—' },
+              { label: 'Vigorous', value: t.intensity_vigorous_min !== null && t.intensity_vigorous_min !== undefined ? `${t.intensity_vigorous_min}m (×2)` : '—' },
+              { label: 'Weekly goal', value: `${t.intensity_goal_min || 150}m` },
+              { label: 'Active kcal', value: this.fmtInt(t.active_kcal) },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Garmin intensity minutes = moderate + 2 × vigorous. Run sync/backfill to populate history.',
+          };
+        }
+        case 'floors':
+          return {
+            title: 'Floors Climbed',
+            latest: this.fmtInt(t.floors_ascended),
+            badge: 'Goal 10',
+            badgeColor: 'var(--c-floors)',
+            type: 'bar',
+            goal: 10,
+            colorVar: '--c-floors',
+            labels,
+            values: makeSeries((r) => r.floors_ascended),
+            stats: [
+              { label: 'Ascended', value: this.fmtInt(t.floors_ascended) },
+              { label: 'Descended', value: this.fmtInt(t.floors_descended) },
+              { label: 'Goal', value: '10' },
+              { label: 'Elev. est.', value: t.floors_ascended !== null && t.floors_ascended !== undefined ? `${Math.round(t.floors_ascended * 3)} m` : '—' },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Floors climbed from daily_summaries.movement.floorsAscended.',
+          };
+        case 'readiness': {
+          const r = t.readiness || {};
+          const fColors = ['var(--c-sleep)', 'var(--c-hrv)', 'var(--c-rhr)', 'var(--c-bb)', 'var(--c-ready)'];
+          return {
+            title: 'Readiness (est.)',
+            latest: r.score !== null && r.score !== undefined ? `${r.score} / 100` : '—',
+            badge: r.label || 'Proxy estimate',
+            badgeColor: r.score >= 80 ? 'var(--success)' : (r.score >= 60 ? 'var(--warning)' : 'var(--error)'),
+            type: 'line',
+            colorVar: '--c-ready',
+            labels,
+            values: makeSeries((row) => row.readiness_est),
+            stats: [
+              { label: 'Sleep 28d', value: med28.sleep_seconds ? this.fmtDuration(med28.sleep_seconds) : '—' },
+              { label: 'HRV 28d', value: med28.hrv_last_night ? `${Math.round(med28.hrv_last_night)} ms` : '—' },
+              { label: 'RHR 28d', value: med28.resting_hr ? `${Math.round(med28.resting_hr)} bpm` : '—' },
+              { label: 'Stress', value: this.fmtInt(t.stress_avg) },
+            ],
+            stages: [],
+            factors: (r.factors || []).map((f, idx) => ({ ...f, color: fColors[idx % fColors.length] })),
+            note: 'Transparent local estimate (not official Garmin Training Readiness); weights re-normalize when fields are missing.',
+          };
+        }
+        case 'rhr':
+          return {
+            title: 'Resting HR',
+            latest: t.resting_hr !== null && t.resting_hr !== undefined ? `${t.resting_hr} bpm` : '—',
+            badge: b.rhr_delta !== null && b.rhr_delta !== undefined ? `${b.rhr_delta > 0 ? '+' : ''}${b.rhr_delta} vs 28d` : '',
+            badgeColor: b.rhr_delta !== null && b.rhr_delta <= 0 ? 'var(--success)' : 'var(--warning)',
+            type: 'line',
+            colorVar: '--c-rhr',
+            labels,
+            values: makeSeries((r) => r.resting_hr),
+            stats: [
+              { label: '28d median', value: med28.resting_hr ? `${med28.resting_hr} bpm` : '—' },
+              { label: 'Min today', value: t.min_hr ? `${t.min_hr} bpm` : '—' },
+              { label: 'Max today', value: t.max_hr ? `${t.max_hr} bpm` : '—' },
+              { label: 'SpO2 avg', value: t.spo2_avg ? `${Number(t.spo2_avg).toFixed(1)}%` : '—' },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Lower resting heart rate vs your 28-day median generally reflects better recovery.',
+          };
+        case 'weight':
+          return {
+            title: 'Weight',
+            latest: t.weight ? `${t.weight.value.toFixed(1)} kg` : '—',
+            badge: t.weight && t.weight.delta_30d !== null ? `${t.weight.delta_30d > 0 ? '+' : ''}${t.weight.delta_30d.toFixed(1)} kg · 30d` : '',
+            badgeColor: 'var(--c-weight)',
+            type: 'line',
+            colorVar: '--c-weight',
+            sparse: true,
+            labels,
+            values: makeSeries((r) => r.weight_kg),
+            stats: [
+              { label: 'Latest date', value: t.weight ? t.weight.recorded_date : '—' },
+              { label: 'Days ago', value: t.weight ? `${t.weight.days_ago}d` : '—' },
+              { label: '30d delta', value: t.weight && t.weight.delta_30d !== null ? `${t.weight.delta_30d > 0 ? '+' : ''}${t.weight.delta_30d.toFixed(2)} kg` : '—' },
+              { label: 'Source', value: 'Personal API' },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Synced from get_weight_measurements; sparse readings connect with dashed line.',
+          };
+        case 'vo2': {
+          const vo2Rows = trend.vo2_max || [];
+          const vo2 = t.vo2_max;
+          return {
+            title: 'VO2 max',
+            latest: vo2 && vo2.value !== null ? vo2.value.toFixed(1) : '—',
+            badge: vo2 && vo2.recorded_date ? `Updated ${vo2.days_ago}d ago` : 'Sparse readings',
+            badgeColor: 'var(--c-vo2)',
+            type: 'line',
+            colorVar: '--c-vo2',
+            sparse: true,
+            labels: vo2Rows.map((r) => (r.date_iso || '').slice(5)),
+            values: vo2Rows.map((r) => r.vo2_max_generic ?? r.vo2_max_running ?? r.vo2_max_cycling ?? null),
+            stats: [
+              { label: 'Sport', value: vo2 && vo2.sport ? vo2.sport : '—' },
+              { label: 'Fitness Age', value: vo2 && vo2.fitness_age ? vo2.fitness_age.toFixed(1) : '—' },
+              { label: 'Achievable', value: vo2 && vo2.achievable_fitness_age ? vo2.achievable_fitness_age.toFixed(1) : '—' },
+              { label: 'Readings', value: String(vo2Rows.length) },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Sparse VO2 max readings from Garmin Connect Personal API.',
+          };
+        }
+        case 'hrv':
+          return {
+            title: 'HRV Night Avg',
+            latest: t.hrv_last_night !== null && t.hrv_last_night !== undefined ? `${Math.round(t.hrv_last_night)} ms` : '—',
+            badge: t.hrv_status || (b.hrv_delta_pct !== null && b.hrv_delta_pct !== undefined ? `${b.hrv_delta_pct > 0 ? '+' : ''}${b.hrv_delta_pct}%` : ''),
+            badgeColor: 'var(--c-hrv)',
+            type: 'line',
+            colorVar: '--c-hrv',
+            labels,
+            values: makeSeries((r) => r.hrv_last_night),
+            stats: [
+              { label: '7d weekly', value: t.hrv_weekly_avg ? `${Number(t.hrv_weekly_avg).toFixed(1)} ms` : '—' },
+              { label: '28d median', value: med28.hrv_last_night ? `${med28.hrv_last_night} ms` : '—' },
+              { label: 'Delta', value: b.hrv_delta_pct !== null && b.hrv_delta_pct !== undefined ? `${b.hrv_delta_pct > 0 ? '+' : ''}${b.hrv_delta_pct}%` : '—' },
+              { label: 'Status', value: t.hrv_status || '—' },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Overnight average HRV compared against your 28-day median.',
+          };
+        case 'load': {
+          const acwr = t.acwr || {};
+          return {
+            title: 'Load Ratio (ACWR)',
+            latest: acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—',
+            badge: this.formatAcwrStatus(acwr.status),
+            badgeColor: acwr.status === 'optimal' ? 'var(--success)' : 'var(--c-load)',
+            type: 'line',
+            colorVar: '--c-load',
+            labels,
+            values: makeSeries((r) => r.acwr),
+            stats: [
+              { label: 'Acute (7d)', value: acwr.acute_7d !== undefined ? String(acwr.acute_7d) : '—' },
+              { label: 'Chronic (wk)', value: acwr.chronic_28d_weekly !== undefined ? String(acwr.chronic_28d_weekly) : '—' },
+              { label: 'Target zone', value: '0.8 – 1.3' },
+              { label: 'Source', value: 'TrainingLoad' },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Proxy ratio from activityTrainingLoad: 7d acute load divided by 28d weekly average.',
+          };
+        }
+        default:
+          return {
+            title: 'Steps',
+            latest: this.fmtInt(t.steps),
+            badge: b.steps_7d_avg ? `${Math.round(b.steps_7d_avg).toLocaleString()} avg · 7d` : '',
+            badgeColor: 'var(--c-steps)',
+            type: 'bar',
+            goal: t.step_goal || 10000,
+            colorVar: '--c-steps',
+            labels,
+            values: makeSeries((r) => r.steps),
+            stats: [
+              { label: 'Goal', value: this.fmtInt(t.step_goal || 10000) },
+              { label: 'Distance', value: this.fmtDistance(t.distance_m) },
+              { label: 'Active kcal', value: this.fmtInt(t.active_kcal) },
+              { label: '7d avg', value: b.steps_7d_avg ? Math.round(b.steps_7d_avg).toLocaleString() : '—' },
+            ],
+            stages: [],
+            factors: [],
+            note: 'Bright bar highlights the latest day; dashed line marks the daily step goal.',
+          };
+      }
+    },
+
+    updateSpotlightState() {
+      const cfg = this.buildMetricConfig();
+      const nonNullCount = (cfg.values || []).filter((v) => v !== null && v !== undefined).length;
+      this.spotlight = {
+        ...cfg,
+        hasData: nonNullCount > 0,
+        emptyMessage: nonNullCount === 0 ? 'No readings recorded yet for this metric.' : '',
+      };
+    },
+
+    drawSpotlight() {
+      if (this.tab !== 'today' || !window.Chart || !this.spotlight.hasData) return;
+      const cfg = this.spotlight;
+      const accent = cssVar(cfg.colorVar || '--c-steps');
+      const textMuted = cssVar('--text-muted');
+      const borderCol = cssVar('--border');
+
+      const targets = [
+        ['mobile', this.$refs.canvasMobile],
+        ['desktop', this.$refs.canvasDesktop],
+      ];
+
+      for (const [key, canvas] of targets) {
+        if (!canvas || canvas.offsetParent === null) continue;
+        if (_charts[key]) {
+          _charts[key].destroy();
+          _charts[key] = null;
+        }
+        const ctx = canvas.getContext('2d');
+        const values = cfg.values;
+        const labels = cfg.labels;
+
+        const dataset = cfg.type === 'bar'
+          ? {
+              data: values,
+              borderRadius: 6,
+              borderSkipped: false,
+              maxBarThickness: 34,
+              backgroundColor(context) {
+                const { chart, dataIndex } = context;
+                const area = chart.chartArea;
+                if (!area) return hexToRgba(accent, 0.7);
+                const isLast = dataIndex === values.length - 1;
+                const grad = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+                grad.addColorStop(0, hexToRgba(accent, isLast ? 1.0 : 0.58));
+                grad.addColorStop(1, hexToRgba(accent, isLast ? 0.65 : 0.16));
+                return grad;
+              },
+            }
+          : {
+              data: values,
+              borderColor: accent,
+              borderWidth: 2.5,
+              borderDash: cfg.sparse ? [5, 5] : [],
+              backgroundColor: cfg.sparse ? 'transparent' : hexToRgba(accent, 0.16),
+              fill: !cfg.sparse,
+              tension: 0.3,
+              spanGaps: true,
+              pointRadius: values.map((v, i) => (v === null || v === undefined ? 0 : (i === values.length - 1 ? 5 : 3.5))),
+              pointBackgroundColor: accent,
+              pointBorderWidth: 0,
+            };
+
+        _charts[key] = new window.Chart(ctx, {
+          type: cfg.type === 'bar' ? 'bar' : 'line',
+          data: { labels, datasets: [dataset] },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: { duration: 220 },
+            interaction: { mode: 'index', intersect: false },
+            layout: { padding: { left: 4, right: 4, top: 8, bottom: 2 } },
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                enabled: true,
+                padding: 9,
+                cornerRadius: 8,
+                titleFont: { size: 12, weight: '600' },
+                bodyFont: { size: 13, weight: '700' },
+              },
+              goalLine: cfg.goal ? { value: cfg.goal, color: hexToRgba(textMuted, 0.7) } : { value: null },
+            },
+            scales: {
+              x: {
+                grid: { display: false },
+                border: { display: false },
+                ticks: {
+                  color: textMuted,
+                  font: { size: 12, weight: '600' },
+                  maxTicksLimit: 7,
+                  maxRotation: 0,
+                },
+              },
+              y: {
+                position: 'right',
+                beginAtZero: cfg.type === 'bar',
+                grid: { color: borderCol, tickLength: 0 },
+                border: { display: false, dash: [3, 4] },
+                ticks: {
+                  color: textMuted,
+                  font: { size: 12, weight: '600' },
+                  maxTicksLimit: 4,
+                  padding: 8,
+                  callback: (val) => (val >= 1000 ? `${Math.round(val / 1000)}k` : val),
+                },
+              },
+            },
+          },
+        });
+      }
+    },
+
+    briefBadgeLabel(brief) {
+      if (!brief || !brief.status_badge) return 'Phase 4';
+      if (brief.status_badge === 'green') return 'Good to push';
+      if (brief.status_badge === 'yellow') return 'Steady day';
+      if (brief.status_badge === 'red') return 'Recover';
+      return brief.status_badge;
+    },
+
+    briefBadgeStyle(brief) {
+      const badge = brief ? brief.status_badge : '';
+      if (badge === 'green') return 'background:rgba(45,212,143,0.16);color:var(--success);';
+      if (badge === 'yellow') return 'background:rgba(245,185,66,0.16);color:var(--warning);';
+      if (badge === 'red') return 'background:rgba(244,91,105,0.16);color:var(--error);';
+      return 'background:rgba(56,189,248,0.16);color:var(--primary);';
+    },
+
+    formatAcwrStatus(status) {
+      if (status === 'optimal') return 'Optimal (0.8–1.3)';
+      if (status === 'low') return 'Low (<0.8)';
+      if (status === 'elevated') return 'Elevated (1.3–1.5)';
+      if (status === 'high') return 'High (>1.5)';
+      return 'Building history';
+    },
+
+    formatActivityType(raw) {
+      if (!raw || raw === 'All') return raw || 'Other';
+      return raw.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    },
+
+    formatDate(iso) {
+      if (!iso) return '';
+      return String(iso).slice(0, 16).replace('T', ' ');
+    },
+
+    fmtInt(val) {
+      if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+      return Math.round(Number(val)).toLocaleString();
+    },
+
+    fmtK(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return '—';
+      if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
+      return String(Math.round(n));
+    },
+
+    fmtDuration(sec) {
+      if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return '—';
+      const totalMin = Math.round(Number(sec) / 60);
+      const h = Math.floor(totalMin / 60);
+      const m = totalMin % 60;
+      return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    },
+
+    fmtDistance(meters) {
+      if (meters === null || meters === undefined || Number.isNaN(Number(meters))) return '—';
+      return `${(Number(meters) / 1000).toFixed(1)} km`;
+    },
+
+    fmtHrPair(avgHr, maxHr) {
+      if (!avgHr && !maxHr) return '—';
+      return `${avgHr ? Math.round(avgHr) : '—'}/${maxHr ? Math.round(maxHr) : '—'}`;
+    },
+
+    fmtSigned(val) {
+      if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+      const n = Math.round(Number(val));
+      return n > 0 ? `+${n}` : `${n}`;
+    },
+  };
+}

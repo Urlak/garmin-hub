@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>garmin-hub</title>
+  <link rel="stylesheet" href="/static/app.css" />
+  <script src="/static/vendor/chart.umd.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+  <script src="/static/vendor/alpine.min.js" defer></script>
+</head>
+<body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="header-top">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">Garmin Hub</div>
+            <div class="brand-sub" x-text="headerSubtitle()"></div>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <button class="icon-btn" @click="toggleTheme()" :aria-label="darkMode ? 'Switch to light theme' : 'Switch to dark theme'">
+            <span x-text="darkMode ? '☀︎' : '☾'"></span>
+          </button>
+          <span class="status-pill" :class="{ 'is-stale': meta.stale }">
+            <span class="status-dot"></span>
+            <span x-text="freshnessText()"></span>
+          </span>
+        </div>
+      </div>
+
+      <nav class="tab-nav" aria-label="Primary navigation">
+        <button class="tab-btn" :class="{ 'is-active': tab === 'today' }" @click="setTab('today')">Today</button>
+        <button class="tab-btn" :class="{ 'is-active': tab === 'activities' }" @click="setTab('activities')">Activities</button>
+        <button class="tab-btn" :class="{ 'is-active': tab === 'coach' }" @click="setTab('coach')">AI Coach</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="app-main" x-cloak>
+    <div class="banner-stack" x-show="meta.stale || meta.api_key_warning || loadError">
+      <div class="banner banner-error" x-show="loadError" x-text="loadError"></div>
+      <div class="banner" x-show="!loadError && meta.stale">
+        <strong>Sync stale:</strong>
+        <span x-text="meta.stale_hours !== null ? 'Last successful sync was ' + meta.stale_hours + 'h ago.' : 'No successful sync yet.'"></span>
+        <span x-show="meta.last_error" x-text="' (' + meta.last_error + ')'"></span>
+      </div>
+      <div class="banner banner-error" x-show="meta.api_key_warning">
+        <strong>API key expiring:</strong>
+        <span x-text="meta.api_key_days_left !== null ? 'Personal API key expires in ' + meta.api_key_days_left + ' days (' + meta.api_key_expires_at + ').' : 'Rotate key soon.'"></span>
+      </div>
+    </div>
+
+    <div class="card empty-state" x-show="loading">Loading Garmin Hub…</div>
+
+    <!-- TODAY TAB -->
+    <section x-show="!loading && tab === 'today'" class="today-grid">
+      <div class="today-left">
+        <!-- Hero Body Battery -->
+        <button class="card hero-card" :class="{ 'is-selected': metric === 'body_battery' }" @click="selectMetric('body_battery', false)">
+          <svg viewBox="0 0 74 74" width="74" height="74" aria-hidden="true" style="flex-shrink:0;">
+            <circle cx="37" cy="37" r="33" fill="none" stroke="var(--border)" stroke-width="8"></circle>
+            <circle cx="37" cy="37" r="33" fill="none" stroke="var(--c-bb)" stroke-width="8" stroke-linecap="round"
+                    :stroke-dasharray="ringDash(bodyBatteryPct(), 33)" transform="rotate(-90 37 37)"></circle>
+            <text x="37" y="37" text-anchor="middle" dominant-baseline="central" class="tabular-nums"
+                  style="font-size:21px;font-weight:700;fill:var(--text);" x-text="fmtInt(today.body_battery_latest)"></text>
+          </svg>
+          <div class="hero-body">
+            <div class="hero-head">
+              <span class="gradient-title">Body battery</span>
+              <span class="selected-chip" x-show="metric === 'body_battery'">Selected</span>
+              <span class="chevron" x-show="metric !== 'body_battery'" aria-hidden="true">›</span>
+            </div>
+            <div class="hero-stat tabular-nums" x-text="'Peak ' + fmtInt(today.body_battery_high) + ' · low ' + fmtInt(today.body_battery_low)"></div>
+            <div class="meta-label tabular-nums" x-text="bodyBatterySubline()"></div>
+          </div>
+        </button>
+
+        <!-- 6 Clickable Daily Rings (Alpine keeps DOM nodes intact so scrollLeft never resets!) -->
+        <div id="daily-ring-strip" class="ring-strip" aria-label="Daily metrics">
+          <template x-for="ring in dailyRings" :key="ring.id">
+            <button class="ring-card" @click="selectMetric(ring.id, false)"
+                    :style="metric === ring.id ? 'border-color:' + ring.color + ';box-shadow:0 0 0 1px ' + ring.color + ';' : ''">
+              <svg viewBox="0 0 52 52" width="52" height="52" aria-hidden="true">
+                <circle cx="26" cy="26" r="23" fill="none" stroke="var(--border)" stroke-width="5.5"></circle>
+                <circle cx="26" cy="26" r="23" fill="none" :stroke="ring.color" stroke-width="5.5" stroke-linecap="round"
+                        :stroke-dasharray="ringDash(ring.pct, 23)" transform="rotate(-90 26 26)"></circle>
+                <text x="26" y="26" text-anchor="middle" dominant-baseline="central" class="tabular-nums"
+                      style="font-size:12.5px;font-weight:700;fill:var(--text);" x-text="ring.center"></text>
+              </svg>
+              <div class="ring-label" x-text="ring.label"></div>
+              <div class="ring-sub tabular-nums" x-text="ring.sub"></div>
+            </button>
+          </template>
+        </div>
+
+        <!-- Mobile Spotlight Panel (directly below rings) -->
+        <div id="spotlight-mobile" class="card spotlight mobile-spotlight">
+          <div class="spotlight-head">
+            <div>
+              <div class="section-eyebrow" x-text="spotlight.title + ' · ' + range"></div>
+              <div class="spotlight-value-row">
+                <span class="spotlight-value tabular-nums" x-text="spotlight.latest"></span>
+                <span class="spotlight-badge" :style="'color:' + spotlight.badgeColor" x-text="spotlight.badge"></span>
+              </div>
+            </div>
+            <div class="range-toggle">
+              <template x-for="r in ranges" :key="'m-' + r">
+                <button class="range-btn" :class="{ 'is-active': range === r }" @click="setRange(r)" x-text="r"></button>
+              </template>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <canvas x-show="spotlight.hasData" x-ref="canvasMobile"></canvas>
+            <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
+          </div>
+          <div class="stat-grid tabular-nums">
+            <template x-for="st in spotlight.stats" :key="'ms-' + st.label">
+              <div>
+                <div class="meta-label" x-text="st.label"></div>
+                <div class="stat-val" x-text="st.value"></div>
+              </div>
+            </template>
+          </div>
+          <div class="stages-wrap" x-show="spotlight.stages.length > 0">
+            <div class="stages-bar">
+              <template x-for="s in spotlight.stages" :key="'mst-' + s.label">
+                <div :style="'width:' + s.pct + '%;background:' + s.color"></div>
+              </template>
+            </div>
+            <div class="stages-legend tabular-nums">
+              <template x-for="s in spotlight.stages" :key="'msl-' + s.label">
+                <span><span class="stage-dot" :style="'background:' + s.color"></span><span x-text="s.label + ' ' + s.text"></span></span>
+              </template>
+            </div>
+          </div>
+          <div class="factors-wrap" x-show="spotlight.factors.length > 0">
+            <div class="section-eyebrow">Factor Breakdown (estimate)</div>
+            <template x-for="f in spotlight.factors" :key="'mf-' + f.name">
+              <div class="factor-row">
+                <div class="factor-head tabular-nums">
+                  <span><span x-text="f.name"></span> <span class="meta-label" x-text="'(' + f.weight_pct + '%)'"></span></span>
+                  <strong x-text="f.score"></strong>
+                </div>
+                <div class="factor-track"><div class="factor-fill" :style="'width:' + f.score + '%;background:' + f.color"></div></div>
+              </div>
+            </template>
+          </div>
+          <p class="spotlight-note" x-text="spotlight.note"></p>
+        </div>
+
+        <!-- Regular & Slow Trends -->
+        <div class="section-block">
+          <div class="section-eyebrow">Regular &amp; Slow Trends</div>
+          <div class="trend-grid">
+            <template x-for="p in trendPills" :key="p.id">
+              <button class="trend-card" @click="selectMetric(p.id, true)"
+                      :style="metric === p.id ? 'border-color:' + p.color + ';box-shadow:0 0 0 1px ' + p.color + ';' : ''">
+                <div class="meta-label" x-text="p.label"></div>
+                <div class="trend-val tabular-nums" x-text="p.value"></div>
+                <div class="trend-delta tabular-nums" :style="'color:' + p.tone" x-text="p.delta"></div>
+              </button>
+            </template>
+          </div>
+        </div>
+
+        <!-- Collapsible 1-line AI Coach Strip -->
+        <div class="card ai-strip">
+          <button class="ai-strip-btn" @click="aiExpanded = !aiExpanded">
+            <div class="ai-strip-left">
+              <span class="badge-chip" :style="briefBadgeStyle(snapshot.llm_brief)" x-text="briefBadgeLabel(snapshot.llm_brief)"></span>
+              <span class="ai-headline" x-text="snapshot.llm_brief ? snapshot.llm_brief.headline : 'Daily AI analysis arrives in Phase 4'"></span>
+            </div>
+            <span class="meta-label" style="flex-shrink:0;" x-text="aiExpanded ? 'Hide ▲' : 'AI ▼'"></span>
+          </button>
+          <div class="ai-body" x-show="aiExpanded">
+            <p class="spotlight-note" x-text="snapshot.llm_brief ? snapshot.llm_brief.recommendation : 'Morning LLM briefs will summarize 7d vs 28d/90d deterministic deltas and log cost/tokens in llm_runs.'"></p>
+            <div class="chip-row" x-show="snapshot.llm_brief && snapshot.llm_brief.deviations && snapshot.llm_brief.deviations.length">
+              <template x-for="dev in (snapshot.llm_brief ? snapshot.llm_brief.deviations || [] : [])" :key="dev">
+                <span class="info-chip tabular-nums" x-text="dev"></span>
+              </template>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="meta-label" x-text="snapshot.llm_brief ? (snapshot.llm_brief.model + ' · ' + formatDate(snapshot.llm_brief.created_at)) : 'Not configured yet'"></span>
+              <button class="link-btn" @click="setTab('coach')">Open AI Coach →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Desktop Sticky Spotlight Panel -->
+      <div id="spotlight-desktop" class="card spotlight desktop-spotlight">
+        <div class="spotlight-head">
+          <div>
+            <div class="section-eyebrow" x-text="spotlight.title + ' · ' + range"></div>
+            <div class="spotlight-value-row">
+              <span class="spotlight-value tabular-nums" x-text="spotlight.latest"></span>
+              <span class="spotlight-badge" :style="'color:' + spotlight.badgeColor" x-text="spotlight.badge"></span>
+            </div>
+          </div>
+          <div class="range-toggle">
+            <template x-for="r in ranges" :key="'d-' + r">
+              <button class="range-btn" :class="{ 'is-active': range === r }" @click="setRange(r)" x-text="r"></button>
+            </template>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas x-show="spotlight.hasData" x-ref="canvasDesktop"></canvas>
+          <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
+        </div>
+        <div class="stat-grid tabular-nums">
+          <template x-for="st in spotlight.stats" :key="'ds-' + st.label">
+            <div>
+              <div class="meta-label" x-text="st.label"></div>
+              <div class="stat-val" x-text="st.value"></div>
+            </div>
+          </template>
+        </div>
+        <div class="stages-wrap" x-show="spotlight.stages.length > 0">
+          <div class="stages-bar">
+            <template x-for="s in spotlight.stages" :key="'dst-' + s.label">
+              <div :style="'width:' + s.pct + '%;background:' + s.color"></div>
+            </template>
+          </div>
+          <div class="stages-legend tabular-nums">
+            <template x-for="s in spotlight.stages" :key="'dsl-' + s.label">
+              <span><span class="stage-dot" :style="'background:' + s.color"></span><span x-text="s.label + ' ' + s.text"></span></span>
+            </template>
+          </div>
+        </div>
+        <div class="factors-wrap" x-show="spotlight.factors.length > 0">
+          <div class="section-eyebrow">Factor Breakdown (estimate)</div>
+          <template x-for="f in spotlight.factors" :key="'df-' + f.name">
+            <div class="factor-row">
+              <div class="factor-head tabular-nums">
+                <span><span x-text="f.name"></span> <span class="meta-label" x-text="'(' + f.weight_pct + '%)'"></span></span>
+                <strong x-text="f.score"></strong>
+              </div>
+              <div class="factor-track"><div class="factor-fill" :style="'width:' + f.score + '%;background:' + f.color"></div></div>
+            </div>
+          </template>
+        </div>
+        <p class="spotlight-note" x-text="spotlight.note"></p>
+      </div>
+    </section>
+
+    <!-- ACTIVITIES TAB -->
+    <section x-show="!loading && tab === 'activities'" class="list-stack">
+      <div class="toolbar">
+        <h2 class="page-title">Activities</h2>
+        <div class="filter-strip">
+          <template x-for="t in activityTypes" :key="t">
+            <button class="filter-pill" :class="{ 'is-active': activityFilter === t }" @click="activityFilter = t" x-text="formatActivityType(t)"></button>
+          </template>
+        </div>
+      </div>
+
+      <div class="card empty-state" x-show="filteredActivities().length === 0">No activities found in the last 90 days.</div>
+
+      <template x-for="a in filteredActivities()" :key="a.activity_id">
+        <article class="card activity-card">
+          <div>
+            <div class="activity-top">
+              <span class="type-chip" x-text="formatActivityType(a.activity_type || 'other')"></span>
+              <span class="meta-label tabular-nums" x-text="a.start_time_local ? a.start_time_local.slice(0, 16) : (a.date_iso || '')"></span>
+            </div>
+            <div class="activity-name" x-text="a.name || 'Workout'"></div>
+          </div>
+          <div class="activity-metrics tabular-nums">
+            <div><div class="meta-label">Time</div><div class="stat-val" x-text="fmtDuration(a.duration_s)"></div></div>
+            <div><div class="meta-label">Dist.</div><div class="stat-val" x-text="fmtDistance(a.distance_m)"></div></div>
+            <div><div class="meta-label">HR</div><div class="stat-val" x-text="fmtHrPair(a.avg_hr, a.max_hr)"></div></div>
+            <div><div class="meta-label">Load</div><div class="stat-val" x-text="fmtInt(a.training_load)"></div></div>
+            <div><div class="meta-label">BB</div><div class="stat-val" x-text="fmtSigned(a.diff_body_battery)"></div></div>
+          </div>
+        </article>
+      </template>
+    </section>
+
+    <!-- AI COACH TAB -->
+    <section x-show="!loading && tab === 'coach'" class="list-stack">
+      <div>
+        <h2 class="page-title">AI Coach</h2>
+        <div class="meta-label">Structured daily briefs stored in llm_runs (Phase 4)</div>
+      </div>
+
+      <div class="card empty-state" x-show="briefs.length === 0">
+        No AI briefs yet. Phase 4 adds provider-agnostic daily analysis and model benchmarking (<code>compare-llm</code>).
+      </div>
+
+      <template x-for="b in briefs" :key="b.id">
+        <article class="card brief-card">
+          <div class="brief-head">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong x-text="formatDate(b.created_at)"></strong>
+              <span class="badge-chip" :style="briefBadgeStyle(b.summary)" x-text="briefBadgeLabel(b.summary)"></span>
+            </div>
+            <span class="meta-label tabular-nums" x-text="b.model + (b.cost_usd !== null ? ' · $' + Number(b.cost_usd).toFixed(4) : '')"></span>
+          </div>
+          <div style="font-size:15px;font-weight:700;" x-text="b.summary.headline || 'Daily Brief'"></div>
+          <p class="spotlight-note" x-text="b.summary.recommendation || ''"></p>
+          <div class="chip-row" x-show="b.summary.deviations && b.summary.deviations.length">
+            <template x-for="dev in (b.summary.deviations || [])" :key="dev">
+              <span class="info-chip tabular-nums" x-text="dev"></span>
+            </template>
+          </div>
+        </article>
+      </template>
+    </section>
+  </main>
+</body>
+</html>

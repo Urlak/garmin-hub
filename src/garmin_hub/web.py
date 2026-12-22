@@ -1,4 +1,4 @@
-"""FastAPI wrapper serving /health, /garmin.json, /api/trends, and Bearer-protected /mcp."""
+"""FastAPI wrapper serving the vendored web dashboard, REST APIs, and Bearer-protected /mcp."""
 
 from __future__ import annotations
 
@@ -7,18 +7,30 @@ import hmac
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Query
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from garmin_hub import __version__
-from garmin_hub.analytics import compute_baselines
+from garmin_hub.analytics import (
+    compute_active_minutes,
+    compute_acwr,
+    compute_baselines,
+    compute_daily_acwr_series,
+    compute_daily_readiness_series,
+    compute_readiness,
+    select_latest_weight,
+)
 from garmin_hub.config import Settings
 from garmin_hub.db import connect_db, init_db
 from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
-from garmin_hub.snapshot import DAILY_SERIES_FIELDS, build_snapshot
+from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 async def _send_json_error(
@@ -83,7 +95,7 @@ class BearerAuthMiddleware:
 
 
 def create_app(settings: Settings) -> FastAPI:
-    """Create the FastAPI application serving REST endpoints and stateless Streamable HTTP /mcp."""
+    """Create the FastAPI application serving static UI, REST endpoints, and Streamable HTTP /mcp."""
     db_path = settings.data_dir / "garmin.sqlite"
     snapshot_path = settings.data_dir / "garmin.json"
 
@@ -102,6 +114,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     app = FastAPI(title="garmin-hub", version=__version__, lifespan=lifespan)
     app.add_middleware(BearerAuthMiddleware, mcp_api_key=settings.mcp_api_key)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -169,42 +182,128 @@ def create_app(settings: Settings) -> FastAPI:
                 (start_iso, today.isoformat()),
             ).fetchall()
             baseline_rows = conn.execute(
-                """
-                SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,
-                       body_battery_high, sleep_start_ts
+                f"""
+                SELECT {", ".join(DAILY_SERIES_FIELDS)}
                 FROM daily_metrics
                 WHERE date_iso BETWEEN ? AND ?
                 ORDER BY date_iso ASC
                 """,
                 (baseline_start, today.isoformat()),
             ).fetchall()
+            load_rows = conn.execute(
+                """
+                SELECT date_iso, training_load
+                FROM activities
+                WHERE date_iso BETWEEN ? AND ?
+                """,
+                (baseline_start, today.isoformat()),
+            ).fetchall()
         finally:
             conn.close()
 
+        daily_dicts = [dict(row) for row in daily_rows]
+        baseline_dicts = [dict(row) for row in baseline_rows]
+        load_dicts = [dict(row) for row in load_rows]
+
+        baselines = compute_baselines(baseline_dicts, today=today)
+        readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
+        acwr_series = compute_daily_acwr_series(load_dicts, [str(r["date_iso"]) for r in daily_dicts])
+        enriched_daily = [
+            {
+                **row,
+                "active_minutes": compute_active_minutes(row),
+                "readiness_est": readiness_series.get(str(row["date_iso"])),
+                "acwr": acwr_series.get(str(row["date_iso"])),
+            }
+            for row in daily_dicts
+        ]
+
         return {
             "days": days,
-            "daily": [dict(row) for row in daily_rows],
+            "daily": enriched_daily,
             "vo2_max": [dict(row) for row in vo2_rows],
-            "baselines": compute_baselines([dict(row) for row in baseline_rows], today=today),
+            "baselines": baselines,
+            "readiness": compute_readiness(baseline_dicts, load_dicts, today=today, baselines=baselines),
+            "acwr": compute_acwr(load_dicts, today=today),
+            "weight": select_latest_weight(baseline_dicts, today=today),
         }
 
-    @app.get("/", response_class=HTMLResponse)
-    def index() -> HTMLResponse:
-        return HTMLResponse(
-            content=(
-                "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>garmin-hub</title></head>"
-                "<body><h1>garmin-hub</h1>"
-                "<p>Phase 2 API &amp; read-only MCP active (interactive UI arrives in Phase 3).</p>"
-                "<ul>"
-                "<li><a href='/health'>/health</a></li>"
-                "<li><a href='/garmin.json'>/garmin.json</a></li>"
-                "<li><a href='/api/trends?days=30'>/api/trends?days=30</a></li>"
-                "<li><code>POST /mcp</code> (Bearer auth required)</li>"
-                "</ul></body></html>"
+    @app.get("/api/activities")
+    def get_activities(
+        days: int = Query(default=90, ge=1, le=365),
+        activity_type: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=100),
+    ) -> dict[str, Any]:
+        since = (dt.date.today() - dt.timedelta(days=days - 1)).isoformat()
+        params: list[Any] = [since]
+        type_clause = ""
+        if activity_type and activity_type.strip():
+            type_clause = "AND LOWER(activity_type) = LOWER(?)"
+            params.append(activity_type.strip())
+        params.append(limit)
+
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            rows = conn.execute(
+                f"""
+                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}
+                FROM activities
+                WHERE date_iso >= ? {type_clause}
+                ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        finally:
+            conn.close()
+        return {
+            "since": since,
+            "count": len(rows),
+            "activities": [dict(row) for row in rows],
+        }
+
+    @app.get("/api/briefs")
+    def get_briefs(limit: int = Query(default=14, ge=1, le=50)) -> dict[str, Any]:
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            rows = conn.execute(
+                """
+                SELECT id, created_at, window_days, provider, model, cost_usd, latency_ms, summary_json
+                FROM llm_runs
+                WHERE status = 'ok' AND summary_json IS NOT NULL
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        briefs: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                summary = json.loads(row["summary_json"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            briefs.append(
+                {
+                    "id": row["id"],
+                    "created_at": row["created_at"],
+                    "window_days": row["window_days"],
+                    "provider": row["provider"],
+                    "model": row["model"],
+                    "cost_usd": row["cost_usd"],
+                    "latency_ms": row["latency_ms"],
+                    "summary": summary,
+                }
             )
-        )
+        return {"count": len(briefs), "briefs": briefs}
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     # Mount MCP Streamable HTTP app last so explicit FastAPI routes win and POST /mcp has no 307 redirect.
     app.mount("/", mcp_app)

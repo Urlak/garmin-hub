@@ -50,7 +50,7 @@ Connect Hermes Agent to:
 
 ## Endpoints & MCP Tools
 
-- **REST:** `GET /health`, `GET /garmin.json` (`Cache-Control: no-store`), `GET /api/trends?days=30` (`1..365`).
+- **REST & UI:** `GET /` (responsive dark/light dashboard), `GET /health`, `GET /garmin.json` (`Cache-Control: no-store`), `GET /api/trends?days=30`, `GET /api/activities?days=90`, `GET /api/briefs?limit=14`.
 - **MCP (`POST /mcp`, read-only, Bearer auth):** `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`.
 
 ## Tests (Offline)

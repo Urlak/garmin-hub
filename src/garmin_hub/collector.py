@@ -122,6 +122,42 @@ def _extract_vo2_value(block: Mapping[str, Any]) -> float | None:
     return None
 
 
+def _extract_weight_entries(payload: Any) -> list[tuple[str, float]]:
+    """Extract (YYYY-MM-DD, weight_kg) pairs from Garmin weight measurements payloads."""
+    raw_entries: list[Mapping[str, Any]] = []
+    if isinstance(payload, Mapping):
+        summaries = payload.get("dailyWeightSummaries")
+        if isinstance(summaries, list):
+            raw_entries.extend(item for item in summaries if isinstance(item, Mapping))
+        prev = payload.get("previousDateWeight")
+        if isinstance(prev, Mapping):
+            raw_entries.append(prev)
+    elif isinstance(payload, list):
+        raw_entries.extend(item for item in payload if isinstance(item, Mapping))
+
+    parsed: list[tuple[str, float]] = []
+    for entry in raw_entries:
+        raw_date = _first_not_none(entry.get("summaryDate"), entry.get("calendarDate"))
+        if not isinstance(raw_date, str) or len(raw_date) < 10:
+            continue
+        day = raw_date[:10]
+        if day[4] != "-" or day[7] != "-":
+            continue
+        raw_weight = _as_float(
+            _first_not_none(
+                _nested_get(entry, "latestWeight", "weight"),
+                entry.get("minWeight"),
+                entry.get("maxWeight"),
+                entry.get("weight"),
+            )
+        )
+        if raw_weight is None or raw_weight <= 0:
+            continue
+        weight_kg = round(raw_weight / 1000.0, 2) if raw_weight > 500.0 else round(raw_weight, 2)
+        parsed.append((day, weight_kg))
+    return parsed
+
+
 def sync_window(
     conn: sqlite3.Connection,
     client: Any,
@@ -235,6 +271,11 @@ def sync_window(
                     "body_battery_charged": _as_int(_nested_get(item, "bodyBattery", "chargedValue")),
                     "body_battery_drained": _as_int(_nested_get(item, "bodyBattery", "drainedValue")),
                     "spo2_avg": _as_float(_nested_get(item, "pulseOx", "avgValue")),
+                    "floors_ascended": _as_float(_nested_get(item, "movement", "floorsAscended")),
+                    "floors_descended": _as_float(_nested_get(item, "movement", "floorsDescended")),
+                    "intensity_moderate_min": _as_int(_nested_get(item, "intensityMinutes", "moderate")),
+                    "intensity_vigorous_min": _as_int(_nested_get(item, "intensityMinutes", "vigorous")),
+                    "intensity_goal_min": _as_int(_nested_get(item, "intensityMinutes", "goal")),
                 },
                 fetched_at,
             )
@@ -431,6 +472,18 @@ def sync_window(
                     updated_at=fetched_at,
                 )
                 vo2_touched.add(fitness_day)
+
+        weight_fn = getattr(client, "get_weight_measurements", None)
+        if callable(weight_fn):
+            weight_payload = _run_endpoint(
+                "weight_measurements",
+                vo2_range_key,
+                lambda fn=weight_fn: fn(vo2_start_iso, end_iso),
+            )
+            for day, weight_kg in _extract_weight_entries(weight_payload):
+                upsert_daily_metric(conn, day, {"weight_kg": weight_kg}, fetched_at)
+                if start_iso <= day <= end_iso:
+                    daily_touched.add(day)
 
         activities_payload = _run_endpoint(
             "search_activities",

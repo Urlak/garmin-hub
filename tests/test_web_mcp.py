@@ -153,6 +153,26 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(tdata["days"], 30)
                 self.assertEqual(len(tdata["daily"]), 1)
                 self.assertEqual(len(tdata["vo2_max"]), 1)
+                self.assertIn("readiness", tdata)
+                self.assertIn("acwr", tdata)
+                self.assertIn("weight", tdata)
+
+                acts_resp = client.get("/api/activities?days=30")
+                self.assertEqual(acts_resp.status_code, 200)
+                self.assertEqual(acts_resp.json()["count"], 1)
+
+                briefs_resp = client.get("/api/briefs?limit=5")
+                self.assertEqual(briefs_resp.status_code, 200)
+                self.assertEqual(briefs_resp.json()["count"], 0)
+
+                index_resp = client.get("/")
+                self.assertEqual(index_resp.status_code, 200)
+                self.assertIn("garminHub()", index_resp.text)
+
+                for asset in ("/static/app.css", "/static/app.js", "/static/vendor/chart.umd.min.js", "/static/vendor/alpine.min.js"):
+                    asset_resp = client.get(asset)
+                    self.assertEqual(asset_resp.status_code, 200, asset)
+                    self.assertGreater(len(asset_resp.content), 1000, asset)
 
                 mcp_resp = client.post(
                     "/mcp",

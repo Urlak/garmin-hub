@@ -36,6 +36,21 @@ DAILY_METRIC_COLUMNS = (
     "hrv_weekly_avg",
     "hrv_status",
     "spo2_avg",
+    "floors_ascended",
+    "floors_descended",
+    "intensity_moderate_min",
+    "intensity_vigorous_min",
+    "intensity_goal_min",
+    "weight_kg",
+)
+
+DAILY_METRIC_MIGRATIONS = (
+    ("floors_ascended", "REAL"),
+    ("floors_descended", "REAL"),
+    ("intensity_moderate_min", "INTEGER"),
+    ("intensity_vigorous_min", "INTEGER"),
+    ("intensity_goal_min", "INTEGER"),
+    ("weight_kg", "REAL"),
 )
 
 VO2_MAX_COLUMNS = (
@@ -102,6 +117,12 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
     hrv_weekly_avg REAL,
     hrv_status TEXT,
     spo2_avg REAL,
+    floors_ascended REAL,
+    floors_descended REAL,
+    intensity_moderate_min INTEGER,
+    intensity_vigorous_min INTEGER,
+    intensity_goal_min INTEGER,
+    weight_kg REAL,
     updated_at TEXT NOT NULL
 );
 
@@ -174,8 +195,12 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create all schema tables idempotently."""
+    """Create all schema tables and apply idempotent column migrations."""
     conn.executescript(SCHEMA_DDL)
+    existing_cols = {row["name"] for row in conn.execute("PRAGMA table_info(daily_metrics)").fetchall()}
+    for col_name, col_type in DAILY_METRIC_MIGRATIONS:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE daily_metrics ADD COLUMN {col_name} {col_type}")
     conn.commit()
 
 

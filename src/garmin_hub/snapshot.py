@@ -10,7 +10,16 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from garmin_hub.analytics import compute_baselines, select_latest_vo2_max
+from garmin_hub.analytics import (
+    compute_active_minutes,
+    compute_acwr,
+    compute_baselines,
+    compute_daily_acwr_series,
+    compute_daily_readiness_series,
+    compute_readiness,
+    select_latest_vo2_max,
+    select_latest_weight,
+)
 from garmin_hub.db import get_sync_state
 
 SCHEMA_VERSION = 1
@@ -43,6 +52,12 @@ DAILY_SERIES_FIELDS = (
     "hrv_weekly_avg",
     "hrv_status",
     "spo2_avg",
+    "floors_ascended",
+    "floors_descended",
+    "intensity_moderate_min",
+    "intensity_vigorous_min",
+    "intensity_goal_min",
+    "weight_kg",
 )
 
 ACTIVITY_SNAPSHOT_FIELDS = (
@@ -186,12 +201,43 @@ def build_snapshot(
 
     earliest_30d = (today - dt.timedelta(days=29)).isoformat()
     earliest_7d = (today - dt.timedelta(days=6)).isoformat()
-    series_30d = [row for row in daily_dicts if row["date_iso"] >= earliest_30d]
-    series_7d = [row for row in daily_dicts if row["date_iso"] >= earliest_7d]
 
-    latest_daily = daily_dicts[-1] if daily_dicts else None
+    all_activity_loads = conn.execute(
+        """
+        SELECT date_iso, training_load
+        FROM activities
+        WHERE date_iso >= ? AND date_iso <= ?
+        """,
+        (earliest_90d, today.isoformat()),
+    ).fetchall()
+    load_dicts = [dict(row) for row in all_activity_loads]
+
+    baselines = compute_baselines(daily_dicts, today=today)
+    readiness_latest = compute_readiness(daily_dicts, load_dicts, today=today, baselines=baselines)
+    acwr_latest = compute_acwr(load_dicts, today=today)
+    weight_latest = select_latest_weight(daily_dicts, today=today)
+
+    readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
+    acwr_series = compute_daily_acwr_series(load_dicts, [str(r["date_iso"]) for r in daily_dicts])
+    enriched_daily = [
+        {
+            **row,
+            "active_minutes": compute_active_minutes(row),
+            "readiness_est": readiness_series.get(str(row["date_iso"])),
+            "acwr": acwr_series.get(str(row["date_iso"])),
+        }
+        for row in daily_dicts
+    ]
+
+    series_30d = [row for row in enriched_daily if row["date_iso"] >= earliest_30d]
+    series_7d = [row for row in enriched_daily if row["date_iso"] >= earliest_7d]
+
+    latest_daily = enriched_daily[-1] if enriched_daily else None
     today_summary: dict[str, Any] = dict(latest_daily) if latest_daily is not None else {}
     today_summary["vo2_max"] = vo2_latest
+    today_summary["weight"] = weight_latest
+    today_summary["readiness"] = readiness_latest
+    today_summary["acwr"] = acwr_latest
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -207,7 +253,7 @@ def build_snapshot(
             "api_key_warning": key_warning,
         },
         "today": today_summary,
-        "baselines": compute_baselines(daily_dicts, today=today),
+        "baselines": baselines,
         "series": {
             "last_7d": series_7d,
             "last_30d": series_30d,
