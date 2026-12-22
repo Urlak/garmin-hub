@@ -261,7 +261,17 @@
     <!-- ACTIVITIES TAB -->
     <section x-show="!loading && tab === 'activities'" class="list-stack">
       <div class="toolbar">
-        <h2 class="page-title">Activities</h2>
+        <div class="toolbar-head">
+          <div>
+            <h2 class="page-title">Activities</h2>
+            <div class="meta-label tabular-nums" x-text="activitiesSubtitle()"></div>
+          </div>
+          <div class="range-toggle" role="group" aria-label="Activity time range">
+            <template x-for="r in activityRanges" :key="'ar-' + r">
+              <button class="range-btn" :class="{ 'is-active': activityRange === r }" @click="setActivityRange(r)" x-text="r === 'all' ? 'All' : r"></button>
+            </template>
+          </div>
+        </div>
         <div class="filter-strip">
           <template x-for="t in activityTypes" :key="t">
             <button class="filter-pill" :class="{ 'is-active': activityFilter === t }" @click="activityFilter = t" x-text="formatActivityType(t)"></button>
@@ -269,7 +279,7 @@
         </div>
       </div>
 
-      <div class="card empty-state" x-show="filteredActivities().length === 0">No activities found in the last 90 days.</div>
+      <div class="card empty-state" x-show="filteredActivities().length === 0" x-text="activityRange === 'all' ? 'No activities found in the last 365 days.' : 'No activities found in the last ' + activityRange + '.'"></div>
 
       <template x-for="a in filteredActivities()" :key="a.activity_id">
         <article class="card activity-card-v2">

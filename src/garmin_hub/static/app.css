@@ -726,6 +726,14 @@ button {
   gap: 8px;
 }
 
+.toolbar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .page-title {
   margin: 0;
   font-size: 17px;
@@ -951,12 +959,6 @@ button {
 
   .stat-grid {
     grid-template-columns: repeat(4, 1fr);
-  }
-
-  .toolbar {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
   }
 
   .activity-card {

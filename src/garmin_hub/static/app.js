@@ -122,6 +122,9 @@ function garminHub() {
     today: {},
     trendsCache: {},
     activities: [],
+    activityRange: '90d',
+    activityRanges: ['7d', '30d', '90d', 'all'],
+    activitiesCache: {},
     activityTypes: ['All'],
     activityFilter: 'All',
     expandedActivityId: null,
@@ -205,11 +208,14 @@ function garminHub() {
         this.nowTick = Date.now();
         this._lastRefreshAt = this.nowTick;
         this.trendsCache = {};
+        this.activitiesCache = {};
         await this.ensureTrends(parseInt(this.range, 10));
         this.rebuildCards();
         this.updateSpotlightState();
         if (this.tab === 'today') {
           this.$nextTick(() => this.drawSpotlight(false));
+        } else if (this.tab === 'activities') {
+          await this.loadActivities(true);
         }
       } catch (_err) {
         // Ignore transient background refresh errors
@@ -291,20 +297,57 @@ function garminHub() {
       }
     },
 
-    async loadActivities() {
+    async loadActivities(force = false) {
+      const key = this.activityRange;
+      if (!force && this.activitiesCache[key]) {
+        this._applyActivities(this.activitiesCache[key]);
+        return;
+      }
+      const isAll = key === 'all';
+      const days = isAll ? 365 : parseInt(key, 10);
+      const limit = isAll ? 100 : 50;
       try {
-        const resp = await fetch('/api/activities?days=90&limit=50', { cache: 'no-store' });
+        const resp = await fetch(`/api/activities?days=${days}&limit=${limit}`, { cache: 'no-store' });
         if (!resp.ok) return;
         const data = await resp.json();
-        this.activities = data.activities || [];
-        const types = new Set(['All']);
-        for (const a of this.activities) {
-          if (a.activity_type) types.add(a.activity_type);
-        }
-        this.activityTypes = Array.from(types);
+        const items = data.activities || [];
+        this.activitiesCache[key] = items;
+        this._applyActivities(items);
       } catch (_err) {
         // Non-fatal UI fetch error
       }
+    },
+
+    _applyActivities(items) {
+      this.activities = items;
+      const types = new Set(['All']);
+      for (const a of this.activities) {
+        if (a.activity_type) types.add(a.activity_type);
+      }
+      this.activityTypes = Array.from(types);
+      if (!this.activityTypes.includes(this.activityFilter)) {
+        this.activityFilter = 'All';
+      }
+    },
+
+    async setActivityRange(nextRange) {
+      this.activityRange = nextRange;
+      await this.loadActivities();
+    },
+
+    activitiesSubtitle() {
+      const label = this.activityRange === 'all' ? 'All (365d)' : `Last ${this.activityRange}`;
+      const list = this.filteredActivities();
+      const count = list.length;
+      const noun = count === 1 ? 'activity' : 'activities';
+      let line = `${label} · ${count} ${noun}`;
+      const dates = list.map((a) => a.date_iso).filter(Boolean).sort();
+      if (dates.length > 0) {
+        const oldest = dates[0];
+        const newest = dates[dates.length - 1];
+        line += oldest === newest ? ` · ${oldest}` : ` · ${oldest} – ${newest}`;
+      }
+      return line;
     },
 
     async loadBriefs() {

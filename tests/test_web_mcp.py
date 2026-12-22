@@ -191,6 +191,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn('role="tablist"', index_resp.text)
                 self.assertIn('role="tab"', index_resp.text)
                 self.assertIn('<h1 class="brand-title">', index_resp.text)
+                self.assertIn("activitiesSubtitle()", index_resp.text)
+                self.assertIn("setActivityRange", index_resp.text)
                 self.assertIn("garminHub()", index_resp.text)
                 self.assertIn("is-hidden", index_resp.text)
                 self.assertNotIn('x-show="spotlight.hasData"', index_resp.text)
