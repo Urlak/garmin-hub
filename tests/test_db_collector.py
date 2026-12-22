@@ -390,7 +390,7 @@ class TestDbAndCollector(unittest.TestCase):
             try:
                 init_db(conn)
                 client = _FakeClient()
-                client.get_effective_weight_goals = lambda s, e: [{"goalValue": 76500}]  # type: ignore[attr-defined]
+                client.get_effective_weight_goals = lambda s, e: {"userGoals": [{"goalValue": 76500}]}  # type: ignore[attr-defined]
                 client.get_heart_rate_zones = lambda: [{"trainingMethod": "HR_MAX", "zone1Floor": 95, "zone2Floor": 115, "zone3Floor": 135, "zone4Floor": 155, "zone5Floor": 172, "maxHeartRateUsed": 190}]  # type: ignore[attr-defined]
                 sync_recent(
                     conn,

@@ -118,6 +118,14 @@ class GarminClientWrapper:
         client = self._ensure_client()
         return self._call(client.get_weight_measurements, start_date, end_date)
 
+    def get_effective_weight_goals(self, start_date: str, end_date: str) -> Any:
+        client = self._ensure_client()
+        return self._call(client.get_effective_weight_goals, start_date, end_date)
+
+    def get_heart_rate_zones(self) -> Any:
+        client = self._ensure_client()
+        return self._call(client.get_heart_rate_zones)
+
     def search_activities(
         self,
         *,

@@ -172,7 +172,7 @@ def _extract_weight_goal_kg(payload: Any) -> float | None:
     if isinstance(payload, list):
         candidates = [item for item in payload if isinstance(item, Mapping)]
     elif isinstance(payload, Mapping):
-        for key in ("goals", "weightGoals", "data"):
+        for key in ("goals", "userGoals", "weightGoals", "data"):
             nested = payload.get(key)
             if isinstance(nested, list):
                 candidates = [item for item in nested if isinstance(item, Mapping)]
