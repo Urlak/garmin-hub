@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=10" />
+  <link rel="stylesheet" href="/static/app.css?v=11" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=11" defer></script>
+  <script src="/static/app.js?v=12" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -195,8 +195,8 @@
             <div><strong>Why it matters:</strong> <span x-text="metricHelp(metric) ? metricHelp(metric).why : ''"></span></div>
           </div>
           <div class="sub-toggle" x-show="metric === 'load'" role="group" aria-label="Load chart view">
-            <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'form' }" @click="setLoadChartMode('form')">Form</button>
-            <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">ACWR</button>
+            <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'form' }" @click="setLoadChartMode('form')">Fitness &amp; Fatigue</button>
+            <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">Load ratio</button>
           </div>
           <div class="chart-legend" x-show="spotlight.legend" x-text="spotlight.legend"></div>
           <div class="chart-wrap">
@@ -208,19 +208,20 @@
               <div>
                 <div class="meta-label" x-text="st.label"></div>
                 <div class="stat-val" x-text="st.value"></div>
+                <div class="meta-label" style="font-size:11px;" x-show="st.sub" x-text="st.sub"></div>
               </div>
             </template>
           </div>
-          <div class="driver-strip" x-show="metric === 'load' && loadChartMode === 'form' && freshnessMeter()">
+          <div class="driver-strip" x-show="metric === 'load' && loadChartMode === 'form' && loadRatioMeter()">
             <div class="meter-head tabular-nums">
-              <span class="meta-label">Morning balance</span>
-              <span class="meta-label" :style="{ color: freshnessMeter() ? freshnessMeter().color : '' }" x-text="freshnessMeter() ? (freshnessMeter().hint + ' (' + freshnessMeter().tsbText + ')') : ''"></span>
+              <span class="meta-label">Relative load (Fatigue / Fitness)</span>
+              <span class="meta-label" :style="{ color: loadRatioMeter() ? loadRatioMeter().color : '' }" x-text="loadRatioMeter() ? (loadRatioMeter().text + ' · ' + loadRatioMeter().hint) : ''"></span>
             </div>
             <div class="balance-track" aria-hidden="true">
-              <div class="balance-zero"></div>
-              <div class="balance-marker" :style="{ left: (freshnessMeter() ? freshnessMeter().pct : 50) + '%', background: freshnessMeter() ? freshnessMeter().color : 'var(--primary)' }"></div>
+              <div class="ratio-optimal"></div>
+              <div class="balance-marker" :style="{ left: (loadRatioMeter() ? loadRatioMeter().pct : 50) + '%', background: loadRatioMeter() ? loadRatioMeter().color : 'var(--primary)' }"></div>
             </div>
-            <div class="meter-ends meta-label"><span>Tired (−30)</span><span>0</span><span>Fresh (+20)</span></div>
+            <div class="meter-ends meta-label"><span>0×</span><span>Optimal 0.8–1.3×</span><span>2.0×</span></div>
           </div>
           <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
             <div class="section-eyebrow">7d energy drivers</div>
@@ -314,8 +315,8 @@
           <div><strong>Why it matters:</strong> <span x-text="metricHelp(metric) ? metricHelp(metric).why : ''"></span></div>
         </div>
         <div class="sub-toggle" x-show="metric === 'load'" role="group" aria-label="Load chart view">
-          <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'form' }" @click="setLoadChartMode('form')">Form</button>
-          <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">ACWR</button>
+          <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'form' }" @click="setLoadChartMode('form')">Fitness &amp; Fatigue</button>
+          <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">Load ratio</button>
         </div>
         <div class="chart-legend" x-show="spotlight.legend" x-text="spotlight.legend"></div>
         <div class="chart-wrap">
@@ -327,19 +328,20 @@
             <div>
               <div class="meta-label" x-text="st.label"></div>
               <div class="stat-val" x-text="st.value"></div>
+              <div class="meta-label" style="font-size:11px;" x-show="st.sub" x-text="st.sub"></div>
             </div>
           </template>
         </div>
-        <div class="driver-strip" x-show="metric === 'load' && loadChartMode === 'form' && freshnessMeter()">
+        <div class="driver-strip" x-show="metric === 'load' && loadChartMode === 'form' && loadRatioMeter()">
           <div class="meter-head tabular-nums">
-            <span class="meta-label">Morning balance</span>
-            <span class="meta-label" :style="{ color: freshnessMeter() ? freshnessMeter().color : '' }" x-text="freshnessMeter() ? (freshnessMeter().hint + ' (' + freshnessMeter().tsbText + ')') : ''"></span>
+            <span class="meta-label">Relative load (Fatigue / Fitness)</span>
+            <span class="meta-label" :style="{ color: loadRatioMeter() ? loadRatioMeter().color : '' }" x-text="loadRatioMeter() ? (loadRatioMeter().text + ' · ' + loadRatioMeter().hint) : ''"></span>
           </div>
           <div class="balance-track" aria-hidden="true">
-            <div class="balance-zero"></div>
-            <div class="balance-marker" :style="{ left: (freshnessMeter() ? freshnessMeter().pct : 50) + '%', background: freshnessMeter() ? freshnessMeter().color : 'var(--primary)' }"></div>
+            <div class="ratio-optimal"></div>
+            <div class="balance-marker" :style="{ left: (loadRatioMeter() ? loadRatioMeter().pct : 50) + '%', background: loadRatioMeter() ? loadRatioMeter().color : 'var(--primary)' }"></div>
           </div>
-          <div class="meter-ends meta-label"><span>Tired (−30)</span><span>0</span><span>Fresh (+20)</span></div>
+          <div class="meter-ends meta-label"><span>0×</span><span>Optimal 0.8–1.3×</span><span>2.0×</span></div>
         </div>
         <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
           <div class="section-eyebrow">7d energy drivers</div>

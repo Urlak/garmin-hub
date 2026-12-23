@@ -707,7 +707,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertIsNotNone(pmc_warm["ctl"])
         self.assertIsNotNone(pmc_warm["ramp_rate_7d"])
 
-        # TSB[today] invariance: adding a workout on today must NOT change today's entering TSB
+        # Same-day TSB matches Fitness - Fatigue exactly, and load_ratio / ramp_rate_pct are populated.
         base_acts = [
             {"date_iso": (today - dt.timedelta(days=off)).isoformat(), "training_load": 50.0 if off % 2 == 0 else 0.0}
             for off in range(1, 51)
@@ -715,9 +715,13 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         pmc_before = compute_pmc(base_acts, today=today)
         pmc_after = compute_pmc([*base_acts, {"date_iso": today.isoformat(), "training_load": 250.0}], today=today)
         self.assertEqual(pmc_before["confidence"], "high")
-        self.assertEqual(pmc_before["tsb"], pmc_after["tsb"])
+        self.assertEqual(pmc_before["tsb"], round(pmc_before["ctl"] - pmc_before["atl"], 1))
+        self.assertEqual(pmc_after["tsb"], round(pmc_after["ctl"] - pmc_after["atl"], 1))
+        self.assertIsNotNone(pmc_before["load_ratio"])
+        self.assertIsNotNone(pmc_before["ramp_rate_pct"])
         self.assertGreater(pmc_after["atl"], pmc_before["atl"])
         self.assertGreater(pmc_after["ctl"], pmc_before["ctl"])
+        self.assertLess(pmc_after["tsb"], pmc_before["tsb"])
 
         series = compute_daily_pmc_series(base_acts, [(today - dt.timedelta(days=1)).isoformat(), today.isoformat()])
         self.assertEqual(series[today.isoformat()]["tsb"], pmc_before["tsb"])

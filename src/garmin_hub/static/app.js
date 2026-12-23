@@ -675,6 +675,7 @@ function garminHub() {
       if (!pmc || pmc.ramp_warning === null || pmc.ramp_warning === undefined) return '';
       if (pmc.ramp_warning === 'high') return 'High jump';
       if (pmc.ramp_warning === 'elevated') return 'Fast build';
+      if (pmc.ramp_warning === 'declining') return 'Declining';
       return 'Steady';
     },
 
@@ -698,33 +699,44 @@ function garminHub() {
         fatigued: 'Fatigued: short-term tiredness is elevated — prioritize easy days or rest.',
         overreaching: 'Overreaching: heavy fatigue accumulated — schedule recovery days.',
       };
-      return notes[pmc.form_status] || 'Morning freshness reflects balance between 42-day fitness and 7-day fatigue.';
+      return notes[pmc.form_status] || 'Shaded amber when Fatigue is above Fitness; blue when rested.';
     },
 
-    freshnessMeter() {
+    loadRatioMeter() {
       const pmc = (this.today && this.today.pmc) || (this.insights && this.insights.pmc) || {};
-      if (pmc.tsb === null || pmc.tsb === undefined) return null;
-      const tsb = Number(pmc.tsb);
-      if (!Number.isFinite(tsb)) return null;
-      // Scale -30 (tired) .. +20 (fresh) -> 0..100%
-      const pct = Math.max(0, Math.min(100, ((tsb + 30) / 50) * 100));
-      const hint = tsb > 5 ? 'Rested & fresh' : (tsb >= -10 ? 'Balanced' : (tsb >= -20 ? 'Building' : 'Tired'));
+      const lr = pmc.load_ratio;
+      if (lr === null || lr === undefined || !Number.isFinite(Number(lr))) return null;
+      const ratio = Number(lr);
+      // Scale 0.0x .. 2.0x -> 0..100%; optimal 0.8x..1.3x -> 40%..65%
+      const pct = Math.max(0, Math.min(100, (ratio / 2.0) * 100));
+      let hint = 'Optimal (0.8–1.3×)';
+      let color = 'var(--success)';
+      if (ratio < 0.8) {
+        hint = 'Light (<0.8×)';
+        color = 'var(--primary)';
+      } else if (ratio > 1.5) {
+        hint = 'High (>1.5×)';
+        color = 'var(--error)';
+      } else if (ratio > 1.3) {
+        hint = 'Elevated (1.3–1.5×)';
+        color = 'var(--warning)';
+      }
       return {
-        tsbText: `${tsb > 0 ? '+' : ''}${tsb}`,
+        text: `${ratio.toFixed(2)}×`,
         pct: Math.round(pct),
         hint,
-        color: this.formStatusTone(pmc.form_status),
+        color,
       };
     },
 
     fmtWeightEta(w) {
       if (!w || !w.goal_kg) return '—';
       if (w.eta_status === 'reached') return 'Reached';
-      if (w.eta_status === 'stalled') return 'Stalled';
+      if (w.eta_status === 'stalled') return 'Near maintenance';
       if (w.eta_status === 'moving_away') return 'Moving away';
       if (w.eta_status === 'insufficient_data') return 'Need more weigh-ins';
       if (w.eta_status === 'on_track' && w.eta_days !== null && w.eta_days !== undefined) {
-        if (w.eta_days > 365) return 'Very slow (>1 yr)';
+        if (w.eta_days > 365) return 'Near maintenance';
         if (w.eta_days <= 90) return `~${w.eta_days}d`;
         if (w.eta_date) {
           const dt = new Date(`${w.eta_date}T00:00:00`);
@@ -1429,25 +1441,33 @@ function garminHub() {
         }
         case 'weight': {
           const w = t.weight || {};
-          const goalKg = w.goal_kg || null;
-          const emaValues = weightRows.map((r) => (r.weight_ema !== undefined && r.weight_ema !== null ? r.weight_ema : null));
+          const byWeightDate = new Map(weightRows.map((r) => [r.date_iso, r]));
+          const weightVals = dateRange.map((d) => (byWeightDate.has(d) ? byWeightDate.get(d).weight_kg : null));
+          const emaValues = dateRange.map((d) => (byWeightDate.has(d) ? byWeightDate.get(d).weight_ema : null));
           const hasEma = emaValues.some((v) => v !== null && v !== undefined);
+          const toGoalBadge = w.to_goal_kg !== null && w.to_goal_kg !== undefined
+            ? (Math.abs(w.to_goal_kg) < 0.1 ? 'Goal reached' : `${Math.abs(w.to_goal_kg).toFixed(1)} kg to goal`)
+            : (w.delta_30d !== null && w.delta_30d !== undefined ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : '');
+          const kcalDelta = w.implied_daily_kcal_delta;
+          const kcalSub = kcalDelta !== null && kcalDelta !== undefined
+            ? (Math.abs(kcalDelta) < 100
+                ? 'Near maintenance'
+                : `~${kcalDelta > 0 ? '+' : ''}${kcalDelta} kcal/d est.`)
+            : '';
           return {
             title: 'Weight',
             latest: t.weight ? `${w.value.toFixed(1)} kg` : '—',
-            badge: goalKg ? `Goal ${goalKg.toFixed(1)} kg` : (w.delta_30d !== null && w.delta_30d !== undefined ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : ''),
+            badge: toGoalBadge,
             badgeColor: 'var(--c-weight)',
             type: 'line',
-            goal: goalKg,
-            goalLabel: goalKg ? `Goal ${goalKg.toFixed(1)} kg` : '',
-            goalColor: cssVar('--success') || '#2dd48f',
+            pointsOnly: true,
+            noFill: true,
             trendSeries: hasEma ? emaValues : null,
             trendLabel: 'Trend (smoothed)',
-            legend: goalKg ? `Dots: weigh-ins · Solid line: smoothed trend · Dashed: goal (${goalKg.toFixed(1)} kg)` : 'Dots: weigh-ins · Solid line: smoothed trend',
+            legend: '',
             colorVar: '--c-weight',
-            sparse: true,
-            labels: weightRows.map((r) => (r.date_iso || '').slice(5)),
-            values: weightRows.map((r) => r.weight_kg),
+            labels,
+            values: weightVals,
             stats: [
               { label: 'Smoothed trend', value: w.ema_kg !== null && w.ema_kg !== undefined ? `${w.ema_kg.toFixed(1)} kg` : '—' },
               {
@@ -1459,21 +1479,18 @@ function garminHub() {
               {
                 label: 'Daily burn (7d)',
                 value: w.tdee_7d_median ? `${Math.round(w.tdee_7d_median).toLocaleString()} kcal` : '—',
+                sub: kcalSub,
               },
               {
-                label: 'Goal ETA',
+                label: 'Goal pace',
                 value: this.fmtWeightEta(w),
               },
             ],
             stages: [],
             factors: [],
-            note: [
-              'Dots show weigh-ins, solid line shows your smoothed trend, dashed line marks your target goal.',
-              w.tdee_7d_median ? `Daily burn averages ${w.tdee_days_7d || 7} completed full day(s) only.` : '',
-              w.implied_daily_kcal_delta !== null && w.implied_daily_kcal_delta !== undefined
-                ? `Implied balance: ${w.implied_daily_kcal_delta > 0 ? '+' : ''}${w.implied_daily_kcal_delta} kcal/day.`
-                : '',
-            ].filter(Boolean).join(' '),
+            note: w.days_ago !== null && w.days_ago !== undefined && w.days_ago >= 5
+              ? `Last weigh-in ${w.days_ago}d ago · calendar axis shows gaps.`
+              : '',
           };
         }
         case 'vo2': {
@@ -1503,34 +1520,61 @@ function garminHub() {
         case 'hrv': {
           const blLow = makeSeries((r) => r.hrv_baseline_low);
           const blHigh = makeSeries((r) => r.hrv_baseline_upper);
+          const nightlyVals = makeSeries((r) => r.hrv_last_night);
+          const weeklyLine = makeSeries((r) => r.hrv_weekly_avg);
           const hasBand = blLow.some((v) => v !== null && v !== undefined) && blHigh.some((v) => v !== null && v !== undefined);
+          const hasWeekly = weeklyLine.some((v) => v !== null && v !== undefined);
           const hrvLow = t.hrv_baseline_low;
           const hrvHigh = t.hrv_baseline_upper;
           const hrvCur = t.hrv_last_night;
+          const isBelow = hrvCur !== null && hrvCur !== undefined && hrvLow !== null && hrvLow !== undefined && hrvCur < hrvLow;
           const actionHint = hrvCur !== null && hrvCur !== undefined && hrvLow !== null && hrvLow !== undefined
-            ? (hrvCur < hrvLow ? 'Below baseline — ease off' : 'Balanced — normal load')
+            ? (isBelow ? 'Below range · last night' : 'Balanced · last night')
             : (t.hrv_status || '');
+          const med28Hrv = med28.hrv_last_night;
+          let vs28Text = '—';
+          if (hrvCur !== null && hrvCur !== undefined && med28Hrv !== null && med28Hrv !== undefined) {
+            const diffMs = Math.round(Number(hrvCur) - Number(med28Hrv));
+            const pctStr = b.hrv_delta_pct !== null && b.hrv_delta_pct !== undefined
+              ? ` (${diffMs > 0 ? '+' : ''}${Math.round(Number(b.hrv_delta_pct))}%)`
+              : '';
+            vs28Text = `${diffMs > 0 ? '+' : (diffMs < 0 ? '−' : '')}${Math.abs(diffMs)} ms${pctStr}`;
+          }
+          const pointColors = nightlyVals.map((v, idx) => {
+            const lo = blLow[idx];
+            if (v !== null && v !== undefined && lo !== null && lo !== undefined && Number(v) < Number(lo)) {
+              return '#f5b942';
+            }
+            return 'rgba(167, 139, 250, 0.72)';
+          });
           return {
             title: 'HRV Night Avg',
             latest: hrvCur !== null && hrvCur !== undefined ? `${Math.round(hrvCur)} ms` : '—',
             badge: actionHint,
-            badgeColor: hrvCur !== null && hrvLow !== null && hrvLow !== undefined && hrvCur < hrvLow ? 'var(--warning)' : 'var(--success)',
+            badgeColor: isBelow ? 'var(--warning)' : 'var(--success)',
             type: 'line',
             colorVar: '--c-hrv',
+            pointsOnly: true,
+            noFill: true,
+            pointColors,
+            trendSeries: hasWeekly ? weeklyLine : null,
+            trendLabel: '7d avg',
             labels,
-            values: makeSeries((r) => r.hrv_last_night),
+            values: nightlyVals,
             bandLow: hasBand ? blLow : null,
             bandHigh: hasBand ? blHigh : null,
-            legend: hasBand ? 'Green band: your personal balanced HRV range' : '',
+            legend: '',
             stats: [
               { label: 'Corridor', value: hrvLow && hrvHigh ? `${Math.round(hrvLow)}–${Math.round(hrvHigh)} ms` : '—' },
               { label: '7d weekly', value: t.hrv_weekly_avg ? `${Number(t.hrv_weekly_avg).toFixed(1)} ms` : '—' },
-              { label: '28d median', value: med28.hrv_last_night ? `${med28.hrv_last_night} ms` : '—' },
-              { label: 'Delta', value: b.hrv_delta_pct !== null && b.hrv_delta_pct !== undefined ? `${b.hrv_delta_pct > 0 ? '+' : ''}${b.hrv_delta_pct}%` : '—' },
+              { label: '28d median', value: med28Hrv ? `${Math.round(med28Hrv)} ms` : '—' },
+              { label: 'vs 28d', value: vs28Text },
             ],
             stages: [],
             factors: [],
-            note: 'Green band shows Garmin personal balanced corridor; 2–3 nights below it signals easing training load.',
+            note: isBelow
+              ? 'Last night dipped below your personal corridor — consider easing load.'
+              : 'Solid line shows your 7-day average against the green balanced corridor.',
           };
         }
         case 'load': {
@@ -1539,9 +1583,11 @@ function garminHub() {
           const hasPmcHistory = (pmc.ctl !== null && pmc.ctl !== undefined) || (pmc.atl !== null && pmc.atl !== undefined);
           if (this.loadChartMode !== 'acwr' && hasPmcHistory) {
             const rampHint = this.formatRampHint(pmc);
-            const rampText = pmc.ramp_rate_7d !== null && pmc.ramp_rate_7d !== undefined
-              ? `${pmc.ramp_rate_7d > 0 ? '+' : ''}${pmc.ramp_rate_7d}/wk${rampHint ? ' (' + rampHint + ')' : ''}`
-              : '—';
+            const rampText = pmc.ramp_rate_pct !== null && pmc.ramp_rate_pct !== undefined
+              ? `${pmc.ramp_rate_pct > 0 ? '+' : ''}${Math.round(pmc.ramp_rate_pct)}%/wk`
+              : (pmc.ramp_rate_7d !== null && pmc.ramp_rate_7d !== undefined
+                  ? `${pmc.ramp_rate_7d > 0 ? '+' : ''}${pmc.ramp_rate_7d}/wk`
+                  : '—');
             const freshnessText = pmc.tsb !== null && pmc.tsb !== undefined
               ? `${pmc.tsb > 0 ? '+' : ''}${pmc.tsb}`
               : '—';
@@ -1551,15 +1597,17 @@ function garminHub() {
             return {
               title: 'Training Form',
               latest: this.formatFormStatus(pmc.form_status),
-              badge: pmc.tsb !== null && pmc.tsb !== undefined ? `Freshness ${freshnessText}` : 'Warming up',
+              badge: '',
               badgeColor: this.formStatusTone(pmc.form_status),
               type: 'line',
               colorVar: '--primary',
+              noFill: true,
               secondarySeries: hasCtl ? atlSeries : null,
               secondaryLabel: 'Fatigue (7d)',
               secondaryColor: cssVar('--warning') || '#f5b942',
+              betweenFill: hasCtl,
               legend: hasCtl
-                ? 'Blue line: Fitness (42d) · Amber dashed: Fatigue (7d) · Freshness is morning form before today’s workout'
+                ? 'Blue: Fitness (42d) · Amber dashed: Fatigue (7d) · Shaded amber when building fatigue'
                 : 'Fatigue (7d) curve building until 28 days of history are available',
               labels,
               values: hasCtl ? ctlSeries : atlSeries,
@@ -1568,7 +1616,7 @@ function garminHub() {
                 { label: 'Fitness (42d)', value: hasCtl ? String(pmc.ctl) : '—' },
                 { label: 'Fatigue (7d)', value: pmc.atl !== null && pmc.atl !== undefined ? String(pmc.atl) : '—' },
                 { label: 'Freshness', value: freshnessText },
-                { label: 'Weekly build', value: rampText },
+                { label: 'Weekly build', value: rampText, sub: rampHint },
               ],
               stages: [],
               factors: [],
@@ -1740,15 +1788,16 @@ function garminHub() {
               label: cfg.title,
               order: 1,
               data: values,
+              showLine: !cfg.pointsOnly,
               borderColor: cfg.trendSeries ? hexToRgba(accent, 0.55) : accent,
-              borderWidth: cfg.trendSeries ? 1.5 : 2.5,
+              borderWidth: cfg.pointsOnly ? 0 : (cfg.trendSeries ? 1.5 : 2.5),
               borderDash: cfg.sparse ? [4, 4] : [],
-              backgroundColor: cfg.sparse ? 'transparent' : hexToRgba(accent, 0.16),
-              fill: !cfg.sparse,
+              backgroundColor: (cfg.sparse || cfg.noFill) ? 'transparent' : hexToRgba(accent, 0.16),
+              fill: !(cfg.sparse || cfg.noFill),
               tension: 0.3,
               spanGaps: Boolean(cfg.sparse),
-              pointRadius: values.map((v, i) => (v === null || v === undefined ? 0 : (i === lastNonNullIdx ? 4.5 : baseRadius))),
-              pointBackgroundColor: accent,
+              pointRadius: values.map((v, i) => (v === null || v === undefined ? 0 : (i === lastNonNullIdx ? 4.5 : (cfg.pointsOnly ? 3.8 : baseRadius)))),
+              pointBackgroundColor: Array.isArray(cfg.pointColors) ? cfg.pointColors : accent,
               pointBorderWidth: 0,
             };
 
@@ -1778,7 +1827,13 @@ function garminHub() {
             borderColor: cfg.secondaryColor || '#f5b942',
             borderWidth: 2,
             borderDash: [5, 4],
-            fill: false,
+            fill: cfg.betweenFill
+              ? {
+                  target: 0,
+                  above: 'rgba(245, 185, 66, 0.18)',
+                  below: 'rgba(56, 189, 248, 0.14)',
+                }
+              : false,
             tension: 0.3,
             spanGaps: true,
             pointRadius: 0,

@@ -408,7 +408,7 @@ def _build_pmc_timeline(
     *,
     end_date: dt.date,
 ) -> dict[dt.date, tuple[float, float, float]]:
-    """Return {date: (ctl, atl, entering_tsb)} across continuous daily grid from earliest load day."""
+    """Return {date: (ctl, atl, same_day_tsb)} across continuous daily grid from earliest load day."""
     if not totals:
         return {}
     earliest = min(totals.keys())
@@ -419,11 +419,10 @@ def _build_pmc_timeline(
     timeline: dict[dt.date, tuple[float, float, float]] = {}
     day = earliest
     while day <= end_date:
-        entering_tsb = ctl - atl
         load = totals.get(day, 0.0)
         ctl = ctl + (load - ctl) / 42.0
         atl = atl + (load - atl) / 7.0
-        timeline[day] = (ctl, atl, entering_tsb)
+        timeline[day] = (ctl, atl, ctl - atl)
         day += dt.timedelta(days=1)
     return timeline
 
@@ -455,7 +454,7 @@ def compute_pmc(
     *,
     today: dt.date,
 ) -> dict[str, Any]:
-    """Compute TrainingPeaks-style PMC (CTL 42d, ATL 7d, entering-day TSB, 7d Ramp Rate)."""
+    """Compute TrainingPeaks-style PMC (CTL 42d, ATL 7d, same-day TSB, load_ratio, relative 7d Ramp Rate)."""
     totals, fallback_count = _pmc_load_by_date(activities)
     valid_days = [d for d in totals if d <= today]
     if not valid_days:
@@ -463,7 +462,9 @@ def compute_pmc(
             "ctl": None,
             "atl": None,
             "tsb": None,
+            "load_ratio": None,
             "ramp_rate_7d": None,
+            "ramp_rate_pct": None,
             "ramp_warning": None,
             "form_status": "insufficient_data",
             "confidence": "insufficient_data",
@@ -481,7 +482,9 @@ def compute_pmc(
             "ctl": None,
             "atl": None,
             "tsb": None,
+            "load_ratio": None,
             "ramp_rate_7d": None,
+            "ramp_rate_pct": None,
             "ramp_warning": None,
             "form_status": "insufficient_data",
             "confidence": "insufficient_data",
@@ -493,7 +496,9 @@ def compute_pmc(
             "ctl": None,
             "atl": round(atl_raw, 1),
             "tsb": None,
+            "load_ratio": None,
             "ramp_rate_7d": None,
+            "ramp_rate_pct": None,
             "ramp_warning": None,
             "form_status": "warming_up",
             "confidence": "atl_only",
@@ -502,25 +507,36 @@ def compute_pmc(
         }
 
     confidence = "high" if history_days >= 42 else "warming_up"
-    tsb_val = round(tsb_raw, 1)
+    ctl_val = round(ctl_raw, 1)
+    atl_val = round(atl_raw, 1)
+    tsb_val = round(ctl_val - atl_val, 1)
+    load_ratio = round(atl_raw / ctl_raw, 2) if ctl_raw > 0 else None
     ramp_rate_7d: float | None = None
+    ramp_rate_pct: float | None = None
     ramp_warning: str | None = None
     if history_days >= 35:
         prev_day = today - dt.timedelta(days=7)
         if prev_day in timeline:
-            ramp_rate_7d = round(ctl_raw - timeline[prev_day][0], 1)
-            if ramp_rate_7d > 8.0:
+            prev_ctl = timeline[prev_day][0]
+            ramp_rate_7d = round(ctl_raw - prev_ctl, 1)
+            if prev_ctl > 0:
+                ramp_rate_pct = round(((ctl_raw - prev_ctl) / prev_ctl) * 100.0, 1)
+            if ramp_rate_7d > 8.0 or (ramp_rate_pct is not None and ramp_rate_pct > 20.0):
                 ramp_warning = "high"
-            elif ramp_rate_7d > 5.0:
+            elif ramp_rate_7d > 5.0 or (ramp_rate_pct is not None and ramp_rate_pct > 10.0):
                 ramp_warning = "elevated"
+            elif ramp_rate_pct is not None and ramp_rate_pct <= -8.0:
+                ramp_warning = "declining"
             else:
                 ramp_warning = "normal"
 
     return {
-        "ctl": round(ctl_raw, 1),
-        "atl": round(atl_raw, 1),
+        "ctl": ctl_val,
+        "atl": atl_val,
         "tsb": tsb_val,
+        "load_ratio": load_ratio,
         "ramp_rate_7d": ramp_rate_7d,
+        "ramp_rate_pct": ramp_rate_pct,
         "ramp_warning": ramp_warning,
         "form_status": _classify_form_status(tsb_val, ctl=ctl_raw, atl=atl_raw),
         "confidence": confidence,
