@@ -17,16 +17,19 @@ from garmin_hub.analytics import (
     compute_baselines,
     compute_cardio_and_load,
     compute_daily_acwr_series,
+    compute_daily_pmc_series,
     compute_daily_readiness_series,
     compute_daily_weight_ema_series,
     compute_data_coverage,
     compute_health_signals,
+    compute_pmc,
     compute_readiness,
     compute_sleep_intelligence,
     compute_weight_analytics,
     enrich_activity,
     has_core_daily_metrics,
     parse_fitness_age_levers,
+    parse_hr_profile,
     parse_hr_zone_bounds,
     select_latest_vo2_max,
 )
@@ -83,6 +86,15 @@ DAILY_SERIES_FIELDS = (
     "hrv_baseline_low",
     "hrv_baseline_upper",
     "hrv_5min_high",
+    "total_kcal",
+    "resting_kcal",
+    "wear_hours",
+    "sleep_need_factors_json",
+    "sleep_score_qualifiers_json",
+    "bb_events_json",
+    "hr_dip_pct",
+    "hr_nadir_ts",
+    "hr_nadir_offset_pct",
 )
 
 ACTIVITY_SNAPSHOT_FIELDS = (
@@ -201,7 +213,8 @@ def build_insights_bundle(
     vo2_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], float | None, dict[int, dict[str, int]]]:
     """Compute unified insights dict, optional target weight_kg, and HR zone bpm bounds."""
-    hr_bounds = load_hr_zone_bounds(conn)
+    hr_profile = parse_hr_profile(_load_latest_raw_json(conn, "heart_rate_zones"))
+    hr_bounds = hr_profile["zones"]
     weight_goal_kg = load_weight_goal_kg(conn, state=state)
     fitness_age = parse_fitness_age_levers(_load_latest_raw_json(conn, "fitness_age"))
     activity_dicts = [dict(r) for r in activity_rows]
@@ -222,7 +235,9 @@ def build_insights_bundle(
         "sleep_intelligence": compute_sleep_intelligence(daily_dicts, today=today),
         "fitness_age": fitness_age,
         "cardio_load": compute_cardio_and_load(daily_dicts, activity_dicts, today=today, hr_zone_bounds=hr_bounds),
+        "pmc": compute_pmc(activity_dicts, today=today),
         "hr_zones_profile": hr_bounds,
+        "hr_profile": hr_profile,
     }
     return insights, weight_goal_kg, hr_bounds
 
@@ -306,7 +321,7 @@ def build_snapshot(
     expires_iso, days_left, key_warning = _compute_key_expiry(api_key_expires_at, target_today)
 
     earliest_90d = (target_today - dt.timedelta(days=89)).isoformat()
-    acwr_load_start = (target_today - dt.timedelta(days=89 + 27)).isoformat()
+    acwr_load_start = (target_today - dt.timedelta(days=89 + 60)).isoformat()
     daily_rows = conn.execute(
         f"""
         SELECT {", ".join(DAILY_SERIES_FIELDS)}
@@ -363,10 +378,13 @@ def build_snapshot(
     baselines = compute_baselines(daily_dicts, today=target_today)
     readiness_latest = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
     acwr_latest = compute_acwr(load_dicts, today=target_today)
+    pmc_latest = insights["pmc"]
     weight_latest = compute_weight_analytics(daily_dicts, today=target_today, goal_kg=weight_goal_kg)
 
+    date_keys = [str(r["date_iso"]) for r in daily_dicts]
     readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
-    acwr_series = compute_daily_acwr_series(load_dicts, [str(r["date_iso"]) for r in daily_dicts])
+    acwr_series = compute_daily_acwr_series(load_dicts, date_keys)
+    pmc_series = compute_daily_pmc_series(load_dicts, date_keys)
     weight_ema_series = compute_daily_weight_ema_series(daily_dicts)
     enriched_daily = [
         {
@@ -374,6 +392,9 @@ def build_snapshot(
             "active_minutes": compute_active_minutes(row),
             "readiness_est": readiness_series.get(str(row["date_iso"])),
             "acwr": acwr_series.get(str(row["date_iso"])),
+            "ctl": pmc_series.get(str(row["date_iso"]), {}).get("ctl"),
+            "atl": pmc_series.get(str(row["date_iso"]), {}).get("atl"),
+            "tsb": pmc_series.get(str(row["date_iso"]), {}).get("tsb"),
             "weight_ema": weight_ema_series.get(str(row["date_iso"])),
         }
         for row in daily_dicts
@@ -389,6 +410,7 @@ def build_snapshot(
     today_summary["weight"] = weight_latest
     today_summary["readiness"] = readiness_latest
     today_summary["acwr"] = acwr_latest
+    today_summary["pmc"] = pmc_latest
 
     return {
         "schema_version": SCHEMA_VERSION,

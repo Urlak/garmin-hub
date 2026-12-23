@@ -21,8 +21,10 @@ from garmin_hub.analytics import (
     compute_acwr,
     compute_baselines,
     compute_daily_acwr_series,
+    compute_daily_pmc_series,
     compute_daily_readiness_series,
     compute_daily_weight_ema_series,
+    compute_pmc,
     compute_readiness,
     compute_weight_analytics,
     enrich_activity,
@@ -206,7 +208,7 @@ def create_app(settings: Settings) -> FastAPI:
             today = user_today(conn)
             start_iso = (today - dt.timedelta(days=days - 1)).isoformat()
             baseline_start = (today - dt.timedelta(days=max(days, 90) - 1)).isoformat()
-            acwr_load_start = (today - dt.timedelta(days=max(days, 90) + 27)).isoformat()
+            acwr_load_start = (today - dt.timedelta(days=max(days, 90) + 60)).isoformat()
             daily_rows = conn.execute(
                 f"""
                 SELECT {", ".join(DAILY_SERIES_FIELDS)}
@@ -257,8 +259,10 @@ def create_app(settings: Settings) -> FastAPI:
             conn.close()
 
         baselines = compute_baselines(baseline_dicts, today=today)
+        date_keys = [str(r["date_iso"]) for r in daily_dicts]
         readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
-        acwr_series = compute_daily_acwr_series(load_dicts, [str(r["date_iso"]) for r in daily_dicts])
+        acwr_series = compute_daily_acwr_series(load_dicts, date_keys)
+        pmc_series = compute_daily_pmc_series(load_dicts, date_keys)
         weight_ema_series = compute_daily_weight_ema_series(baseline_dicts)
         enriched_daily = [
             {
@@ -266,6 +270,9 @@ def create_app(settings: Settings) -> FastAPI:
                 "active_minutes": compute_active_minutes(row),
                 "readiness_est": readiness_series.get(str(row["date_iso"])),
                 "acwr": acwr_series.get(str(row["date_iso"])),
+                "ctl": pmc_series.get(str(row["date_iso"]), {}).get("ctl"),
+                "atl": pmc_series.get(str(row["date_iso"]), {}).get("atl"),
+                "tsb": pmc_series.get(str(row["date_iso"]), {}).get("tsb"),
                 "weight_ema": weight_ema_series.get(str(row["date_iso"])),
             }
             for row in daily_dicts
@@ -278,6 +285,7 @@ def create_app(settings: Settings) -> FastAPI:
             "baselines": baselines,
             "readiness": compute_readiness(baseline_dicts, load_dicts, today=today, baselines=baselines),
             "acwr": compute_acwr(load_dicts, today=today),
+            "pmc": compute_pmc(load_dicts, today=today),
             "weight": compute_weight_analytics(baseline_dicts, today=today, goal_kg=weight_goal_kg),
             "insights": insights,
         }

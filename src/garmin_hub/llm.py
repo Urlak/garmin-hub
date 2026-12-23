@@ -265,7 +265,7 @@ def build_analysis_context(
     target_today = today if today is not None else user_today(conn)
     baseline_start = (target_today - dt.timedelta(days=max(bounded_window, 90) - 1)).isoformat()
     window_start = (target_today - dt.timedelta(days=bounded_window - 1)).isoformat()
-    acwr_load_start = (target_today - dt.timedelta(days=max(bounded_window, 90) + 27)).isoformat()
+    acwr_load_start = (target_today - dt.timedelta(days=max(bounded_window, 90) + 60)).isoformat()
 
     daily_rows = conn.execute(
         f"""
@@ -338,9 +338,28 @@ def build_analysis_context(
         today_ctx["readiness"] = ready_ctx
     if acwr:
         today_ctx["acwr"] = _compact_dict(acwr, ("ratio", "status", "acute_7d", "chronic_28d_weekly"))
+    pmc = insights.get("pmc") or {}
+    if pmc.get("ctl") is not None or pmc.get("atl") is not None:
+        today_ctx["pmc"] = _compact_dict(
+            pmc, ("ctl", "atl", "tsb", "ramp_rate_7d", "ramp_warning", "form_status", "confidence")
+        )
     if weight:
         today_ctx["weight"] = _compact_dict(
-            weight, ("value", "recorded_date", "days_ago", "delta_30d", "goal_kg", "to_goal_kg", "ema_kg", "weekly_rate_kg")
+            weight,
+            (
+                "value",
+                "recorded_date",
+                "days_ago",
+                "delta_30d",
+                "goal_kg",
+                "to_goal_kg",
+                "ema_kg",
+                "weekly_rate_kg",
+                "tdee_7d_median",
+                "implied_daily_kcal_delta",
+                "eta_days",
+                "eta_status",
+            ),
         )
     if vo2_latest:
         today_ctx["vo2_max"] = _compact_dict(
@@ -388,8 +407,30 @@ def build_analysis_context(
         jetlag_human = format_minutes_hm(si.get("social_jetlag_min"))
         if jetlag_human is not None:
             sleep_ctx["weekend_sleep_shift"] = jetlag_human
+        if si.get("sleep_need_drivers"):
+            sleep_ctx["sleep_need_drivers"] = list(si["sleep_need_drivers"])
+        if si.get("weak_components"):
+            sleep_ctx["weak_components"] = list(si["weak_components"])
+        if si.get("is_stale_sleep"):
+            sleep_ctx["is_stale_sleep"] = True
+            if si.get("as_of_date"):
+                sleep_ctx["as_of_date"] = si["as_of_date"]
+        latest_nadir = next(
+            (r.get("hr_nadir_offset_pct") for r in reversed(core_daily) if r.get("hr_nadir_offset_pct") is not None),
+            None,
+        )
+        if latest_nadir is not None:
+            sleep_ctx["hr_nadir_offset_pct"] = latest_nadir
         if sleep_ctx:
             compact_insights["sleep"] = sleep_ctx
+    latest_hr_dip = next(
+        (r.get("hr_dip_pct") for r in reversed(core_daily) if r.get("hr_dip_pct") is not None),
+        None,
+    )
+    if latest_hr_dip is not None:
+        compact_insights["hr_dip_pct"] = latest_hr_dip
+    if cl.get("bb_drivers_7d"):
+        compact_insights["bb_drivers_7d"] = cl["bb_drivers_7d"]
     hrv_corridor = _compact_dict(
         latest_daily, ("hrv_baseline_low", "hrv_baseline_upper", "hrv_status")
     )

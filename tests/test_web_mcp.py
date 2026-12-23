@@ -184,7 +184,10 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(snap.status_code, 200)
                 self.assertEqual(snap.headers.get("cache-control"), "no-store")
                 self.assertEqual(snap.json()["schema_version"], 1)
+                self.assertIn("pmc", snap.json()["today"])
                 self.assertIn("insights", snap.json())
+                self.assertIn("pmc", snap.json()["insights"])
+                self.assertIn("hr_profile", snap.json()["insights"])
                 self.assertIn("health_signals", snap.json()["insights"])
                 self.assertIn("data_coverage", snap.json()["insights"])
 
@@ -196,10 +199,16 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(len(tdata["vo2_max"]), 1)
                 self.assertIn("readiness", tdata)
                 self.assertIn("acwr", tdata)
+                self.assertIn("pmc", tdata)
                 self.assertIn("weight", tdata)
                 self.assertIn("insights", tdata)
+                self.assertIn("pmc", tdata["insights"])
+                self.assertIn("hr_profile", tdata["insights"])
                 self.assertIn("data_coverage", tdata["insights"])
                 self.assertEqual(tdata["daily"][0]["weight_ema"], 77.5)
+                self.assertIn("ctl", tdata["daily"][0])
+                self.assertIn("atl", tdata["daily"][0])
+                self.assertIn("tsb", tdata["daily"][0])
 
                 acts_resp = client.get("/api/activities?days=30")
                 self.assertEqual(acts_resp.status_code, 200)
@@ -324,6 +333,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(overview["today"]["steps"], 8123)
                 self.assertEqual(overview["today"]["stress_avg"], 22)
                 self.assertIn("insights", overview)
+                self.assertIn("pmc", overview["today"])
+                self.assertIn("pmc", overview["insights"])
                 self.assertIn("data_coverage", overview["insights"])
 
                 sleep_resp = client.post(

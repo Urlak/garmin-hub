@@ -50,6 +50,10 @@ SLEEP_COLUMNS = (
     "sleep_awake_count",
     "sleep_nap_seconds",
     "breathing_disruption",
+    "hr_nadir_ts",
+    "hr_nadir_offset_pct",
+    "sleep_need_factors_json",
+    "sleep_score_qualifiers_json",
 )
 
 RECOVERY_COLUMNS = (
@@ -75,6 +79,10 @@ RECOVERY_COLUMNS = (
     "spo2_min",
     "sleep_avg_stress",
     "breathing_disruption",
+    "hr_dip_pct",
+    "hr_nadir_offset_pct",
+    "wear_hours",
+    "total_kcal",
 )
 
 

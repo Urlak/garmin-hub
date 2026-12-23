@@ -466,6 +466,92 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertIn("DATA COVERAGE RULE", sys_prompt)
         self.assertIn("unavailable_domains", sys_prompt)
 
+    def test_context_includes_phase5_analytics_and_excludes_watch_strength_summary(self) -> None:
+        today = dt.date(2026, 12, 23)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                for off in range(15, -1, -1):
+                    day = (today - dt.timedelta(days=off)).isoformat()
+                    upsert_daily_metric(
+                        conn,
+                        day,
+                        {
+                            "steps": 8000,
+                            "resting_hr": 52,
+                            "weight_kg": 80.0 - (15 - off) * 0.05 if off % 3 == 0 else None,
+                            "total_kcal": 2400.0,
+                            "wear_hours": 22.0,
+                            "sleep_seconds": None if off == 0 else 25200,
+                            "sleep_need_min": None if off == 0 else 480,
+                            "sleep_need_factors_json": None
+                            if off == 0
+                            else json.dumps({"hrv_adjustment": "INCREASING", "sleep_history_adjustment": "INCREASING_LOW_QUALITY"}),
+                            "sleep_score_qualifiers_json": None if off == 0 else json.dumps({"rem": "POOR"}),
+                            "hr_dip_pct": None if off == 0 else 17.5,
+                            "hr_nadir_offset_pct": None if off == 0 else 0.55,
+                            "bb_events_json": json.dumps([{"type": "SLEEP", "impact": 45, "duration_min": 420}]),
+                        },
+                        "2026-12-23T12:00:00Z",
+                    )
+                    if off in (14, 10, 6, 2):
+                        upsert_activity(
+                            conn,
+                            {
+                                "activity_id": f"st-{off}",
+                                "start_time_utc": f"{day} 10:00:00",
+                                "start_time_local": f"{day} 10:00:00",
+                                "date_iso": day,
+                                "activity_type": "strength_training",
+                                "name": "Secret Gym Session",
+                                "duration_s": 2400.0,
+                                "distance_m": 0.0,
+                                "avg_hr": 115.0,
+                                "max_hr": 145.0,
+                                "calories": 280.0,
+                                "elevation_gain_m": 0.0,
+                                "vo2_max": None,
+                                "training_load": 45.0,
+                                "aerobic_te": 1.8,
+                                "anaerobic_te": 0.8,
+                                "diff_body_battery": -6.0,
+                                "raw_json": json.dumps(
+                                    {
+                                        "totalSets": 16,
+                                        "activeSets": 14,
+                                        "totalReps": 140,
+                                        "deviceId": 999888777,
+                                        "summarizedExerciseSets": [{"category": "BENCH_PRESS", "sets": 4}],
+                                    }
+                                ),
+                            },
+                            "2026-12-23T12:00:00Z",
+                        )
+                set_sync_state(conn, "weight_goal_kg", "75.0", "2026-12-23T12:00:00Z")
+                conn.commit()
+                ctx = build_analysis_context(conn, window_days=14, today=today)
+            finally:
+                conn.close()
+
+        raw = json.dumps(ctx)
+        self.assertIn("pmc", ctx["today"])
+        self.assertIsNotNone(ctx["today"]["pmc"]["atl"])
+        self.assertEqual(ctx["today"]["weight"]["tdee_7d_median"], 2400)
+        self.assertEqual(ctx["today"]["weight"]["eta_status"], "on_track")
+        self.assertEqual(ctx["insights"]["sleep"]["sleep_need_drivers"], ["hrv_dip", "sleep_low_quality"])
+        self.assertEqual(ctx["insights"]["sleep"]["weak_components"], ["rem"])
+        self.assertTrue(ctx["insights"]["sleep"]["is_stale_sleep"])
+        self.assertEqual(ctx["insights"]["sleep"]["hr_nadir_offset_pct"], 0.55)
+        self.assertEqual(ctx["insights"]["hr_dip_pct"], 17.5)
+        self.assertIn("bb_drivers_7d", ctx["insights"])
+
+        # Strict exclusion of noisy watch strength categories and PII
+        self.assertNotIn("watch_strength_summary", raw)
+        self.assertNotIn("BENCH_PRESS", raw)
+        self.assertNotIn("Secret Gym Session", raw)
+        self.assertNotIn("999888777", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

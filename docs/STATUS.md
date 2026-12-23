@@ -1,6 +1,6 @@
 # Status — `garmin-hub`
 
-**Active Phase:** Phase 4 Complete (live verified) — daily brief is live on OpenRouter (`deepseek/deepseek-v4.1-flash-1214`); next milestone is Phase 5 backup/Obsidian hooks
+**Active Phase:** Extended Analytics Phases 1–5 Complete (committed & pushed, 44/44 tests OK) — UI design & optional Fitbod CSV integration next; Phase 5 NAS backup/Obsidian export still pending
 
 ## Milestones
 
@@ -11,6 +11,7 @@
 | 2 | Read-only MCP (`MCPServer` on `/mcp`, Streamable HTTP + `MCP_API_KEY`), FastAPI wrapper, `worker`, Docker Compose, architecture docs | Done (`ee0a1c4`) |
 | 3 | Weight/floors/intensity minutes + proxy metrics (`Readiness est.`, `ACWR`) + vendored UI (`Chart.js` + `Alpine.js`, dark/light, responsive) + QA fixes + Activities range selector | Done (`c36cb1e`) |
 | 4 | Provider-agnostic LLM daily brief (`openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`) + `analyze` & `compare-llm` CLI + worker daily gate | Done (live verified: OpenRouter benchmark of 5 flash models + `analyze` brief) |
+| 4b | Extended analytics backend (Phases 1–5, UI untouched): schema +9 cols & offline reparse (`41a25ae`), PMC CTL/ATL/TSB + TRIMP + RE/GAP/VAM/estimated watch strength (`30409ee`), TDEE + weight ETA + Sleep Coach drivers + BB event summary (`761029d`), nocturnal HR Dip % & Nadir + 90d HR backfill (`8633e72`), snapshot/API/MCP/LLM wiring | Done (44/44 tests OK) |
 | 5 | Automated `sqlite3 .backup` to NAS, optional `03_Health_Medical/Garmin_Trends.md` export, travel context hook | Pending |
 
 ## Key Verification Findings
@@ -22,6 +23,7 @@
 - **Phase 4 offline verification:** `28/28 OK` (`0.106s`) + `node --check src/garmin_hub/static/app.js` exit `0`; covers PII-free LLM context (excludes activity names and GPS), OpenRouter (`usage.cost`) / DeepSeek / Gemini adapters via `httpx.MockTransport`, error logging in `llm_runs`, `compare-llm` (`save=False` side-effect-free), `analyze --dry-run`, worker daily gate (`LLM_DAILY_HOUR` + `last_llm_brief_date`), and `/api/briefs` token fields.
 - **Health Insights & `Insights` tab (2026-12-22):** migrated `daily_metrics` (+15 nullable columns for Sleep Coach, HRV corridor, respiration, SpO2 min, stress proportions, `floors_goal`), added `reparse_all_from_raw()` (`garmin-hub snapshot --reparse`), optional `get_effective_weight_goals` & `get_heart_rate_zones` sync hooks, deterministic `Health Signals` / `Sleep Intelligence` / `Weight EMA & Goal` / `Fitness Age levers` / `Cardio & Load Quality` wired into `garmin.json`, `/api/trends`, `llm.py` context, and MCP (`overview`/`sleep`/`recovery`). Merged `AI Coach` into the 3rd tab **`Insights`** (`Today · Activities · Insights`) and upgraded `Today` HRV (corridor band), `Weight` (goal line + EMA/pace), and `Floors` (dynamic goal) charts.
 - **Human-readable UX & visual goal/range upgrades (2026-12-22):** added `format_minutes_hm()`, numeric range metadata on `health_signals`, `sleep_debt_nights`, `start_kg`/`progress_pct` + `compute_daily_weight_ema_series()` wired into `garmin.json` and `/api/trends`; pre-formatted LLM context in human units (`Xh Ym`, `~X.X nights`) with `whats_off` + `likely_causes` schema and regex safeguard against raw `>=180 min` dumps; upgraded Chart.js `referenceOverlay` plugin (labeled dashed goal/norm lines, green shaded ACWR `0.8–1.3` band, Y-axis auto-scaling, smoothed Weight EMA curve, Weight goal progress bar), fixed blank initial Steps chart render (`requestAnimationFrame` + computed visibility check), and refactored hierarchy across `Insights` (3 measured-fact pills, collapsed reasons, informative 2×2 tiles, single 2-segment Easy/Hard bar in `Cardio Mix`, clear `High stress (7d)` / `Rest` labels), `Today` (`Last sync · ...`, `Rest HR` numeric tile without fake ring, `Health Trends` with 30d SVG sparklines, `10.1k auto` / `Auto Goal`, partial-today bar styling + legend, wrapping `Summary ▼` strip), and `Activities` (single Easy/Hard bar on cards, granular Z1–Z5 moved into details). Offline verification: `30/30 OK` (`0.123s`) + `node --check app.js` exit `0`. Live refresh: `garmin-hub analyze` `run_id=9` (`$0.00061`, `6939ms`) + snapshot rebuilt + local `serve` running `?v=5`.
+- **Extended analytics Phases 1–5 (2026-12-23):** implemented without touching `static/` UI so UI layout can be planned separately. Added 9 nullable `daily_metrics` columns (`total_kcal`, `resting_kcal`, `wear_hours` clamped `0..24`, `sleep_need_factors_json`, `sleep_score_qualifiers_json`, `bb_events_json`, `hr_dip_pct`, `hr_nadir_ts`, `hr_nadir_offset_pct`), TrainingPeaks-style PMC (`CTL`/`ATL`/entering-day `TSB`/`Ramp Rate` + TRIMP fallback), Strava-like `relative_effort`, `net_active_kcal`, `gap_distance_m`, `vam_m_per_h`, strictly informational `watch_strength_summary` (never sent to LLM), completed-day TDEE + weight ETA, late-sync sleep fallback + Sleep Coach drivers/qualifiers, 7d Body Battery event drivers, and timezone-aligned nocturnal HR Dip % & rolling-median HR Nadir. Backfilled 90d intraday HR (`raw daily_heart_rate`: **85/90 days**, 5 hit HTTP 429; **82 days** with `hr_dip_pct`, avg `17.5%`, **83 days** with `hr_nadir_ts`). Verified `44/44 OK` (`0.163s`), `garmin-hub snapshot --reparse`, and `analyze --dry-run` (zero PII, zero `watch_strength_summary` in LLM context).
 
 ## Key Decisions & Open Choices
 
@@ -45,11 +47,11 @@
 
 ## Exact Next Step
 
-Done on 2026-12-22: `.env` key + LLM default locked, `compare-llm` benchmark saved (`llm_runs` has 5 benchmark rows + brief `run_id=6`), `analyze` brief written into snapshot (`data/garmin.json` `llm_brief`, visible in `AI Coach`), `serve` restarted on current code.
+Done on 2026-12-23: Extended Analytics Phases 1–5 implemented, verified (`44/44 OK`), committed, and pushed.
 
 Remaining:
 
-1. *(Done 2026-12-22)* 90-day backfill completed (`garmin-hub backfill --days 90`: `chunks=4`, `daily_rows=90`, `vo2_rows=23`, `activity_rows=44`, `warnings=[]`).
-2. Run the `worker` process continuously (sync hourly + daily LLM gate at `LLM_DAILY_HOUR=7`) so briefs are generated automatically; currently only `serve` runs locally.
-3. *(Future idea)* Dual-model brief: compare DeepSeek v4.1 Flash + GLM-5.3 Flash on the same prompt and merge/second-opinion, see Key Decisions above.
-4. **Phase 5 (next milestone):** automated `sqlite3 .backup` to NAS, optional read-only `03_Health_Medical/Garmin_Trends.md` Obsidian export, optional travel context hook from `gmail-knowledge-db-dotnet`, and HP ProDesk 600 G6 Mini Docker + Tailscale + Hermes MCP cutover from `garminmcp.com`.
+1. Plan and build UI updates for the new analytics fields (`PMC`, `TDEE`/weight ETA, Sleep Coach drivers, Body Battery event drivers, nocturnal HR Dip % / Nadir, activity `Relative Effort` / `GAP` / `VAM` / informational watch strength summary).
+2. Optional future Phase 6: Fitbod CSV import (`fitbod_sets`) for accurate strength volume/tonnage/1RM joined with Garmin physiology by `date_iso`.
+3. Run the `worker` process continuously (sync hourly + daily LLM gate at `LLM_DAILY_HOUR=7`) so briefs are generated automatically.
+4. **Ops Phase 5:** automated `sqlite3 .backup` to NAS, optional read-only `03_Health_Medical/Garmin_Trends.md` Obsidian export, optional travel context hook from `gmail-knowledge-db-dotnet`, and HP ProDesk 600 G6 Mini Docker + Tailscale + Hermes MCP cutover from `garminmcp.com`.

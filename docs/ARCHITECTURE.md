@@ -61,7 +61,7 @@ flowchart LR
 | `db.py` | SQLite WAL connection, idempotent DDL, `COALESCE` upserts, `sync_state`, atomic `backup_db()` | Local SQLite file (`./data/garmin.sqlite`) |
 | `garmin_client.py` | Single `GarminClientWrapper` around `garmin-connect-personal-api-python` (`401` force-refresh + `429/5xx` backoff) | Garmin Connect Personal API + token cache in `DATA_DIR` |
 | `collector.py` | `sync_window`, `sync_recent` (4d), chunked `backfill` (28d); handles nested `daily_summaries` and sparse `vo2_max` | Calls injected client, writes SQLite |
-| `analytics.py` | Pure deterministic baselines (`7d/28d/90d`), `Readiness (est.)`, `ACWR`, activity enrichment, `Health Signals`, `Sleep Intelligence`, `Weight EMA/Goal`, `Fitness Age levers`, and `Cardio/Load Quality` | None (pure functions) |
+| `analytics.py` | Pure deterministic baselines (`7d/28d/90d`), `Readiness (est.)`, `ACWR`, `PMC` (`CTL`/`ATL`/`TSB` + `Ramp Rate`, TRIMP fallback), activity enrichment (`Relative Effort`, `net_active_kcal`, `GAP`, `VAM`, estimated `watch_strength_summary`), `Health Signals` (6 signals incl. `hr_dip`), `Sleep Intelligence` (late-sync fallback + drivers + qualifiers), `Weight EMA/Goal/TDEE/ETA`, `Fitness Age levers`, `Cardio/Load Quality` (`bb_drivers_7d`), and nocturnal HR (`hr_dip_pct`, `hr_nadir_offset_pct`) | None (pure functions) |
 | `snapshot.py` | `build_snapshot()` (schema v1 + `insights`), `build_insights_bundle()`, and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
 | `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 9 bounded tools | Opens short-lived SQLite connection per tool call |
 | `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/` |
@@ -83,17 +83,18 @@ flowchart LR
 ### Snapshot (`data/garmin.json`, schema v1)
 - `schema_version`: `1`
 - `meta`: `generated_at`, `last_sync_ok_at`, `last_attempt_at`, `stale`, `stale_hours`, `last_error`, `api_key_expires_at`, `api_key_days_left`, `api_key_warning` (`< 30` days), `user_tz_offset_minutes`.
-- `today`: latest `daily_metrics` row + `vo2_max` (`value`, `sport`, `recorded_date`, `days_ago`, `fitness_age`, `achievable_fitness_age`).
+- `today`: latest `daily_metrics` row + `vo2_max`, `weight` (`goal_kg`, `ema_kg`, `weekly_rate_kg`, `tdee_7d_median`, `tdee_28d_median`, `implied_daily_kcal_delta`, `eta_days`, `eta_date`, `eta_status`), `readiness`, `acwr`, `pmc` (`ctl`, `atl`, `tsb`, `ramp_rate_7d`, `ramp_warning`, `form_status`, `confidence`).
 - `baselines`: `window_counts`, `medians_7d`, `medians_28d`, `medians_90d`, `rhr_delta`, `hrv_delta_pct`, `sleep_delta_min`, `steps_7d_avg`, `sleep_regularity_std_min`.
-- `series`: `last_7d[]`, `last_30d[]`.
-- `recent_activities`: up to 10 latest workouts.
+- `series`: `last_7d[]`, `last_30d[]` (each enriched with `active_minutes`, `readiness_est`, `acwr`, `ctl`, `atl`, `tsb`, `weight_ema`).
+- `insights`: `data_coverage`, `health_signals` (6 signals incl. optional `hr_dip`), `sleep_intelligence` (with `as_of_date`, `is_stale_sleep`, `sleep_need_drivers`, `qualifiers`, `weak_components`), `fitness_age`, `cardio_load` (incl. `bb_drivers_7d`), `pmc`, `hr_zones_profile`, `hr_profile`.
+- `recent_activities`: up to 10 latest workouts (incl. `relative_effort`, `net_active_kcal`, `gap_distance_m`, `vam_m_per_h`, and estimated-only `watch_strength_summary` for `strength_training`).
 - `llm_brief`: latest successful `llm_runs` summary or `null`.
 
 ### HTTP & MCP Interface
 - `GET /` — responsive web dashboard (`static/index.html`, dark default + light toggle, zero external CDNs).
 - `GET /health` — liveness, `db_exists`, `snapshot_exists`, `stale`, `last_sync_ok_at`, `mcp_configured`.
 - `GET /garmin.json` — serves `data/garmin.json` (or builds on demand) with `Cache-Control: no-store`.
-- `GET /api/trends?days=30` — clamped `1..365`; returns enriched `daily` (`active_minutes`, `readiness_est`, `acwr`, `weight_kg`, `floors_ascended`), `vo2_max`, `baselines`, `readiness`, `acwr`, `weight`.
+- `GET /api/trends?days=30` — clamped `1..365`; returns enriched `daily` (`active_minutes`, `readiness_est`, `acwr`, `ctl`, `atl`, `tsb`, `weight_ema`, `total_kcal`, `wear_hours`, `hr_dip_pct`, `hr_nadir_offset_pct`, `floors_ascended`), `vo2_max`, `baselines`, `readiness`, `acwr`, `pmc`, `weight`, `insights`.
 - `GET /api/activities?days=90&activity_type=&limit=50` — recent workouts from SQLite.
 - `GET /api/briefs?limit=14` — recent successful AI briefs from `llm_runs`.
 - `POST /mcp` — Streamable HTTP (`stateless_http=True`, `json_response=True`). Protected by `BearerAuthMiddleware`: returns `503` if `MCP_API_KEY` is unset (fail closed), `401` with `WWW-Authenticate: Bearer` on invalid/missing token. Mounted last at `/` to avoid `307` redirects.
