@@ -1352,6 +1352,26 @@ button {
   border-top: 1px solid var(--border);
 }
 
+.zone-bar-5 {
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 1.5px;
+  background: var(--border);
+}
+
+.zone-seg-5 {
+  height: 100%;
+  min-width: 2px;
+}
+
+.zone-breakdown-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
 .zone-wrap {
   display: flex;
   flex-direction: column;
@@ -1458,7 +1478,7 @@ button {
   }
 
   .activity-metrics-v2 {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
   }
 
   .activity-details {

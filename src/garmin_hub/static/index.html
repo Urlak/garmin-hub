@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=12" />
+  <link rel="stylesheet" href="/static/app.css?v=13" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=13" defer></script>
+  <script src="/static/app.js?v=14" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -412,9 +412,9 @@
             <div class="activity-head-row">
               <div style="min-width:0;flex:1;">
                 <div class="activity-top">
-                  <span class="type-chip" x-text="formatActivityType(a.activity_type || 'other')"></span>
-                  <span class="effort-chip" x-show="a.effort_tag" x-text="a.effort_tag"></span>
-                  <span class="route-chip" x-show="a.route_shape" x-text="a.route_shape"></span>
+                  <template x-for="chip in activityHeaderChips(a)" :key="a.activity_id + '-' + chip.key">
+                    <span :class="chip.cls" :style="chip.style" x-text="chip.text"></span>
+                  </template>
                 </div>
                 <div class="activity-name" x-text="a.name || 'Workout'"></div>
               </div>
@@ -425,69 +425,38 @@
             </div>
 
             <div class="activity-metrics-v2 tabular-nums">
-              <div>
-                <div class="meta-label" x-text="hasPauseTime(a) ? 'Moving / Total' : 'Time'"></div>
-                <div class="stat-val" x-text="fmtMovingTotal(a)"></div>
-              </div>
-              <div>
-                <div class="meta-label">Distance</div>
-                <div class="stat-val" x-text="fmtDistance(a.distance_m)"></div>
-              </div>
-              <div>
-                <div class="meta-label" x-text="isRunning(a) ? 'Pace' : 'Speed'"></div>
-                <div class="stat-val" x-text="fmtSpeedOrPace(a)"></div>
-              </div>
-              <div>
-                <div class="meta-label">Calories</div>
-                <div class="stat-val" x-text="a.calories !== null && a.calories !== undefined ? fmtInt(a.calories) + ' kcal' : '—'"></div>
-              </div>
-              <div>
-                <div class="meta-label" x-text="a.steps ? 'Steps' : 'Elev. gain'"></div>
-                <div class="stat-val" x-text="a.steps ? fmtInt(a.steps) : (a.elevation_gain_m !== null && a.elevation_gain_m !== undefined ? '+' + Math.round(a.elevation_gain_m) + ' m' : '—')"></div>
-              </div>
-              <div>
-                <div class="meta-label">Avg HR</div>
-                <div class="stat-val" x-text="a.avg_hr ? Math.round(a.avg_hr) + ' bpm' : '—'"></div>
-              </div>
+              <template x-for="m in activitySummaryMetrics(a)" :key="a.activity_id + '-sm-' + m.key">
+                <div>
+                  <div class="meta-label" x-text="m.label"></div>
+                  <div class="stat-val" x-text="m.value"></div>
+                </div>
+              </template>
             </div>
 
-            <div class="cardio-bar-wrap" x-show="activityEasyHard(a)">
-              <div class="cardio-bar" role="img" aria-label="Easy vs hard effort split">
-                <div class="cardio-bar-easy" :style="{ width: (activityEasyHard(a) ? activityEasyHard(a).easyPct : 0) + '%' }"></div>
-                <div class="cardio-bar-hard" :style="{ width: (activityEasyHard(a) ? activityEasyHard(a).hardPct : 0) + '%' }"></div>
+            <div class="cardio-bar-wrap" x-show="activityZoneBar(a)">
+              <div class="zone-bar-5" role="img" aria-label="Heart rate zones Z1 to Z5">
+                <template x-for="seg in (activityZoneBar(a) ? activityZoneBar(a).segments : [])" :key="a.activity_id + '-z-' + seg.zone">
+                  <div class="zone-seg-5" :style="{ width: seg.widthPct + '%', background: seg.color }" :title="seg.label + ' ' + seg.pct + '%'"></div>
+                </template>
               </div>
               <div class="cardio-bar-labels tabular-nums">
-                <span><span class="cardio-dot" style="background:rgba(56,189,248,0.85);"></span><span x-text="(activityEasyHard(a) ? activityEasyHard(a).easyPct : 0) + '% Easy (Z1–Z2)'"></span></span>
-                <span><span class="cardio-dot" style="background:#a78bfa;"></span><span x-text="(activityEasyHard(a) ? activityEasyHard(a).hardPct : 0) + '% Hard (Z3–Z5)'"></span></span>
+                <span class="zone-breakdown-row">
+                  <template x-for="seg in (activityZoneBar(a) ? activityZoneBar(a).segments : [])" :key="a.activity_id + '-zl-' + seg.zone">
+                    <span><span class="cardio-dot" :style="{ background: seg.color }"></span><span x-text="seg.label + ' ' + seg.pct + '%'"></span></span>
+                  </template>
+                </span>
+                <span x-text="activityZoneBar(a) ? activityZoneBar(a).easyHardText : ''"></span>
               </div>
             </div>
           </button>
 
           <div class="activity-details tabular-nums" x-show="expandedActivityId === a.activity_id">
-            <div>
-              <div class="meta-label">Body Battery impact</div>
-              <div class="stat-val" x-text="fmtEnergyDrain(a.diff_body_battery)"></div>
-            </div>
-            <div>
-              <div class="meta-label">HR avg / max</div>
-              <div class="stat-val" x-text="fmtHrPair(a.avg_hr, a.max_hr)"></div>
-            </div>
-            <div>
-              <div class="meta-label">Elevation (+ / −)</div>
-              <div class="stat-val" x-text="fmtElevation(a.elevation_gain_m, a.elevation_loss_m)"></div>
-            </div>
-            <div>
-              <div class="meta-label">Training load</div>
-              <div class="stat-val" x-text="fmtLoadEffect(a)"></div>
-            </div>
-            <div>
-              <div class="meta-label">Cadence / Stride</div>
-              <div class="stat-val" x-text="fmtCadenceStride(a)"></div>
-            </div>
-            <div>
-              <div class="meta-label">Est. sweat</div>
-              <div class="stat-val" x-text="a.water_ml ? a.water_ml + ' ml' : '—'"></div>
-            </div>
+            <template x-for="d in activityDetailMetrics(a)" :key="a.activity_id + '-dm-' + d.key">
+              <div>
+                <div class="meta-label" x-text="d.label"></div>
+                <div class="stat-val" x-text="d.value"></div>
+              </div>
+            </template>
             <div x-show="fmtEffortMeter(a)">
               <div class="meta-label">Effort score</div>
               <div class="effort-meter">
@@ -500,25 +469,9 @@
                 <span class="meta-label" x-text="fmtEffortMeter(a) ? fmtEffortMeter(a).sub : ''"></span>
               </div>
             </div>
-            <div x-show="fmtNetCalories(a)">
-              <div class="meta-label">Net workout kcal</div>
-              <div class="stat-val" x-text="fmtNetCalories(a)"></div>
-            </div>
-            <div x-show="fmtGapDistance(a)">
-              <div class="meta-label">Flat-equiv. dist.</div>
-              <div class="stat-val" x-text="fmtGapDistance(a)"></div>
-            </div>
-            <div x-show="fmtVam(a)">
-              <div class="meta-label">Climb rate</div>
-              <div class="stat-val" x-text="fmtVam(a)"></div>
-            </div>
             <div class="strength-est-row" style="grid-column:1 / -1;" x-show="fmtWatchStrength(a)">
               <div class="meta-label">Watch estimate (approximate on gym machines)</div>
               <div class="stat-val" x-text="fmtWatchStrength(a)"></div>
-            </div>
-            <div style="grid-column:1 / -1;" x-show="a.hr_zones && a.hr_zones.length > 0">
-              <div class="meta-label">HR zones (Z1–Z5)</div>
-              <div class="stat-val" x-text="activityZonesText(a)"></div>
             </div>
           </div>
         </article>
