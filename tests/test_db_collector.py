@@ -630,6 +630,69 @@ class TestDbAndCollector(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_sync_fetches_hr_when_raw_missing_and_reparse_computes_nocturnal_hr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                client = _FakeClient()
+                sleep_start_utc = dt.datetime(2026, 12, 20, 5, 0, tzinfo=dt.UTC)
+                sleep_end_utc = dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.UTC)
+                sleep_start_local = int((sleep_start_utc - dt.timedelta(hours=5)).timestamp() * 1000)
+                sleep_end_local = int((sleep_end_utc - dt.timedelta(hours=5)).timestamp() * 1000)
+
+                hr_vals = []
+                for i in range(210):
+                    hr_vals.append([int((sleep_start_utc + dt.timedelta(minutes=2 * i)).timestamp() * 1000), 50])
+                for i in range(200):
+                    hr_vals.append([int((sleep_end_utc + dt.timedelta(minutes=2 * i)).timestamp() * 1000), 65])
+
+                client.get_daily_sleep_summaries = lambda s, e: [  # type: ignore[method-assign]
+                    {
+                        "calendarDate": "2026-12-20",
+                        "sleepTimeSeconds": 25200,
+                        "sleepStartTimestampGMT": int(sleep_start_utc.timestamp() * 1000),
+                        "sleepStartTimestampLocal": sleep_start_local,
+                        "sleepEndTimestampGMT": int(sleep_end_utc.timestamp() * 1000),
+                        "sleepEndTimestampLocal": sleep_end_local,
+                    }
+                ]
+                hr_calls: list[str] = []
+
+                def _fake_hr(d: str) -> dict[str, Any]:
+                    hr_calls.append(d)
+                    return {
+                        "calendarDate": d,
+                        "restingHeartRate": 48,
+                        "startTimestampGMT": f"{d}T05:00:00.0",
+                        "startTimestampLocal": f"{d}T00:00:00.0",
+                        "heartRateValues": hr_vals if d == "2026-12-20" else [],
+                    }
+
+                client.get_daily_heart_rate = _fake_hr  # type: ignore[method-assign]
+
+                # First sync fetches 2026-12-20 HR even if resting_hr was already present in daily_summaries.
+                sync_window(conn, client, dt.date(2026, 12, 20), dt.date(2026, 12, 21))
+                row = conn.execute("SELECT hr_dip_pct, hr_nadir_ts, hr_nadir_offset_pct FROM daily_metrics WHERE date_iso = '2026-12-20'").fetchone()
+                self.assertEqual(row["hr_dip_pct"], 23.1)
+                self.assertIsNotNone(row["hr_nadir_ts"])
+                self.assertIsNotNone(row["hr_nadir_offset_pct"])
+
+                # Second sync does NOT refetch 2026-12-20 since raw_snapshots already has it.
+                hr_calls.clear()
+                sync_window(conn, client, dt.date(2026, 12, 20), dt.date(2026, 12, 21))
+                self.assertEqual(hr_calls, ["2026-12-21"])
+
+                # Clear derived columns and verify reparse_all_from_raw recomputes them.
+                conn.execute("UPDATE daily_metrics SET hr_dip_pct = NULL, hr_nadir_ts = NULL, hr_nadir_offset_pct = NULL")
+                conn.commit()
+                counts = reparse_all_from_raw(conn)
+                self.assertGreaterEqual(counts["daily_heart_rate"], 1)
+                row2 = conn.execute("SELECT hr_dip_pct FROM daily_metrics WHERE date_iso = '2026-12-20'").fetchone()
+                self.assertEqual(row2["hr_dip_pct"], 23.1)
+            finally:
+                conn.close()
+
     def test_client_wrapper_401_refresh_and_429_backoff(self) -> None:
         auth = _FakeAuth()
         inner = _FakeClient()

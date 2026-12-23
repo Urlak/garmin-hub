@@ -11,6 +11,7 @@ from typing import Any
 
 from garmin_personal_api.errors import HttpError
 
+from garmin_hub.analytics import compute_nocturnal_hr_metrics
 from garmin_hub.db import (
     USER_TZ_OFFSET_KEY,
     get_user_tz_offset_minutes,
@@ -557,29 +558,58 @@ def reparse_daily_summaries_from_raw(conn: sqlite3.Connection) -> int:
     return updated
 
 
+def _hr_metrics_for_day(
+    conn: sqlite3.Connection,
+    day: str,
+    hr_payload: Mapping[str, Any],
+    *,
+    fallback_tz_offset: int | None = None,
+) -> dict[str, Any]:
+    sleep_row = conn.execute(
+        "SELECT sleep_start_ts, sleep_end_ts FROM daily_metrics WHERE date_iso = ?",
+        (day,),
+    ).fetchone()
+    if sleep_row is None or sleep_row["sleep_start_ts"] is None or sleep_row["sleep_end_ts"] is None:
+        return {"hr_dip_pct": None, "hr_nadir_ts": None, "hr_nadir_offset_pct": None}
+    tz_offset = _extract_tz_offset_from_item(hr_payload)
+    if tz_offset is None:
+        tz_offset = fallback_tz_offset if fallback_tz_offset is not None else get_user_tz_offset_minutes(conn)
+    return compute_nocturnal_hr_metrics(
+        hr_payload.get("heartRateValues"),
+        sleep_row["sleep_start_ts"],
+        sleep_row["sleep_end_ts"],
+        tz_offset_minutes=tz_offset,
+        sleep_timestamps_are_local=True,
+    )
+
+
 def reparse_all_from_raw(conn: sqlite3.Connection) -> dict[str, int]:
-    """Re-apply daily, body battery, sleep, and HRV summary normalization over stored raw_snapshots offline."""
+    """Re-apply daily, body battery, sleep, HRV, and intraday HR normalization over stored raw_snapshots offline."""
     counts = {
         "daily_summaries": 0,
         "daily_body_battery": 0,
         "daily_sleep_summaries": 0,
         "daily_hrv_summaries": 0,
+        "daily_heart_rate": 0,
     }
     rows = conn.execute(
         """
-        SELECT endpoint, fetched_at, payload_json
+        SELECT endpoint, date_iso, fetched_at, payload_json
         FROM raw_snapshots
-        WHERE endpoint IN ('daily_summaries', 'daily_body_battery', 'daily_sleep_summaries', 'daily_hrv_summaries')
-        ORDER BY fetched_at ASC,
+        WHERE endpoint IN ('daily_summaries', 'daily_body_battery', 'daily_sleep_summaries', 'daily_hrv_summaries', 'daily_heart_rate')
+        ORDER BY
             CASE endpoint
                 WHEN 'daily_summaries' THEN 1
                 WHEN 'daily_body_battery' THEN 2
                 WHEN 'daily_sleep_summaries' THEN 3
                 WHEN 'daily_hrv_summaries' THEN 4
-                ELSE 5
-            END ASC
+                WHEN 'daily_heart_rate' THEN 5
+                ELSE 6
+            END ASC,
+            fetched_at ASC
         """
     ).fetchall()
+    hr_items: list[tuple[str, str, Mapping[str, Any]]] = []
     for row in rows:
         try:
             payload = json.loads(row["payload_json"])
@@ -628,9 +658,27 @@ def reparse_all_from_raw(conn: sqlite3.Connection) -> dict[str, int]:
                     continue
                 upsert_daily_metric(conn, day, _parse_hrv_summary_fields(item), fetched_at)
                 counts["daily_hrv_summaries"] += 1
+        elif endpoint == "daily_heart_rate" and isinstance(payload, Mapping):
+            day = str(payload.get("calendarDate") or row["date_iso"])[:10]
+            if _is_valid_iso_date(day):
+                hr_items.append((day, fetched_at, payload))
     detected_tz = detect_user_tz_offset_from_raw(conn)
     if detected_tz is not None:
         set_sync_state(conn, USER_TZ_OFFSET_KEY, str(detected_tz), _to_iso_z(_utc_now(None)))
+    for day, fetched_at, hr_payload in hr_items:
+        nocturnal = _hr_metrics_for_day(conn, day, hr_payload, fallback_tz_offset=detected_tz)
+        upsert_daily_metric(
+            conn,
+            day,
+            {
+                "resting_hr": _as_int(hr_payload.get("restingHeartRate")),
+                "min_hr": _as_int(hr_payload.get("minHeartRate")),
+                "max_hr": _as_int(hr_payload.get("maxHeartRate")),
+                **nocturnal,
+            },
+            fetched_at,
+        )
+        counts["daily_heart_rate"] += 1
     conn.commit()
     return counts
 
@@ -802,7 +850,7 @@ def sync_window(
         if core_ok == 0 and core_errors:
             raise RuntimeError(f"All core Garmin endpoints failed: {'; '.join(core_errors)}")
 
-        # Fill resting/min/max HR for end_date and any day inside the window still missing resting_hr.
+        # Fetch intraday HR for end_date, any day missing resting_hr, or days missing raw HR snapshot (for HR Dip %).
         window_days = [
             (start_date + dt.timedelta(days=offset)).isoformat()
             for offset in range((end_date - start_date).days + 1)
@@ -814,7 +862,18 @@ def sync_window(
                 (start_iso, end_iso),
             ).fetchall()
         }
-        hr_days_to_fetch = [day for day in window_days if day == end_iso or existing_rhr.get(day) is None]
+        existing_raw_hr = {
+            str(row["date_iso"])
+            for row in conn.execute(
+                "SELECT date_iso FROM raw_snapshots WHERE endpoint = 'daily_heart_rate' AND date_iso BETWEEN ? AND ?",
+                (start_iso, end_iso),
+            ).fetchall()
+        }
+        hr_days_to_fetch = [
+            day
+            for day in window_days
+            if day == end_iso or existing_rhr.get(day) is None or day not in existing_raw_hr
+        ]
         for day in hr_days_to_fetch:
             hr_payload = _run_endpoint(
                 "daily_heart_rate",
@@ -823,6 +882,12 @@ def sync_window(
             )
             if isinstance(hr_payload, Mapping):
                 _record_tz(str(hr_payload.get("calendarDate") or day), 4, hr_payload)
+                nocturnal = _hr_metrics_for_day(
+                    conn,
+                    day,
+                    hr_payload,
+                    fallback_tz_offset=latest_tz[2] if latest_tz is not None else None,
+                )
                 upsert_daily_metric(
                     conn,
                     day,
@@ -830,6 +895,7 @@ def sync_window(
                         "resting_hr": _as_int(hr_payload.get("restingHeartRate")),
                         "min_hr": _as_int(hr_payload.get("minHeartRate")),
                         "max_hr": _as_int(hr_payload.get("maxHeartRate")),
+                        **nocturnal,
                     },
                     fetched_at,
                 )

@@ -18,6 +18,7 @@ from garmin_hub.analytics import (
     compute_data_coverage,
     compute_daily_weight_ema_series,
     compute_health_signals,
+    compute_nocturnal_hr_metrics,
     compute_pmc,
     compute_readiness,
     compute_sleep_intelligence,
@@ -385,6 +386,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                     "body_battery_drained": 60,
                     "stress_rest_pct": 40.0,
                     "stress_high_pct": 12.0,
+                    "hr_dip_pct": 15.0,
                     "intensity_moderate_min": 20,
                     "intensity_vigorous_min": 10,
                     "intensity_goal_min": 150,
@@ -591,9 +593,9 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
 
         hs = compute_health_signals(daily_rows, today=today)
         self.assertEqual(hs["available_count"], 1)
-        self.assertEqual(hs["total_count"], 5)
+        self.assertEqual(hs["total_count"], 6)
         self.assertEqual(hs["status"], "ok")
-        self.assertEqual(hs["label"], "1/5 vitals normal")
+        self.assertEqual(hs["label"], "1/6 vitals normal")
         by_key = {s["key"]: s for s in hs["signals"]}
         self.assertEqual(by_key["resting_hr"]["status"], "ok")
         for key in ("hrv", "respiration", "spo2_breathing", "sleep_stress"):
@@ -866,6 +868,64 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(bb["days_counted"], 6)
         self.assertEqual(bb["by_type"]["SLEEP"]["total_impact"], 300)
         self.assertEqual(bb["by_type"]["ACTIVITY"]["total_impact"], -90)
+
+    def test_phase4_nocturnal_hr_dip_nadir_tz_and_spike_filter(self) -> None:
+        # Sleep window in UTC: 05:00 -> 13:00 (8h = 28800s).
+        # Local UTC-5 representation: 00:00 -> 08:00.
+        sleep_start_utc = dt.datetime(2026, 12, 22, 5, 0, tzinfo=dt.UTC)
+        sleep_end_utc = dt.datetime(2026, 12, 22, 13, 0, tzinfo=dt.UTC)
+        sleep_start_local_ms = int((sleep_start_utc - dt.timedelta(hours=5)).timestamp() * 1000)
+        sleep_end_local_ms = int((sleep_end_utc - dt.timedelta(hours=5)).timestamp() * 1000)
+
+        hr_values = []
+        # 240 sleep samples (every 2 min): steady 56 bpm, lowest sustained valley around 25% of sleep (07:00 UTC)
+        for i in range(240):
+            ts_ms = int((sleep_start_utc + dt.timedelta(minutes=2 * i)).timestamp() * 1000)
+            if 55 <= i <= 65:
+                bpm = 48
+            elif i == 180:
+                bpm = 35  # single sensor glitch — must be smoothed out by 5-point rolling median!
+            else:
+                bpm = 56
+            hr_values.append([ts_ms, bpm])
+        # 300 daytime samples (every 2 min): steady 70 bpm
+        for i in range(300):
+            ts_ms = int((sleep_end_utc + dt.timedelta(minutes=2 * i)).timestamp() * 1000)
+            hr_values.append([ts_ms, 70])
+
+        metrics = compute_nocturnal_hr_metrics(
+            hr_values,
+            sleep_start_local_ms,
+            sleep_end_local_ms,
+            tz_offset_minutes=-300,
+            sleep_timestamps_are_local=True,
+        )
+        # (70 - 56) / 70 * 100 = 20.0%
+        self.assertEqual(metrics["hr_dip_pct"], 20.0)
+        self.assertIsNotNone(metrics["hr_nadir_ts"])
+        # Nadir should land near the sustained 48 bpm valley (~25% into sleep), NOT the glitch at 75%!
+        self.assertGreaterEqual(metrics["hr_nadir_offset_pct"], 0.2)
+        self.assertLessEqual(metrics["hr_nadir_offset_pct"], 0.3)
+
+        # Partial morning today (< 120 daytime samples): nadir is populated, hr_dip_pct is None.
+        morning_only = hr_values[: 240 + 40]
+        partial = compute_nocturnal_hr_metrics(
+            morning_only,
+            sleep_start_local_ms,
+            sleep_end_local_ms,
+            tz_offset_minutes=-300,
+            sleep_timestamps_are_local=True,
+        )
+        self.assertIsNone(partial["hr_dip_pct"])
+        self.assertIsNotNone(partial["hr_nadir_offset_pct"])
+
+        # Health signal flags shallow dip < 10%.
+        hs = compute_health_signals(
+            [{"date_iso": "2026-12-22", "resting_hr": 52, "hr_dip_pct": 6.5}],
+            today=dt.date(2026, 12, 22),
+        )
+        hr_dip_sig = next(s for s in hs["signals"] if s["key"] == "hr_dip")
+        self.assertEqual(hr_dip_sig["status"], "flagged")
 
 
 if __name__ == "__main__":

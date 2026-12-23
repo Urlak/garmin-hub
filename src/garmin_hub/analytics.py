@@ -1118,12 +1118,89 @@ def compute_data_coverage(
     }
 
 
+def compute_nocturnal_hr_metrics(
+    hr_values: Any,
+    sleep_start_ts: Any,
+    sleep_end_ts: Any,
+    *,
+    tz_offset_minutes: int | None = None,
+    sleep_timestamps_are_local: bool = False,
+    min_sleep_samples: int = 30,
+    min_day_samples: int = 120,
+) -> dict[str, Any]:
+    """Compute nocturnal HR dip %, rolling-median HR nadir UTC epoch ms, and sleep offset (0..1)."""
+    empty: dict[str, Any] = {"hr_dip_pct": None, "hr_nadir_ts": None, "hr_nadir_offset_pct": None}
+    if not isinstance(hr_values, list):
+        return empty
+    start_s = _to_epoch_seconds(sleep_start_ts)
+    end_s = _to_epoch_seconds(sleep_end_ts)
+    if start_s is None or end_s is None or end_s <= start_s:
+        return empty
+
+    shift_ms = (tz_offset_minutes * 60_000) if (sleep_timestamps_are_local and tz_offset_minutes is not None) else 0
+    sleep_start_ms = start_s * 1000.0 - shift_ms
+    sleep_end_ms = end_s * 1000.0 - shift_ms
+    sleep_span_ms = sleep_end_ms - sleep_start_ms
+    if sleep_span_ms <= 0:
+        return empty
+
+    sleep_pts: list[tuple[float, float]] = []
+    day_pts: list[float] = []
+    for entry in hr_values:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        ts_val = _as_float(entry[0])
+        bpm = _as_float(entry[1])
+        if ts_val is None or bpm is None or not (30.0 <= bpm <= 220.0):
+            continue
+        ts_ms = ts_val * 1000.0 if abs(ts_val) < 1e11 else ts_val
+        if sleep_start_ms <= ts_ms <= sleep_end_ms:
+            sleep_pts.append((ts_ms, bpm))
+        else:
+            day_pts.append(bpm)
+
+    if len(sleep_pts) < min_sleep_samples:
+        return empty
+
+    sleep_pts.sort(key=lambda p: p[0])
+    bpms = [p[1] for p in sleep_pts]
+    n = len(bpms)
+    best_bpm: float | None = None
+    best_ts: float | None = None
+    for idx in range(n):
+        lo = max(0, idx - 2)
+        hi = min(n, idx + 3)
+        med = float(statistics.median(bpms[lo:hi]))
+        if best_bpm is None or med < best_bpm:
+            best_bpm = med
+            best_ts = sleep_pts[idx][0]
+
+    hr_nadir_ts = int(round(best_ts)) if best_ts is not None else None
+    hr_nadir_offset_pct: float | None = None
+    if best_ts is not None:
+        raw_offset = (best_ts - sleep_start_ms) / sleep_span_ms
+        hr_nadir_offset_pct = round(max(0.0, min(1.0, raw_offset)), 2)
+
+    hr_dip_pct: float | None = None
+    if len(day_pts) >= min_day_samples:
+        day_med = float(statistics.median(day_pts))
+        sleep_med = float(statistics.median(bpms))
+        if day_med > 0:
+            hr_dip_pct = round(((day_med - sleep_med) / day_med) * 100.0, 1)
+
+    return {
+        "hr_dip_pct": hr_dip_pct,
+        "hr_nadir_ts": hr_nadir_ts,
+        "hr_nadir_offset_pct": hr_nadir_offset_pct,
+    }
+
+
 def compute_health_signals(
     daily_rows: Sequence[Mapping[str, Any]],
     *,
     today: dt.date,
 ) -> dict[str, Any]:
-    """Exception-only 5-biomarker traffic light against 28d medians and Garmin HRV corridor."""
+    """Exception-only 6-biomarker traffic light against 28d medians and Garmin HRV corridor."""
     core_rows = sorted(
         (r for r in daily_rows if has_core_daily_metrics(r) and _parse_date(r.get("date_iso")) is not None),
         key=lambda r: str(r["date_iso"]),
@@ -1305,6 +1382,45 @@ def compute_health_signals(
             "baseline_low": 0.0,
             "baseline_high": 25.0,
             "note": sl_stress_note,
+        }
+    )
+
+    # 6. Nocturnal HR Dip % (optional: requires complete day + sleep HR series)
+    hr_dip = _as_float(latest.get("hr_dip_pct"))
+    if hr_dip is None:
+        # Late-sync/incomplete-today fallback: use most recent completed row with hr_dip_pct.
+        for row in reversed(core_rows):
+            cand = _as_float(row.get("hr_dip_pct"))
+            if cand is not None:
+                hr_dip = cand
+                break
+    hr_dip_base = _med("hr_dip_pct")
+    hr_dip_flag = bool(
+        hr_dip is not None
+        and (hr_dip < 10.0 or (hr_dip_base is not None and (hr_dip_base - hr_dip) >= 4.0))
+    )
+    hr_dip_status = "no_data" if hr_dip is None else ("flagged" if hr_dip_flag else "ok")
+    hr_dip_note = (
+        "Needs full-day HR and sleep window"
+        if hr_dip is None
+        else (
+            "Shallow overnight HR drop — incomplete recovery"
+            if hr_dip_flag
+            else "Healthy overnight heart rate drop"
+        )
+    )
+    signals.append(
+        {
+            "key": "hr_dip",
+            "label": "Nocturnal HR Dip",
+            "status": hr_dip_status,
+            "value": f"{hr_dip:.1f}%" if hr_dip is not None else "—",
+            "baseline": f"{hr_dip_base:.1f}%" if hr_dip_base is not None else ">= 10%",
+            "numeric_value": round(hr_dip, 1) if hr_dip is not None else None,
+            "baseline_value": hr_dip_base if hr_dip_base is not None else 10.0,
+            "baseline_low": 10.0,
+            "baseline_high": 25.0,
+            "note": hr_dip_note,
         }
     )
 
