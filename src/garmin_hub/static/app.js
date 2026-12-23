@@ -117,9 +117,9 @@ const METRIC_HELP = {
     why: 'A jump of +3 bpm or more often signals fatigue, dehydration, stress, or early illness.',
   },
   weight: {
-    what: 'Weigh-ins plotted with a smoothed trend line (EMA) so daily water swings don’t distract you.',
+    what: 'Weigh-ins plotted with a smoothed trend line (EMA) alongside your completed-day average daily burn.',
     healthy: 'Steady 0.25–0.75 kg/wk toward your goal is sustainable.',
-    why: 'The dashed Goal line shows how close your true trend is to target.',
+    why: 'Daily burn excludes incomplete today and low-wear days. Goal ETA shows when you’ll arrive at your current pace.',
   },
   vo2: {
     what: 'Estimated maximum oxygen uptake (ml/kg/min) during aerobic exercise.',
@@ -132,9 +132,9 @@ const METRIC_HELP = {
     why: 'Higher/balanced HRV means a rested nervous system; 2–3 nights below means ease off.',
   },
   load: {
-    what: 'Acute-to-Chronic Workload Ratio (ACWR): last 7 days of load divided by your 4-week weekly average.',
-    healthy: 'Green band 0.8–1.3 is the sweet spot for steady progress.',
-    why: 'Above 1.5 raises fatigue/injury risk; below 0.8 means fitness may slowly drift down.',
+    what: 'Training Form compares your 42-day Fitness against 7-day Fatigue to show morning Freshness before today’s workout. Switch to Load Ratio (ACWR) to see weekly load balance.',
+    healthy: 'Freshness −10 to +5 is optimal steady training; +5 or more is fresh; below −20 means fatigue is building. Load Ratio sweet spot is 0.8–1.3.',
+    why: 'Helps decide whether to push today or recover without guessing.',
   },
 };
 
@@ -144,16 +144,17 @@ const SIGNAL_HELP = {
   respiration: 'Average breathing rate per minute during sleep. A jump of +1.5 breaths/min above normal can point to fatigue, dry air, congestion, or early illness.',
   spo2_breathing: 'Lowest blood-oxygen reading overnight (Pulse Ox). Readings normally stay at or above 90%; occasional sensor dips happen, so watch if it repeats.',
   sleep_stress: 'Physiological stress measured overnight (0–100). Below 25 is calm recovery; higher values mean your body stayed revved up from late meals, alcohol, illness, or stress.',
+  hr_dip: 'How much your heart rate drops during sleep compared to daytime. A 10–20% drop is healthy; a shallow drop (<10%) often signals incomplete recovery, late meals, alcohol, or stress.',
 };
 
 const INSIGHT_CARD_HELP = {
   vitals: {
     title: 'How to read Health Signals',
-    text: 'Compares 5 key overnight recovery markers against your own 28-day norm. Flags highlight what shifted — use them together as an early fatigue or stress check, not a medical diagnosis.',
+    text: 'Compares key overnight recovery markers (including Overnight HR Drop) against your own 28-day norm. Flags highlight what shifted — use them together as an early fatigue or stress check, not a medical diagnosis.',
   },
   sleep: {
     title: 'How to read Sleep Intelligence',
-    text: '7d Sleep Balance adds up how far ahead or behind you are vs Garmin’s nightly Sleep Need (8h ≈ 1 night). Efficiency is % of time in bed actually asleep (85%+ is good). Weekend Shift shows how much your sleep midpoint drifts on weekends.',
+    text: '7d Sleep Balance adds up how far ahead or behind you are vs Garmin’s nightly Sleep Need (8h ≈ 1 night), plus why tonight’s target shifted and when your heart rate hit its overnight low. Efficiency is % of time in bed actually asleep (85%+ is good).',
   },
   fitness: {
     title: 'How to read Fitness Age',
@@ -251,6 +252,7 @@ function garminHub() {
     metric: 'steps',
     range: '7d',
     ranges: ['7d', '30d', '90d'],
+    loadChartMode: 'form',
     aiExpanded: false,
     signalsExpanded: false,
     spotlightHelpOpen: false,
@@ -592,6 +594,189 @@ function garminHub() {
       return parts.length ? parts.join(' · ') : '—';
     },
 
+    fmtRelativeEffort(a) {
+      if (!a || a.relative_effort === null || a.relative_effort === undefined) return '';
+      const val = Math.round(Number(a.relative_effort));
+      const tag = val < 50 ? 'Easy' : (val <= 110 ? 'Moderate' : 'Hard');
+      return `${val} (${tag})`;
+    },
+
+    fmtNetCalories(a) {
+      if (!a || a.net_active_kcal === null || a.net_active_kcal === undefined) return '';
+      return `${Math.round(Number(a.net_active_kcal)).toLocaleString()} net kcal`;
+    },
+
+    fmtGapDistance(a) {
+      if (!a || a.gap_distance_m === null || a.gap_distance_m === undefined) return '';
+      const raw = Number(a.distance_m || 0);
+      const gap = Number(a.gap_distance_m);
+      if (gap - raw < 50) return '';
+      return `${(gap / 1000).toFixed(2)} km flat-equiv.`;
+    },
+
+    fmtVam(a) {
+      if (!a || a.vam_m_per_h === null || a.vam_m_per_h === undefined) return '';
+      return `${Math.round(Number(a.vam_m_per_h))} m/h`;
+    },
+
+    fmtWatchStrength(a) {
+      const ws = a && a.watch_strength_summary;
+      if (!ws) return '';
+      const parts = [];
+      if (ws.total_sets !== null && ws.total_sets !== undefined) parts.push(`${ws.total_sets} sets`);
+      if (ws.total_reps !== null && ws.total_reps !== undefined) parts.push(`${ws.total_reps} reps`);
+      if (Array.isArray(ws.categories) && ws.categories.length > 0) {
+        const pretty = ws.categories.slice(0, 5).map((c) => this.formatActivityType(c.toLowerCase()));
+        if (ws.categories.length > 5) pretty.push(`+${ws.categories.length - 5} more`);
+        parts.push(pretty.join(', '));
+      }
+      return parts.join(' · ');
+    },
+
+    setLoadChartMode(mode) {
+      this.loadChartMode = mode === 'acwr' ? 'acwr' : 'form';
+      this.updateSpotlightState();
+      this.$nextTick(() => this.drawSpotlight(false));
+    },
+
+    formatFormStatus(status) {
+      const map = {
+        fresh: 'Fresh',
+        optimal: 'Optimal',
+        productive: 'Productive',
+        fatigued: 'Fatigued',
+        overreaching: 'Overreaching',
+        warming_up: 'Building',
+        insufficient_data: 'Building',
+      };
+      return map[status] || 'Building';
+    },
+
+    formatRampHint(pmc) {
+      if (!pmc || pmc.ramp_warning === null || pmc.ramp_warning === undefined) return '';
+      if (pmc.ramp_warning === 'high') return 'High jump';
+      if (pmc.ramp_warning === 'elevated') return 'Fast build';
+      return 'Steady';
+    },
+
+    formStatusTone(status) {
+      if (status === 'fresh' || status === 'optimal' || status === 'productive') return 'var(--success)';
+      if (status === 'fatigued') return 'var(--warning)';
+      if (status === 'overreaching') return 'var(--error)';
+      return 'var(--text-muted)';
+    },
+
+    formStatusNote(pmc) {
+      if (!pmc || pmc.tsb === null || pmc.tsb === undefined) {
+        return 'Needs at least 28 days of workout history to build your long-term fitness curve.';
+      }
+      const notes = {
+        fresh: 'Fresh: well rested and ready for a harder session or big day.',
+        optimal: 'Optimal: good balance of fitness and recovery for steady training.',
+        productive: 'Productive: healthy training load helping build fitness over time.',
+        fatigued: 'Fatigued: short-term tiredness is elevated — prioritize easy days or rest.',
+        overreaching: 'Overreaching: heavy fatigue accumulated — schedule recovery days.',
+      };
+      return notes[pmc.form_status] || 'Morning freshness reflects balance between 42-day fitness and 7-day fatigue.';
+    },
+
+    fmtWeightEta(w) {
+      if (!w || !w.goal_kg) return '—';
+      if (w.eta_status === 'reached') return 'Reached';
+      if (w.eta_status === 'stalled') return 'Stalled';
+      if (w.eta_status === 'moving_away') return 'Moving away';
+      if (w.eta_status === 'insufficient_data') return 'Need more weigh-ins';
+      if (w.eta_status === 'on_track' && w.eta_days !== null && w.eta_days !== undefined) {
+        if (w.eta_days <= 90) return `~${w.eta_days}d`;
+        if (w.eta_date) {
+          const dt = new Date(`${w.eta_date}T00:00:00`);
+          if (!Number.isNaN(dt.getTime())) {
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            return `~${months[dt.getMonth()]} ${dt.getFullYear()}`;
+          }
+        }
+        return `~${Math.round(w.eta_days / 7)} wk`;
+      }
+      return '—';
+    },
+
+    bbDriversSummary() {
+      const bb = this.insights.cardio_load && this.insights.cardio_load.bb_drivers_7d;
+      if (!bb || !bb.by_type) return [];
+      const labels = {
+        SLEEP: 'Sleep',
+        ACTIVITY: 'Workouts',
+        STRESS: 'Stress',
+        RECOVERY: 'Rest',
+        NAP: 'Naps',
+      };
+      const out = [];
+      for (const [key, stats] of Object.entries(bb.by_type)) {
+        if (!stats || stats.avg_impact === null || stats.avg_impact === undefined) continue;
+        const avg = Math.round(Number(stats.avg_impact));
+        const unit = key === 'SLEEP' ? '/night' : ' avg';
+        const sign = avg > 0 ? '+' : (avg < 0 ? '−' : '');
+        out.push({
+          label: labels[key] || this.formatActivityType(key.toLowerCase()),
+          text: `${sign}${Math.abs(avg)}${unit}`,
+          tone: avg > 0 ? 'var(--success)' : (avg < 0 ? 'var(--warning)' : 'var(--text-muted)'),
+        });
+      }
+      return out.slice(0, 4);
+    },
+
+    sleepNeedDriverChips() {
+      const si = this.insights.sleep_intelligence;
+      if (!si || !Array.isArray(si.sleep_need_drivers)) return [];
+      const map = {
+        hrv_dip: 'Lower HRV',
+        sleep_history_debt: 'Recent sleep debt',
+        sleep_low_quality: 'Restless recent sleep',
+        training_load: 'Recent training load',
+        nap_credit: 'Daytime nap credit',
+      };
+      return si.sleep_need_drivers.map((k) => map[k] || this.formatActivityType(String(k)));
+    },
+
+    sleepWeakChips() {
+      const si = this.insights.sleep_intelligence;
+      if (!si || !Array.isArray(si.weak_components)) return [];
+      const map = {
+        rem: 'REM sleep',
+        deep: 'Deep sleep',
+        light: 'Light sleep',
+        stress: 'Overnight stress',
+        restlessness: 'Restlessness',
+        awake_count: 'Awakenings',
+        duration: 'Sleep duration',
+      };
+      return si.weak_components.slice(0, 4).map((k) => map[k] || this.formatActivityType(String(k)));
+    },
+
+    latestHrNadirOffset() {
+      const t = this.today || {};
+      if (t.hr_nadir_offset_pct !== null && t.hr_nadir_offset_pct !== undefined) {
+        return Number(t.hr_nadir_offset_pct);
+      }
+      const last7 = (this.snapshot.series && Array.isArray(this.snapshot.series.last_7d))
+        ? this.snapshot.series.last_7d
+        : [];
+      for (let i = last7.length - 1; i >= 0; i -= 1) {
+        const v = last7[i] && last7[i].hr_nadir_offset_pct;
+        if (v !== null && v !== undefined) return Number(v);
+      }
+      return null;
+    },
+
+    fmtHrNadirTiming() {
+      const off = this.latestHrNadirOffset();
+      if (off === null || !Number.isFinite(off)) return '';
+      const pct = Math.round(off * 100);
+      if (off < 0.45) return `Lowest HR early in sleep (${pct}%) · strong recovery`;
+      if (off <= 0.7) return `Lowest HR mid-sleep (${pct}%) · normal`;
+      return `Lowest HR late in sleep (${pct}%) · delayed wind-down`;
+    },
+
     headerSubtitle() {
       const d = this.today.date_iso;
       return d ? `Latest · ${d}` : 'Personal API';
@@ -787,6 +972,8 @@ function garminHub() {
       const w = t.weight;
       const vo2 = t.vo2_max;
       const acwr = t.acwr || {};
+      const pmc = t.pmc || (this.insights && this.insights.pmc) || {};
+      const hasPmc = pmc.tsb !== null && pmc.tsb !== undefined;
       const hrvDelta = b.hrv_delta_pct;
 
       const pills = [
@@ -830,12 +1017,20 @@ function garminHub() {
         },
         {
           id: 'load',
-          label: 'Load Ratio',
-          value: acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—',
-          delta: this.formatAcwrStatus(acwr.status),
-          tone: acwr.status === 'optimal' ? 'var(--success)' : (acwr.status === 'elevated' || acwr.status === 'high' ? 'var(--warning)' : 'var(--text-muted)'),
+          label: hasPmc ? 'Training Form' : 'Load Ratio',
+          value: hasPmc
+            ? this.formatFormStatus(pmc.form_status)
+            : (acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—'),
+          delta: hasPmc
+            ? `Fitness ${pmc.ctl} · Freshness ${pmc.tsb > 0 ? '+' : ''}${pmc.tsb}`
+            : this.formatAcwrStatus(acwr.status),
+          tone: hasPmc
+            ? this.formStatusTone(pmc.form_status)
+            : (acwr.status === 'optimal' ? 'var(--success)' : (acwr.status === 'elevated' || acwr.status === 'high' ? 'var(--warning)' : 'var(--text-muted)')),
           color: 'var(--c-load)',
-          sparkline: this.buildSparklinePoints(last30.map((r) => r.acwr)),
+          sparkline: hasPmc
+            ? this.buildSparklinePoints(last30.map((r) => r.ctl))
+            : this.buildSparklinePoints(last30.map((r) => r.acwr)),
         },
       ];
       this.trendPills = this.isDomainAvailable('hrv')
@@ -929,7 +1124,10 @@ function garminHub() {
             ],
             stages,
             factors: [],
-            note: 'Hours slept per night vs your personal Sleep Need (dashed line).',
+            note: [
+              'Hours slept per night vs your personal Sleep Need (dashed line).',
+              this.fmtHrNadirTiming(),
+            ].filter(Boolean).join(' '),
           };
         }
         case 'active': {
@@ -1062,13 +1260,30 @@ function garminHub() {
             values: weightRows.map((r) => r.weight_kg),
             stats: [
               { label: 'Smoothed trend', value: w.ema_kg !== null && w.ema_kg !== undefined ? `${w.ema_kg.toFixed(1)} kg` : '—' },
-              { label: 'Weekly pace', value: w.weekly_rate_kg !== null && w.weekly_rate_kg !== undefined ? `${w.weekly_rate_kg > 0 ? '+' : ''}${w.weekly_rate_kg.toFixed(2)} kg/wk` : '—' },
-              { label: 'To goal', value: w.to_goal_kg !== null && w.to_goal_kg !== undefined ? (Math.abs(w.to_goal_kg) < 0.1 ? 'Reached' : `${Math.abs(w.to_goal_kg).toFixed(1)} kg`) : '—' },
-              { label: '30d change', value: w.delta_30d !== null && w.delta_30d !== undefined ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(2)} kg` : '—' },
+              {
+                label: 'Weekly pace',
+                value: w.weekly_rate_kg !== null && w.weekly_rate_kg !== undefined
+                  ? `${w.weekly_rate_kg > 0 ? '+' : ''}${w.weekly_rate_kg.toFixed(2)} kg/wk`
+                  : '—',
+              },
+              {
+                label: 'Daily burn (7d)',
+                value: w.tdee_7d_median ? `${Math.round(w.tdee_7d_median).toLocaleString()} kcal` : '—',
+              },
+              {
+                label: 'Goal ETA',
+                value: this.fmtWeightEta(w),
+              },
             ],
             stages: [],
             factors: [],
-            note: 'Dots show weigh-ins, solid line shows your smoothed trend, dashed line marks your target goal.',
+            note: [
+              'Dots show weigh-ins, solid line shows your smoothed trend, dashed line marks your target goal.',
+              w.tdee_7d_median ? `Daily burn averages ${w.tdee_days_7d || 7} completed full day(s) only.` : '',
+              w.implied_daily_kcal_delta !== null && w.implied_daily_kcal_delta !== undefined
+                ? `Implied balance: ${w.implied_daily_kcal_delta > 0 ? '+' : ''}${w.implied_daily_kcal_delta} kcal/day.`
+                : '',
+            ].filter(Boolean).join(' '),
           };
         }
         case 'vo2': {
@@ -1130,6 +1345,46 @@ function garminHub() {
         }
         case 'load': {
           const acwr = t.acwr || {};
+          const pmc = t.pmc || (this.insights && this.insights.pmc) || {};
+          const hasPmcHistory = (pmc.ctl !== null && pmc.ctl !== undefined) || (pmc.atl !== null && pmc.atl !== undefined);
+          if (this.loadChartMode !== 'acwr' && hasPmcHistory) {
+            const rampHint = this.formatRampHint(pmc);
+            const rampText = pmc.ramp_rate_7d !== null && pmc.ramp_rate_7d !== undefined
+              ? `${pmc.ramp_rate_7d > 0 ? '+' : ''}${pmc.ramp_rate_7d}/wk${rampHint ? ' (' + rampHint + ')' : ''}`
+              : '—';
+            const freshnessText = pmc.tsb !== null && pmc.tsb !== undefined
+              ? `${pmc.tsb > 0 ? '+' : ''}${pmc.tsb}`
+              : '—';
+            const hasCtl = pmc.ctl !== null && pmc.ctl !== undefined;
+            const ctlSeries = makeSeries((r) => r.ctl);
+            const atlSeries = makeSeries((r) => r.atl);
+            return {
+              title: 'Training Form',
+              latest: this.formatFormStatus(pmc.form_status),
+              badge: pmc.tsb !== null && pmc.tsb !== undefined ? `Freshness ${freshnessText}` : 'Warming up',
+              badgeColor: this.formStatusTone(pmc.form_status),
+              type: 'line',
+              colorVar: '--c-load',
+              secondarySeries: hasCtl ? atlSeries : null,
+              secondaryLabel: 'Fatigue (7d)',
+              secondaryColor: cssVar('--warning') || '#f5b942',
+              legend: hasCtl
+                ? 'Solid line: Fitness (42d) · Dashed line: Fatigue (7d) · Freshness is morning form before today’s workout'
+                : 'Fatigue (7d) curve building until 28 days of history are available',
+              labels,
+              values: hasCtl ? ctlSeries : atlSeries,
+              emptyMessage: 'Needs at least 7 days of activity history to build Training Form.',
+              stats: [
+                { label: 'Fitness (42d)', value: hasCtl ? String(pmc.ctl) : '—' },
+                { label: 'Fatigue (7d)', value: pmc.atl !== null && pmc.atl !== undefined ? String(pmc.atl) : '—' },
+                { label: 'Freshness', value: freshnessText },
+                { label: 'Weekly build', value: rampText },
+              ],
+              stages: [],
+              factors: [],
+              note: this.formStatusNote(pmc),
+            };
+          }
           const insufficient = !acwr.status || acwr.status === 'insufficient_data';
           return {
             title: 'Load Ratio (ACWR)',
@@ -1322,6 +1577,23 @@ function garminHub() {
             pointRadius: 0,
             pointHoverRadius: 3.5,
             pointBackgroundColor: accent,
+          });
+        }
+        if (Array.isArray(cfg.secondarySeries) && cfg.secondarySeries.some((v) => v !== null && v !== undefined)) {
+          datasets.push({
+            type: 'line',
+            label: cfg.secondaryLabel || 'Fatigue',
+            order: 0,
+            data: cfg.secondarySeries,
+            borderColor: cfg.secondaryColor || '#f5b942',
+            borderWidth: 2,
+            borderDash: [5, 4],
+            fill: false,
+            tension: 0.3,
+            spanGaps: true,
+            pointRadius: 0,
+            pointHoverRadius: 3.5,
+            pointBackgroundColor: cfg.secondaryColor || '#f5b942',
           });
         }
         const cardBg = cssVar('--card') || '#161822';
@@ -1594,6 +1866,8 @@ function garminHub() {
       if (si.sleep_avg_stress !== null && si.sleep_avg_stress !== undefined) parts.push(`Overnight stress ${Math.round(si.sleep_avg_stress)}`);
       if (si.awake_count !== null && si.awake_count !== undefined) parts.push(`${si.awake_count} brief awakenings`);
       if (si.nap_min > 0) parts.push(`Nap ${this.fmtMinutesHM(si.nap_min)}`);
+      const nadir = this.fmtHrNadirTiming();
+      if (nadir) parts.push(nadir);
       return parts.length ? parts.join(' · ') : 'Compares last 7 nights against your personal Sleep Need.';
     },
 
@@ -1605,6 +1879,7 @@ function garminHub() {
         respiration: 'Breathing Rate',
         spo2_breathing: 'Overnight Oxygen (SpO2)',
         sleep_stress: 'Overnight Stress',
+        hr_dip: 'Overnight HR Drop',
       };
       return map[sig.key] || sig.label || sig.key;
     },
@@ -1613,6 +1888,7 @@ function garminHub() {
       if (!sig || sig.status === 'no_data') return 'No data';
       if (sig.status !== 'flagged') return 'Normal';
       if (sig.key === 'hrv') return 'Below normal';
+      if (sig.key === 'hr_dip') return 'Shallow drop';
       if (sig.key === 'spo2_breathing') return 'Low dip';
       return 'Elevated';
     },
@@ -1783,6 +2059,7 @@ function garminHub() {
         respiration: 'Breathing',
         spo2_breathing: 'SpO2',
         sleep_stress: 'Stress',
+        hr_dip: 'HR Dip',
       };
       const flaggedNames = hs && Array.isArray(hs.signals)
         ? hs.signals.filter((s) => s.status === 'flagged').map((s) => shortName[s.key] || s.label)

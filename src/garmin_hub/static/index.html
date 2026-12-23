@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=5" />
+  <link rel="stylesheet" href="/static/app.css?v=6" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=6" defer></script>
+  <script src="/static/app.js?v=7" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -142,6 +142,10 @@
             <div><strong>Healthy range:</strong> <span x-text="metricHelp(metric) ? metricHelp(metric).healthy : ''"></span></div>
             <div><strong>Why it matters:</strong> <span x-text="metricHelp(metric) ? metricHelp(metric).why : ''"></span></div>
           </div>
+          <div class="sub-toggle" x-show="metric === 'load'" role="group" aria-label="Load chart view">
+            <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'form' }" @click="setLoadChartMode('form')">Form</button>
+            <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">ACWR</button>
+          </div>
           <div class="chart-legend" x-show="spotlight.legend" x-text="spotlight.legend"></div>
           <div class="chart-wrap">
             <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasMobile"></canvas>
@@ -154,6 +158,14 @@
                 <div class="stat-val" x-text="st.value"></div>
               </div>
             </template>
+          </div>
+          <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
+            <div class="section-eyebrow">7d energy drivers</div>
+            <div class="chip-row">
+              <template x-for="dr in bbDriversSummary()" :key="'mbb-' + dr.label">
+                <span class="driver-chip tabular-nums"><span x-text="dr.label"></span> <strong :style="{ color: dr.tone }" x-text="dr.text"></strong></span>
+              </template>
+            </div>
           </div>
           <div class="stages-wrap" x-show="spotlight.stages.length > 0">
             <div class="section-eyebrow">Last night's sleep stages</div>
@@ -272,6 +284,10 @@
           <div><strong>Healthy range:</strong> <span x-text="metricHelp(metric) ? metricHelp(metric).healthy : ''"></span></div>
           <div><strong>Why it matters:</strong> <span x-text="metricHelp(metric) ? metricHelp(metric).why : ''"></span></div>
         </div>
+        <div class="sub-toggle" x-show="metric === 'load'" role="group" aria-label="Load chart view">
+          <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'form' }" @click="setLoadChartMode('form')">Form</button>
+          <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">ACWR</button>
+        </div>
         <div class="chart-legend" x-show="spotlight.legend" x-text="spotlight.legend"></div>
         <div class="chart-wrap">
           <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasDesktop"></canvas>
@@ -284,6 +300,14 @@
               <div class="stat-val" x-text="st.value"></div>
             </div>
           </template>
+        </div>
+        <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
+          <div class="section-eyebrow">7d energy drivers</div>
+          <div class="chip-row">
+            <template x-for="dr in bbDriversSummary()" :key="'dbb-' + dr.label">
+              <span class="driver-chip tabular-nums"><span x-text="dr.label"></span> <strong :style="{ color: dr.tone }" x-text="dr.text"></strong></span>
+            </template>
+          </div>
         </div>
         <div class="stages-wrap" x-show="spotlight.stages.length > 0">
           <div class="section-eyebrow">Last night's sleep stages</div>
@@ -419,6 +443,26 @@
               <div class="meta-label">Est. sweat</div>
               <div class="stat-val" x-text="a.water_ml ? a.water_ml + ' ml' : '—'"></div>
             </div>
+            <div x-show="fmtRelativeEffort(a)">
+              <div class="meta-label">Effort score</div>
+              <div class="stat-val" x-text="fmtRelativeEffort(a)"></div>
+            </div>
+            <div x-show="fmtNetCalories(a)">
+              <div class="meta-label">Net workout kcal</div>
+              <div class="stat-val" x-text="fmtNetCalories(a)"></div>
+            </div>
+            <div x-show="fmtGapDistance(a)">
+              <div class="meta-label">Flat-equiv. dist.</div>
+              <div class="stat-val" x-text="fmtGapDistance(a)"></div>
+            </div>
+            <div x-show="fmtVam(a)">
+              <div class="meta-label">Climb rate</div>
+              <div class="stat-val" x-text="fmtVam(a)"></div>
+            </div>
+            <div class="strength-est-row" style="grid-column:1 / -1;" x-show="fmtWatchStrength(a)">
+              <div class="meta-label">Watch estimate (approximate on gym machines)</div>
+              <div class="stat-val" x-text="fmtWatchStrength(a)"></div>
+            </div>
             <div style="grid-column:1 / -1;" x-show="a.hr_zones && a.hr_zones.length > 0">
               <div class="meta-label">HR zones (Z1–Z5)</div>
               <div class="stat-val" x-text="activityZonesText(a)"></div>
@@ -529,7 +573,7 @@
             </div>
             <span class="badge-chip" :style="signalStatusStyle(insights.health_signals)" x-text="insights.health_signals ? insights.health_signals.label : 'All vitals normal'"></span>
           </div>
-          <button class="detail-toggle-btn" @click="showAllVitals = !showAllVitals" x-text="showAllVitals ? 'Flagged only' : 'Show all 5'"></button>
+          <button class="detail-toggle-btn" @click="showAllVitals = !showAllVitals" x-text="showAllVitals ? 'Flagged only' : 'Show all ' + ((insights.health_signals && insights.health_signals.total_count) || 6)"></button>
         </div>
         <div class="help-box" x-show="insightHelpOpen && insightCardHelp('vitals')">
           <strong x-text="insightCardHelp('vitals').title"></strong>
@@ -586,6 +630,24 @@
           <div>
             <div class="meta-label">Weekend Shift</div>
             <div class="stat-val" x-text="weekendShiftLabel()"></div>
+          </div>
+        </div>
+        <div class="stale-note" x-show="insights.sleep_intelligence && insights.sleep_intelligence.is_stale_sleep"
+             x-text="'Showing last synced night · ' + (insights.sleep_intelligence.as_of_date || '')"></div>
+        <div class="driver-strip" x-show="sleepNeedDriverChips().length > 0">
+          <div class="brief-section-label">Why tonight's need changed</div>
+          <div class="chip-row">
+            <template x-for="chip in sleepNeedDriverChips()" :key="'snd-' + chip">
+              <span class="driver-chip" x-text="chip"></span>
+            </template>
+          </div>
+        </div>
+        <div class="driver-strip" x-show="sleepWeakChips().length > 0">
+          <div class="brief-section-label">What lowered sleep quality</div>
+          <div class="chip-row">
+            <template x-for="chip in sleepWeakChips()" :key="'swc-' + chip">
+              <span class="driver-chip warn-chip" x-text="chip"></span>
+            </template>
           </div>
         </div>
         <p class="spotlight-note" x-text="sleepIntelNote()"></p>
@@ -678,6 +740,14 @@
           <div>
             <div class="meta-label" x-text="weeklyOrStreakTitle()"></div>
             <div class="stat-val" x-text="weeklyActiveOrStreakLabel()"></div>
+          </div>
+        </div>
+        <div class="driver-strip" x-show="bbDriversSummary().length > 0">
+          <div class="brief-section-label">7-day Energy Drivers (Body Battery)</div>
+          <div class="chip-row">
+            <template x-for="dr in bbDriversSummary()" :key="'cbb-' + dr.label">
+              <span class="driver-chip tabular-nums"><span x-text="dr.label"></span> <strong :style="{ color: dr.tone }" x-text="dr.text"></strong></span>
+            </template>
           </div>
         </div>
       </article>
