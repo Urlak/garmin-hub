@@ -149,7 +149,7 @@ const SIGNAL_HELP = {
 
 const INSIGHT_CARD_HELP = {
   vitals: {
-    title: 'How to read Health Signals',
+    title: 'How to read Vitals',
     text: 'Compares key overnight recovery markers (including Overnight HR Drop) against your own 28-day norm. Flags highlight what shifted — use them together as an early fatigue or stress check, not a medical diagnosis.',
   },
   sleep: {
@@ -259,8 +259,6 @@ function garminHub() {
     insightHelpOpen: false,
     openSignalHelp: {},
     insightSection: 'vitals',
-    showAllVitals: false,
-    briefDetailsOpen: false,
     reasonsOpen: false,
     briefHistoryOpen: false,
     expandedBriefId: null,
@@ -518,7 +516,7 @@ function garminHub() {
 
     async loadBriefs() {
       try {
-        const resp = await fetch('/api/briefs?limit=14', { cache: 'no-store' });
+        const resp = await fetch('/api/briefs?limit=30', { cache: 'no-store' });
         if (!resp.ok) return;
         const data = await resp.json();
         this.briefs = data.briefs || [];
@@ -2331,10 +2329,19 @@ function garminHub() {
       return 'Elevated';
     },
 
+    isSevereSignal(sig) {
+      if (!sig || sig.status !== 'flagged') return false;
+      if (sig.key !== 'spo2_breathing') return false;
+      const isSevere = sig.numeric_value !== null && sig.numeric_value !== undefined && Number(sig.numeric_value) < 80;
+      const isRepeated = Number(sig.dips_7d || 0) >= 2;
+      const isDisruption = typeof sig.note === 'string' && sig.note.startsWith('Breathing disruption:');
+      return isSevere || isRepeated || isDisruption;
+    },
+
     signalBadgeStyle(sig) {
       if (!sig || sig.status === 'no_data') return 'background:rgba(148,163,184,0.16);color:var(--text-muted);';
       if (sig.status !== 'flagged') return 'background:rgba(45,212,143,0.16);color:var(--success);';
-      if (sig.key === 'spo2_breathing') return 'background:rgba(244,91,105,0.16);color:var(--error);';
+      if (this.isSevereSignal(sig)) return 'background:rgba(244,91,105,0.16);color:var(--error);';
       return 'background:rgba(245,185,66,0.16);color:var(--warning);';
     },
 
@@ -2368,12 +2375,148 @@ function garminHub() {
       return 'var(--text)';
     },
 
-    fmtLeverValue(lv) {
-      const cur = lv.value !== null && lv.value !== undefined ? String(lv.value) : '—';
-      if (lv.target_value !== null && lv.target_value !== undefined) {
-        return `${cur} → ${lv.target_value}`;
+    fitnessAgeScale() {
+      const fa = this.insights && this.insights.fitness_age;
+      if (!fa || fa.fitness_age === null || fa.fitness_age === undefined) return null;
+      const real = fa.chronological_age !== null && fa.chronological_age !== undefined ? Number(fa.chronological_age) : null;
+      const cur = Number(fa.fitness_age);
+      const ach = fa.achievable_fitness_age !== null && fa.achievable_fitness_age !== undefined ? Number(fa.achievable_fitness_age) : null;
+      if (real === null || ach === null || real <= ach) return null;
+      const span = real - ach;
+      const markerPct = Math.max(0, Math.min(100, ((real - cur) / span) * 100));
+      const diff = cur - real;
+      const deltaLabel = Math.abs(diff) < 0.1
+        ? 'Matches age'
+        : `${diff < 0 ? '−' : '+'}${Math.abs(diff).toFixed(1)} yr`;
+      const potLeft = Math.max(0, cur - ach);
+      return {
+        realAge: real.toFixed(0),
+        currentAge: cur.toFixed(1),
+        achievableAge: ach.toFixed(1),
+        markerPct: Math.round(markerPct),
+        deltaLabel,
+        deltaColor: diff <= -0.1 ? 'var(--success)' : (diff >= 0.1 ? 'var(--warning)' : 'var(--text-muted)'),
+        potentialLeft: potLeft >= 0.1 ? `${potLeft.toFixed(1)} yrs potential left` : 'At best possible',
+      };
+    },
+
+    fitnessAgeCards() {
+      const fa = this.insights && this.insights.fitness_age;
+      if (!fa || !Array.isArray(fa.levers)) return { cards: [], onTarget: [] };
+      const curAge = fa.fitness_age !== null && fa.fitness_age !== undefined ? Number(fa.fitness_age) : null;
+      const byKey = new Map(fa.levers.map((lv) => [lv.key, lv]));
+      const usedKeys = new Set();
+      const cards = [];
+
+      const gainLabel = (potAge) => {
+        if (curAge === null || potAge === null || potAge === undefined) return '';
+        const diff = curAge - Number(potAge);
+        return diff > 0.05 ? `−${diff.toFixed(1)} yrs` : '';
+      };
+
+      const bmi = byKey.get('bmi');
+      if (bmi && bmi.target_value !== null && bmi.target_value !== undefined) {
+        usedKeys.add('bmi');
+        const curBmi = bmi.value !== null && bmi.value !== undefined ? Number(bmi.value) : null;
+        const tgtBmi = Number(bmi.target_value);
+        const pct = curBmi && curBmi > tgtBmi
+          ? Math.max(6, Math.min(100, Math.round((tgtBmi / curBmi) * 100)))
+          : 100;
+        const curWeight = this.today && this.today.weight && this.today.weight.value
+          ? Number(this.today.weight.value)
+          : null;
+        const targetKg = curWeight && curBmi && curBmi > 0
+          ? Math.round(curWeight * (tgtBmi / curBmi) * 10) / 10
+          : null;
+        cards.push({
+          key: 'bmi',
+          title: 'Body composition (BMI)',
+          badge: gainLabel(bmi.potential_age),
+          sub: targetKg ? `Garmin model target: ~${targetKg.toFixed(1)} kg` : 'Garmin model target',
+          bars: [
+            {
+              label: 'BMI',
+              text: `${curBmi !== null ? curBmi.toFixed(1) : '—'} → ${tgtBmi.toFixed(1)}`,
+              pct,
+            },
+          ],
+        });
       }
-      return cur;
+
+      const vigMin = byKey.get('vigorousMinutesAvg');
+      const vigDays = byKey.get('vigorousDaysAvg');
+      const hasVigMin = Boolean(vigMin && vigMin.target_value !== null && vigMin.target_value !== undefined);
+      const hasVigDays = Boolean(vigDays && vigDays.target_value !== null && vigDays.target_value !== undefined);
+      if (hasVigMin || hasVigDays) {
+        const bars = [];
+        let bestPot = null;
+        let numWeeks = null;
+        if (hasVigMin) {
+          usedKeys.add('vigorousMinutesAvg');
+          const v = Number(vigMin.value || 0);
+          const t = Number(vigMin.target_value || 1);
+          bars.push({
+            label: 'Minutes / wk',
+            text: `${Math.round(v)} / ${Math.round(t)} min`,
+            pct: Math.max(0, Math.min(100, Math.round((v / t) * 100))),
+          });
+          if (vigMin.potential_age !== null && vigMin.potential_age !== undefined) {
+            bestPot = bestPot === null ? Number(vigMin.potential_age) : Math.min(bestPot, Number(vigMin.potential_age));
+          }
+          if (vigMin.num_weeks) numWeeks = vigMin.num_weeks;
+        }
+        if (hasVigDays) {
+          usedKeys.add('vigorousDaysAvg');
+          const v = Number(vigDays.value || 0);
+          const t = Number(vigDays.target_value || 1);
+          const vTxt = Number.isInteger(v) ? String(v) : v.toFixed(1);
+          const tTxt = Number.isInteger(t) ? String(t) : t.toFixed(1);
+          bars.push({
+            label: 'Days / wk',
+            text: `${vTxt} / ${tTxt} days`,
+            pct: Math.max(0, Math.min(100, Math.round((v / t) * 100))),
+          });
+          if (vigDays.potential_age !== null && vigDays.potential_age !== undefined) {
+            bestPot = bestPot === null ? Number(vigDays.potential_age) : Math.min(bestPot, Number(vigDays.potential_age));
+          }
+          if (!numWeeks && vigDays.num_weeks) numWeeks = vigDays.num_weeks;
+        }
+        cards.push({
+          key: 'vigorous',
+          title: 'Vigorous activity',
+          badge: gainLabel(bestPot),
+          sub: numWeeks ? `${numWeeks}w avg` : 'Recent avg',
+          bars,
+        });
+      }
+
+      const onTarget = [];
+      for (const lv of fa.levers) {
+        if (usedKeys.has(lv.key)) continue;
+        if (lv.target_value === null || lv.target_value === undefined) {
+          const valSuffix = lv.value !== null && lv.value !== undefined
+            ? (lv.key === 'rhr' ? ` (${Math.round(lv.value)} bpm)` : ` (${lv.value})`)
+            : '';
+          onTarget.push(`${lv.label} ✓${valSuffix}`);
+        } else {
+          const v = lv.value !== null && lv.value !== undefined ? Number(lv.value) : 0;
+          const t = Number(lv.target_value || 1);
+          cards.push({
+            key: lv.key,
+            title: lv.label,
+            badge: gainLabel(lv.potential_age),
+            sub: '',
+            bars: [
+              {
+                label: lv.label,
+                text: `${lv.value ?? '—'} → ${lv.target_value}`,
+                pct: t > 0 ? Math.max(0, Math.min(100, Math.round((v / t) * 100))) : 0,
+              },
+            ],
+          });
+        }
+      }
+      return { cards, onTarget };
     },
 
     zoneMixSummary() {
@@ -2413,8 +2556,56 @@ function garminHub() {
       return this.briefs.length > 0 ? this.briefs[0] : null;
     },
 
-    olderBriefs() {
-      return this.briefs.length > 1 ? this.briefs.slice(1) : [];
+    _localDateKey(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    },
+
+    formatShortDate(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(5, 10);
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      return `${months[d.getMonth()]} ${d.getDate()}`;
+    },
+
+    dailyBriefMetricsText(dateKey) {
+      const rows = (this.snapshot && this.snapshot.series && Array.isArray(this.snapshot.series.last_30d))
+        ? this.snapshot.series.last_30d
+        : [];
+      const row = rows.find((r) => r && r.date_iso === dateKey);
+      if (!row) return '';
+      const parts = [];
+      if (row.sleep_seconds) parts.push(this.fmtDuration(row.sleep_seconds));
+      if (row.hrv_last_night !== null && row.hrv_last_night !== undefined) {
+        parts.push(`HRV ${Math.round(row.hrv_last_night)}`);
+      }
+      if (row.resting_hr !== null && row.resting_hr !== undefined && parts.length < 2) {
+        parts.push(`RHR ${Math.round(row.resting_hr)}`);
+      }
+      return parts.join(' · ');
+    },
+
+    dailyBriefHistory() {
+      const latest = this.latestBrief();
+      const latestDay = latest ? this._localDateKey(latest.created_at) : '';
+      const seenDays = new Set();
+      const out = [];
+      for (const b of this.briefs) {
+        const dayKey = this._localDateKey(b.created_at);
+        if (!dayKey || dayKey === latestDay || seenDays.has(dayKey)) continue;
+        seenDays.add(dayKey);
+        out.push({
+          ...b,
+          dayKey,
+          shortDate: this.formatShortDate(b.created_at),
+          dayMetrics: this.dailyBriefMetricsText(dayKey),
+        });
+      }
+      return out;
     },
 
     fmtBriefMeta(b) {
@@ -2430,33 +2621,6 @@ function garminHub() {
         parts.push(`${b.latency_ms}ms`);
       }
       return parts.filter(Boolean).join(' · ');
-    },
-
-    briefFactPills() {
-      const t = this.today || {};
-      const candidates = [];
-      if (t.sleep_seconds !== null && t.sleep_seconds !== undefined) {
-        candidates.push({ label: "Last night's sleep", value: this.fmtDuration(t.sleep_seconds) });
-      }
-      if (t.hrv_last_night !== null && t.hrv_last_night !== undefined) {
-        candidates.push({ label: 'HRV', value: `${Math.round(t.hrv_last_night)} ms` });
-      }
-      if (t.body_battery_latest !== null && t.body_battery_latest !== undefined) {
-        candidates.push({ label: 'Body Battery', value: `${this.fmtInt(t.body_battery_latest)} now` });
-      }
-      if (t.resting_hr !== null && t.resting_hr !== undefined) {
-        candidates.push({ label: 'Resting HR', value: `${this.fmtInt(t.resting_hr)} bpm` });
-      }
-      if (t.steps !== null && t.steps !== undefined) {
-        candidates.push({ label: 'Steps', value: this.fmtInt(t.steps) });
-      }
-      if (t.active_minutes !== null && t.active_minutes !== undefined) {
-        candidates.push({ label: 'Active min', value: `${this.fmtInt(t.active_minutes)}m` });
-      }
-      if (t.stress_avg !== null && t.stress_avg !== undefined) {
-        candidates.push({ label: 'Stress', value: this.fmtInt(t.stress_avg) });
-      }
-      return candidates.slice(0, 3);
     },
 
     cardioTotalLabel() {
@@ -2536,7 +2700,7 @@ function garminHub() {
         } else if (anomalyCount === 2 || (anomalyCount >= 1 && availableSignals <= 2)) {
           vitalsVal = 'Watch';
         } else if (anomalyCount === 1) {
-          vitalsVal = '1 watch';
+          vitalsVal = '1 flag';
         } else {
           vitalsVal = 'Normal';
         }
@@ -2631,14 +2795,8 @@ function garminHub() {
     visibleVitals() {
       const hs = this.insights.health_signals;
       if (!hs || !Array.isArray(hs.signals)) return [];
-      if (this.showAllVitals) return hs.signals;
-      return hs.signals.filter((s) => s.status === 'flagged');
-    },
-
-    actionableLevers() {
-      const fa = this.insights.fitness_age;
-      if (!fa || !Array.isArray(fa.levers)) return [];
-      return fa.levers.filter((lv) => lv.target_value !== null && lv.target_value !== undefined);
+      const rank = { flagged: 0, ok: 1, no_data: 2 };
+      return [...hs.signals].sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
     },
 
     aerobicTrendLabel() {

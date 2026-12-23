@@ -999,6 +999,15 @@ button {
   background: rgba(245, 185, 66, 0.06);
 }
 
+.signal-card-row.is-severe {
+  border-color: rgba(244, 91, 105, 0.55);
+  background: rgba(244, 91, 105, 0.07);
+}
+
+.signal-card-row.is-muted {
+  opacity: 0.78;
+}
+
 .signal-top {
   display: flex;
   align-items: center;
@@ -1014,7 +1023,7 @@ button {
 }
 
 .signal-value {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 700;
   line-height: 1.2;
 }
@@ -1742,4 +1751,104 @@ button {
   font-size: 13.5px;
   line-height: 1.45;
   color: var(--text);
+}
+
+/* Insights tab: Fitness Age scale, grouped lever bars, Brief history chevron */
+.fit-age-scale {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px 0 4px;
+}
+
+.fit-age-track-wrap {
+  position: relative;
+}
+
+.fit-age-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.fit-age-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.65), var(--success));
+}
+
+.fit-age-marker {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--success);
+  border: 2.5px solid var(--card);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+.fit-age-marker-label {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.gain-badge {
+  background: rgba(45, 212, 143, 0.16);
+  color: var(--success);
+}
+
+.lever-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.lever-bar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lever-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.lever-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+.on-target-strip {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.history-chevron {
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+.history-metrics {
+  display: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+@media (min-width: 640px) {
+  .history-metrics {
+    display: inline;
+  }
 }

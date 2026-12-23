@@ -398,10 +398,32 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         hs = compute_health_signals(rows, today=today)
         self.assertEqual(hs["status"], "alert")
         self.assertEqual(hs["anomaly_count"], 5)
+        spo2_sig = {s["key"]: s for s in hs["signals"]}["spo2_breathing"]
+        self.assertEqual(spo2_sig["dips_7d"], 1)
+        self.assertEqual(spo2_sig["nights_7d"], 7)
         for sig in hs["signals"]:
             self.assertIn("numeric_value", sig)
             self.assertIn("baseline_value", sig)
             self.assertIsNotNone(sig["numeric_value"])
+
+        # Single flag with >2 available signals -> watch status + "1 flag · N normal".
+        single_flag_rows = [dict(r) for r in rows]
+        for r in single_flag_rows:
+            if r["date_iso"] == today.isoformat():
+                r["resting_hr"] = 52
+                r["hrv_last_night"] = 62.0
+                r["respiration_avg"] = 14.0
+                r["sleep_avg_stress"] = 16.0
+                r["breathing_disruption"] = "NONE"
+                r["spo2_avg"] = 96.0
+                r["spo2_min"] = 86
+        hs_single = compute_health_signals(single_flag_rows, today=today)
+        self.assertEqual(hs_single["anomaly_count"], 1)
+        self.assertEqual(hs_single["status"], "watch")
+        self.assertEqual(hs_single["label"], "1 flag · 5 normal")
+        sf_spo2 = {s["key"]: s for s in hs_single["signals"]}["spo2_breathing"]
+        self.assertEqual(sf_spo2["value"], "avg 96% · min 86%")
+        self.assertIn("1st dip <90% in 7d", sf_spo2["note"])
 
         self.assertEqual(format_minutes_hm(696), "11h 36m")
         self.assertEqual(format_minutes_hm(-65, signed=True), "-1h 5m")
@@ -438,13 +460,14 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 "achievableFitnessAge": 33.0,
                 "components": {
                     "bmi": {"value": 24.8, "targetValue": 23.0, "potentialAge": 35.0, "priority": 2, "stale": False},
-                    "vigorousMinutesAvg": {"value": 40, "targetValue": 75, "potentialAge": 34.0, "priority": 1, "stale": False},
+                    "vigorousMinutesAvg": {"value": 40, "targetValue": 75, "potentialAge": 34.0, "priority": 1, "numOfWeeksForIm": 6, "stale": False},
                 },
             }
         )
         assert fa is not None
         self.assertEqual(fa["chronological_age"], 40.0)
         self.assertEqual(fa["levers"][0]["key"], "vigorousMinutesAvg")
+        self.assertEqual(fa["levers"][0]["num_weeks"], 6)
 
         bounds = parse_hr_zone_bounds(
             [{"sport": "DEFAULT", "zone1Floor": 95, "zone2Floor": 115, "zone3Floor": 135, "zone4Floor": 155, "zone5Floor": 172, "maxHeartRateUsed": 190}]

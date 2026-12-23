@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=13" />
+  <link rel="stylesheet" href="/static/app.css?v=14" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=14" defer></script>
+  <script src="/static/app.js?v=15" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -497,19 +497,11 @@
         <div class="brief-head">
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="badge-chip" :style="briefBadgeStyle(latestBrief() ? latestBrief().summary : null)" x-text="briefBadgeLabel(latestBrief() ? latestBrief().summary : null)"></span>
-            <strong class="tabular-nums" style="font-size:13px;" x-text="latestBrief() ? formatDate(latestBrief().created_at) : ''"></strong>
+            <strong class="tabular-nums" style="font-size:13px;" x-text="latestBrief() ? formatBriefTime(latestBrief().created_at) : ''"></strong>
           </div>
-          <button class="detail-toggle-btn" @click="briefDetailsOpen = !briefDetailsOpen" :aria-expanded="briefDetailsOpen ? 'true' : 'false'" x-text="briefDetailsOpen ? 'Hide ▲' : 'Details ▼'"></button>
+          <span class="meta-label tabular-nums" :title="latestBrief() ? fmtBriefMeta(latestBrief()) : ''" x-text="latestBrief() ? formatDate(latestBrief().created_at).slice(0, 10) : ''"></span>
         </div>
         <div style="font-size:16px;font-weight:700;line-height:1.3;" x-text="latestBrief() && latestBrief().summary ? latestBrief().summary.headline : 'Daily Brief'"></div>
-        <div class="brief-facts" x-show="briefFactPills().length > 0">
-          <template x-for="fact in briefFactPills()" :key="'bf-' + fact.label">
-            <div class="brief-fact-card tabular-nums">
-              <div class="meta-label" x-text="fact.label"></div>
-              <div class="brief-fact-val" x-text="fact.value"></div>
-            </div>
-          </template>
-        </div>
         <div class="brief-grid">
           <div class="brief-left" x-show="latestBrief() && latestBrief().summary && (briefBullets(latestBrief().summary.whats_off).length > 0 || (latestBrief().summary.likely_causes && latestBrief().summary.likely_causes.length))">
             <div x-show="latestBrief() && latestBrief().summary && briefBullets(latestBrief().summary.whats_off).length > 0">
@@ -544,19 +536,6 @@
             <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
           </template>
         </div>
-        <div class="brief-details" x-show="briefDetailsOpen">
-          <div class="chip-row" x-show="latestBrief() && latestBrief().summary && latestBrief().summary.whats_off && latestBrief().summary.watch_outs && latestBrief().summary.watch_outs.length">
-            <template x-for="w in (latestBrief() && latestBrief().summary ? latestBrief().summary.watch_outs || [] : [])" :key="'bdw-' + w">
-              <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
-            </template>
-          </div>
-          <div class="chip-row" x-show="latestBrief() && latestBrief().summary && latestBrief().summary.deviations && latestBrief().summary.deviations.length">
-            <template x-for="dev in (latestBrief() && latestBrief().summary ? latestBrief().summary.deviations || [] : [])" :key="'bd-' + dev">
-              <span class="info-chip tabular-nums" x-text="dev"></span>
-            </template>
-          </div>
-          <div class="brief-meta-row meta-label tabular-nums" x-text="latestBrief() ? fmtBriefMeta(latestBrief()) : ''"></div>
-        </div>
       </article>
 
       <!-- 2x2 Glance Grid -->
@@ -582,21 +561,19 @@
         <div class="brief-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <div class="title-with-help">
-              <h3 class="insight-title">Health Signals</h3>
-              <button class="help-btn" type="button" :class="{ 'is-active': insightHelpOpen }" :aria-expanded="insightHelpOpen ? 'true' : 'false'" aria-label="Explain Health Signals" @click="insightHelpOpen = !insightHelpOpen">?</button>
+              <h3 class="insight-title">Vitals</h3>
+              <button class="help-btn" type="button" :class="{ 'is-active': insightHelpOpen }" :aria-expanded="insightHelpOpen ? 'true' : 'false'" aria-label="Explain Vitals" @click="insightHelpOpen = !insightHelpOpen">?</button>
             </div>
             <span class="badge-chip" :style="signalStatusStyle(insights.health_signals)" x-text="insights.health_signals ? insights.health_signals.label : 'All vitals normal'"></span>
           </div>
-          <button class="detail-toggle-btn" @click="showAllVitals = !showAllVitals" x-text="showAllVitals ? 'Flagged only' : 'Show all ' + ((insights.health_signals && insights.health_signals.total_count) || 6)"></button>
         </div>
         <div class="help-box" x-show="insightHelpOpen && insightCardHelp('vitals')">
           <strong x-text="insightCardHelp('vitals').title"></strong>
           <span x-text="insightCardHelp('vitals').text"></span>
         </div>
-        <p class="spotlight-note" x-show="!showAllVitals && (!insights.health_signals || insights.health_signals.anomaly_count === 0)" x-text="vitalsSummaryNote()"></p>
         <div class="insight-card-grid" x-show="visibleVitals().length > 0">
           <template x-for="sig in visibleVitals()" :key="sig.key">
-            <div class="signal-card-row" :class="{ 'is-flagged': sig.status === 'flagged' }">
+            <div class="signal-card-row" :class="{ 'is-flagged': sig.status === 'flagged' && !isSevereSignal(sig), 'is-severe': isSevereSignal(sig), 'is-muted': sig.status !== 'flagged' }">
               <div class="signal-top">
                 <div class="title-with-help" style="min-width:0;">
                   <strong x-text="signalDisplayTitle(sig)"></strong>
@@ -701,41 +678,53 @@
             <h3 class="insight-title">Fitness Age</h3>
             <button class="help-btn" type="button" :class="{ 'is-active': insightHelpOpen }" :aria-expanded="insightHelpOpen ? 'true' : 'false'" aria-label="Explain Fitness Age" @click="insightHelpOpen = !insightHelpOpen">?</button>
           </div>
-          <span class="meta-label tabular-nums" x-text="insights.fitness_age && insights.fitness_age.achievable_fitness_age !== null ? 'Best possible ' + insights.fitness_age.achievable_fitness_age.toFixed(1) : ''"></span>
+          <span class="meta-label tabular-nums" x-show="fitnessAgeScale()" x-text="fitnessAgeScale() ? fitnessAgeScale().potentialLeft : ''"></span>
         </div>
         <div class="help-box" x-show="insightHelpOpen && insightCardHelp('fitness')">
           <strong x-text="insightCardHelp('fitness').title"></strong>
           <span x-text="insightCardHelp('fitness').text"></span>
         </div>
-        <div class="stat-grid tabular-nums" style="border-top:none;padding-top:0;">
-          <div>
-            <div class="meta-label">Fitness Age</div>
-            <div class="stat-val" x-text="insights.fitness_age ? insights.fitness_age.fitness_age.toFixed(1) : '—'"></div>
+        <div class="fit-age-scale tabular-nums" x-show="fitnessAgeScale()">
+          <div class="fit-age-track-wrap">
+            <div class="fit-age-track" aria-hidden="true">
+              <div class="fit-age-fill" :style="{ width: (fitnessAgeScale() ? fitnessAgeScale().markerPct : 0) + '%' }"></div>
+              <div class="fit-age-marker" :style="{ left: (fitnessAgeScale() ? fitnessAgeScale().markerPct : 0) + '%' }">
+                <span class="fit-age-marker-label" :style="{ color: fitnessAgeScale() ? fitnessAgeScale().deltaColor : 'var(--text)' }"
+                      x-text="fitnessAgeScale() ? (fitnessAgeScale().currentAge + ' (' + fitnessAgeScale().deltaLabel + ')') : ''"></span>
+              </div>
+            </div>
           </div>
-          <div>
-            <div class="meta-label">Real Age</div>
-            <div class="stat-val" x-text="insights.fitness_age && insights.fitness_age.chronological_age !== null ? insights.fitness_age.chronological_age.toFixed(0) : '—'"></div>
-          </div>
-          <div>
-            <div class="meta-label">Achievable</div>
-            <div class="stat-val" x-text="insights.fitness_age && insights.fitness_age.achievable_fitness_age !== null ? insights.fitness_age.achievable_fitness_age.toFixed(1) : '—'"></div>
-          </div>
-          <div>
-            <div class="meta-label">vs Real Age</div>
-            <div class="stat-val" :style="'color:' + fitnessAgeGapColor()" x-text="fitnessAgeGap()"></div>
+          <div class="meter-ends meta-label">
+            <span x-text="fitnessAgeScale() ? ('Real Age ' + fitnessAgeScale().realAge) : ''"></span>
+            <span x-text="fitnessAgeScale() ? ('Achievable ' + fitnessAgeScale().achievableAge) : ''"></span>
           </div>
         </div>
-        <div class="lever-grid" x-show="actionableLevers().length > 0">
-          <template x-for="lv in actionableLevers()" :key="lv.key">
+        <div class="lever-grid" x-show="fitnessAgeCards().cards.length > 0">
+          <template x-for="card in fitnessAgeCards().cards" :key="card.key">
             <div class="signal-card-row">
               <div class="signal-top">
-                <strong x-text="lv.label"></strong>
-                <span class="stat-val tabular-nums" x-text="fmtLeverValue(lv)"></span>
+                <strong x-text="card.title"></strong>
+                <span class="badge-chip gain-badge tabular-nums" x-show="card.badge" x-text="card.badge"></span>
               </div>
-              <div class="meta-label" x-show="lv.potential_age !== null" x-text="'Reaching target could lower age to ' + lv.potential_age.toFixed(1)"></div>
+              <div class="meta-label" x-show="card.sub" x-text="card.sub"></div>
+              <div class="lever-bars">
+                <template x-for="bar in card.bars" :key="card.key + '-' + bar.label">
+                  <div class="lever-bar-item">
+                    <div class="factor-head tabular-nums">
+                      <span class="meta-label" x-text="bar.label"></span>
+                      <strong x-text="bar.text"></strong>
+                    </div>
+                    <div class="lever-progress-track">
+                      <div class="lever-progress-fill" :style="{ width: bar.pct + '%' }"></div>
+                    </div>
+                  </div>
+                </template>
+              </div>
             </div>
           </template>
         </div>
+        <div class="on-target-strip meta-label tabular-nums" x-show="fitnessAgeCards().onTarget.length > 0"
+             x-text="'On target: ' + fitnessAgeCards().onTarget.join(' · ')"></div>
       </article>
 
       <article class="card insight-card insight-pad" x-show="insightSection === 'cardio' && insights.cardio_load">
@@ -787,27 +776,34 @@
         </div>
       </article>
 
-      <!-- Collapsible Older Brief History -->
-      <article class="card insight-card" x-show="olderBriefs().length > 0">
+      <!-- Collapsible Daily Brief History (1 day = 1 row) -->
+      <article class="card insight-card" x-show="dailyBriefHistory().length > 0">
         <button class="ai-strip-btn" @click="briefHistoryOpen = !briefHistoryOpen" :aria-expanded="briefHistoryOpen ? 'true' : 'false'">
-          <span class="meta-label" style="font-weight:600;color:var(--text);" x-text="'Brief history (' + olderBriefs().length + ')'"></span>
-          <span class="meta-label" x-text="briefHistoryOpen ? 'Hide ▲' : 'Show ▼'"></span>
+          <span class="meta-label" style="font-weight:600;color:var(--text);" x-text="'Brief history (' + dailyBriefHistory().length + ' ' + (dailyBriefHistory().length === 1 ? 'day' : 'days') + ')'"></span>
+          <span class="meta-label history-chevron" x-text="briefHistoryOpen ? 'Hide ▴' : 'Show ▾'"></span>
         </button>
         <div class="ai-body" x-show="briefHistoryOpen">
-          <template x-for="b in olderBriefs()" :key="'hb-' + b.id">
+          <template x-for="b in dailyBriefHistory()" :key="'hb-' + b.dayKey">
             <div class="history-row">
-              <button class="history-toggle" @click="expandedBriefId = expandedBriefId === b.id ? null : b.id">
-                <div style="min-width:0;text-align:left;">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <span class="meta-label tabular-nums" x-text="formatDate(b.created_at)"></span>
+              <button class="history-toggle" @click="expandedBriefId = expandedBriefId === b.id ? null : b.id" :aria-expanded="expandedBriefId === b.id">
+                <div style="min-width:0;text-align:left;flex:1;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong class="tabular-nums" style="font-size:13px;" x-text="b.shortDate"></strong>
                     <span class="badge-chip" :style="briefBadgeStyle(b.summary)" x-text="briefBadgeLabel(b.summary)"></span>
                   </div>
                   <div class="history-headline" x-text="b.summary.headline || 'Daily Brief'"></div>
                 </div>
-                <span class="meta-label" x-text="expandedBriefId === b.id ? '▴' : '▾'"></span>
+                <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                  <span class="history-metrics meta-label tabular-nums" x-show="b.dayMetrics" x-text="b.dayMetrics"></span>
+                  <span class="history-chevron meta-label" x-text="expandedBriefId === b.id ? '▴' : '▾'" aria-hidden="true"></span>
+                </div>
               </button>
               <div class="history-body" x-show="expandedBriefId === b.id">
-                <p class="spotlight-note" x-text="b.summary.recommendation || ''"></p>
+                <ul class="brief-bullet-list" x-show="briefBullets(b.summary.recommendation).length > 0">
+                  <template x-for="item in briefBullets(b.summary.recommendation)" :key="'hr-' + b.id + '-' + item">
+                    <li x-text="item"></li>
+                  </template>
+                </ul>
                 <div class="chip-row" x-show="b.summary.watch_outs && b.summary.watch_outs.length">
                   <template x-for="w in (b.summary.watch_outs || [])" :key="'hw-' + b.id + '-' + w">
                     <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>

@@ -1427,6 +1427,12 @@ def compute_health_signals(
     )
 
     # 4. SpO2 / Breathing disruption
+    rows_7d = _filter_window(core_rows, today=today, days=7)
+    spo2_nights_7d = sum(1 for r in rows_7d if _as_float(r.get("spo2_min")) is not None)
+    spo2_dips_7d = sum(
+        1 for r in rows_7d
+        if (sm := _as_float(r.get("spo2_min"))) is not None and sm < 90.0
+    )
     spo2_min = _as_float(latest.get("spo2_min"))
     spo2_avg = _as_float(latest.get("spo2_avg"))
     disruption = str(latest.get("breathing_disruption") or "").strip().upper()
@@ -1434,16 +1440,25 @@ def compute_health_signals(
     spo2_missing = spo2_min is None and spo2_avg is None and not disruption_flag
     spo2_flag = bool((spo2_min is not None and spo2_min < 90.0) or disruption_flag)
     spo2_status = "no_data" if spo2_missing else ("flagged" if spo2_flag else "ok")
-    spo2_val = f"min {int(round(spo2_min))}%" if spo2_min is not None else (f"{spo2_avg:.0f}%" if spo2_avg is not None else "—")
-    spo2_note = (
-        "No overnight reading"
-        if spo2_missing
-        else (
-            f"Breathing disruption: {disruption.capitalize()}"
-            if disruption_flag
-            else ("Dipped below 90% overnight (watch if it repeats)" if spo2_flag else "Normal overnight oxygen")
-        )
-    )
+    if spo2_avg is not None and spo2_min is not None:
+        spo2_val = f"avg {int(round(spo2_avg))}% · min {int(round(spo2_min))}%"
+    elif spo2_min is not None:
+        spo2_val = f"min {int(round(spo2_min))}%"
+    elif spo2_avg is not None:
+        spo2_val = f"{spo2_avg:.0f}%"
+    else:
+        spo2_val = "—"
+    if spo2_missing:
+        spo2_note = "No overnight reading"
+    elif disruption_flag:
+        spo2_note = f"Breathing disruption: {disruption.capitalize()}"
+    elif spo2_flag:
+        if spo2_dips_7d <= 1:
+            spo2_note = "1st dip <90% in 7d — often a brief strap shift; watch if it repeats"
+        else:
+            spo2_note = f"{spo2_dips_7d} of {max(spo2_nights_7d, spo2_dips_7d)} nights <90% — worth checking sensor fit or sleep position"
+    else:
+        spo2_note = "Normal overnight oxygen"
     signals.append(
         {
             "key": "spo2_breathing",
@@ -1452,6 +1467,9 @@ def compute_health_signals(
             "value": spo2_val,
             "baseline": ">= 90% min",
             "numeric_value": round(spo2_min, 1) if spo2_min is not None else (round(spo2_avg, 1) if spo2_avg is not None else None),
+            "avg_value": round(spo2_avg, 1) if spo2_avg is not None else None,
+            "dips_7d": spo2_dips_7d,
+            "nights_7d": spo2_nights_7d,
             "baseline_value": 90.0,
             "baseline_low": 90.0,
             "baseline_high": 100.0,
@@ -1541,7 +1559,7 @@ def compute_health_signals(
         status = "watch"
         label = "Watch recovery" if anomaly_count >= 2 else f"{anomaly_count}/{available_count} flagged"
     elif anomaly_count == 1:
-        status, label = "ok", f"{available_count - 1}/{available_count} normal (1 flag)"
+        status, label = "watch", f"1 flag · {available_count - 1} normal"
     else:
         status = "ok"
         label = "All vitals normal" if available_count == total_count else f"{available_count}/{total_count} vitals normal"
@@ -1946,6 +1964,12 @@ def parse_fitness_age_levers(raw_payload: Any) -> dict[str, Any] | None:
             target = _as_float(comp.get("targetValue"))
             pot_age = _as_float(comp.get("potentialAge"))
             priority = comp.get("priority")
+            num_weeks_raw = comp.get("numOfWeeksForIm")
+            num_weeks = (
+                int(num_weeks_raw)
+                if isinstance(num_weeks_raw, (int, float)) and not isinstance(num_weeks_raw, bool)
+                else None
+            )
             levers.append(
                 {
                     "key": str(key),
@@ -1954,6 +1978,7 @@ def parse_fitness_age_levers(raw_payload: Any) -> dict[str, Any] | None:
                     "target_value": round(target, 1) if target is not None else None,
                     "potential_age": round(pot_age, 1) if pot_age is not None else None,
                     "priority": int(priority) if isinstance(priority, (int, float)) and not isinstance(priority, bool) else 99,
+                    "num_weeks": num_weeks,
                     "stale": bool(comp.get("stale", False)),
                 }
             )
