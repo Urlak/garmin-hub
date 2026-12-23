@@ -152,6 +152,7 @@
             </template>
           </div>
           <div class="stages-wrap" x-show="spotlight.stages.length > 0">
+            <div class="section-eyebrow">Last night's sleep stages</div>
             <div class="stages-bar">
               <template x-for="s in spotlight.stages" :key="'mst-' + s.label">
                 <div :style="'width:' + s.pct + '%;background:' + s.color"></div>
@@ -281,6 +282,7 @@
           </template>
         </div>
         <div class="stages-wrap" x-show="spotlight.stages.length > 0">
+          <div class="section-eyebrow">Last night's sleep stages</div>
           <div class="stages-bar">
             <template x-for="s in spotlight.stages" :key="'dst-' + s.label">
               <div :style="'width:' + s.pct + '%;background:' + s.color"></div>
