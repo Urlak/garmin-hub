@@ -141,6 +141,8 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertIn("sleep", ctx["insights"])
         self.assertIn("streaks", ctx["insights"])
         self.assertEqual(ctx["today"]["sleep_duration"], "7h 20m")
+        for excluded_key in ("steps", "step_goal", "active_kcal", "active_minutes", "floors_ascended"):
+            self.assertNotIn(excluded_key, ctx["today"])
         self.assertNotIn("sleep_seconds", serialized)
         self.assertNotIn("sleep_debt_7d_min", serialized)
         self.assertNotIn("next_sleep_need_min", serialized)
@@ -172,6 +174,26 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertEqual(legacy["whats_off"], "")
         self.assertEqual(legacy["likely_causes"], [])
         self.assertEqual(legacy["watch_outs"], ["Monitor evening stress"])
+
+        # New bulleted array format works and humanizes large minute totals.
+        bulleted = parse_brief_json(
+            json.dumps(
+                {
+                    "headline": "Take it easy — protect sleep",
+                    "status_badge": "yellow",
+                    "whats_off": ["Sleep debt 696 min (~1.5 nights)", "SpO2 dipped < 90%", "BB low 5", "Trimmed 4th"],
+                    "recommendation": ["Load: Easy walk only", "Tonight: Aim for 510 min", "Watch: Re-check SpO2", "Extra"],
+                    "deviations": [],
+                    "watch_outs": [],
+                }
+            )
+        )
+        self.assertIsInstance(bulleted["whats_off"], list)
+        self.assertEqual(len(bulleted["whats_off"]), 3)
+        self.assertIn("11h 36m", bulleted["whats_off"][0])
+        self.assertIsInstance(bulleted["recommendation"], list)
+        self.assertEqual(len(bulleted["recommendation"]), 3)
+        self.assertIn("8h 30m", bulleted["recommendation"][1])
 
         with self.assertRaises(ValueError):
             parse_brief_json("not json")

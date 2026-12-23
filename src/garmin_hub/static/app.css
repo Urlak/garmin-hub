@@ -1712,3 +1712,14 @@ button {
   color: var(--text-muted);
   margin-top: 2px;
 }
+
+.brief-bullet-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text);
+}

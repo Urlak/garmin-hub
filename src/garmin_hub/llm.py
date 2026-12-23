@@ -70,8 +70,6 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
 
 _TODAY_CONTEXT_FIELDS = (
     "date_iso",
-    "steps",
-    "step_goal",
     "resting_hr",
     "hrv_last_night",
     "hrv_status",
@@ -82,9 +80,6 @@ _TODAY_CONTEXT_FIELDS = (
     "body_battery_charged",
     "body_battery_drained",
     "stress_avg",
-    "active_kcal",
-    "active_minutes",
-    "floors_ascended",
     "spo2_avg",
 )
 
@@ -447,10 +442,17 @@ def build_analysis_context(
         compact_insights["cardio_efficiency"] = cl["cardio_efficiency"]
 
     recent_days: list[dict[str, Any]] = []
+    today_iso = target_today.isoformat()
     for row in core_daily:
-        if str(row.get("date_iso", "")) < window_start:
+        day_str = str(row.get("date_iso", ""))
+        if day_str < window_start:
             continue
-        day_item = _compact_dict(row, _DAILY_CONTEXT_FIELDS)
+        fields = (
+            tuple(f for f in _DAILY_CONTEXT_FIELDS if f not in {"steps", "active_minutes", "floors_ascended"})
+            if day_str == today_iso
+            else _DAILY_CONTEXT_FIELDS
+        )
+        day_item = _compact_dict(row, fields)
         day_sleep = _fmt_hm_from_seconds(row.get("sleep_seconds"))
         if day_sleep is not None:
             day_item["sleep_duration"] = day_sleep
@@ -516,18 +518,18 @@ def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[
         "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), "
         "like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
         "DATA COVERAGE RULE: If insights.data_coverage.unavailable_domains lists metrics (e.g., sleep, hrv, spo2), the user intentionally does not track them (e.g., does not wear the watch overnight). Never treat their absence as an anomaly, never advise wearing the watch to sleep, and base your brief strictly on the available daytime and activity metrics. "
-        "Connect related signals together to explain what is off, mention realistic everyday non-medical possibilities "
-        "(accumulated sleep deficit, late meal or alcohol, work/travel stress, dehydration, congestion, or coming down with something), "
-        "and give a concrete plan for today. "
+        "STYLE RULE: Be ultra-concise and scannable — no filler paragraphs and no generic sleep-hygiene lectures (do NOT mention 'cool dark room', 'caffeine', or 'late meal' in the action list). "
+        "NEVER list normal in-range metrics (such as balanced HRV) or incomplete morning step counts inside whats_off. "
+        "Each bullet in whats_off must include the concrete number and baseline; each bullet in recommendation must be a single short action line prefixed with a short topic (e.g. 'Load:', 'Tonight:', 'Watch:'). "
         f"Write all user-facing strings in language '{lang_label}'. "
         "Return ONLY valid JSON with this exact schema:\n"
-        '{"headline": "short <= 90 char plain-English takeaway", '
+        '{"headline": "short <= 80 char plain-English takeaway", '
         '"status_badge": "green|yellow|red", '
-        '"whats_off": "1-2 plain sentences connecting what is off (or confirming solid recovery)", '
+        '"whats_off": ["2-3 short bullets of real deviations with number + baseline, or empty array if all normal"], '
         '"likely_causes": ["up to 3 short everyday non-medical possible causes, or empty array if all normal"], '
-        '"recommendation": "1-2 concrete actionable sentences for today", '
-        '"deviations": ["up to 4 short factual deltas vs baseline in human units"], '
-        '"watch_outs": ["up to 3 short cautions in human units, or empty array"]}'
+        '"recommendation": ["2-3 short one-line action bullets prefixed like Load:/Tonight:/Watch:"], '
+        '"deviations": [], '
+        '"watch_outs": ["up to 2 short cautions in human units, or empty array"]}'
     )
     user_prompt = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     return system_prompt, user_prompt
@@ -549,7 +551,16 @@ def parse_brief_json(raw_text: str) -> dict[str, Any]:
         raise ValueError("LLM brief JSON must be an object")
 
     headline = _humanize_large_sleep_minutes(str(parsed.get("headline") or "").strip())
-    recommendation = _humanize_large_sleep_minutes(str(parsed.get("recommendation") or "").strip())
+    raw_rec = parsed.get("recommendation")
+    if isinstance(raw_rec, list):
+        recommendation: str | list[str] = [
+            _humanize_large_sleep_minutes(str(item).strip())
+            for item in raw_rec
+            if str(item).strip()
+        ][:3]
+    else:
+        recommendation = _humanize_large_sleep_minutes(str(raw_rec or "").strip())
+
     if not headline:
         raise ValueError("LLM brief JSON missing non-empty 'headline'")
     if not recommendation:
@@ -558,7 +569,15 @@ def parse_brief_json(raw_text: str) -> dict[str, Any]:
     raw_badge = str(parsed.get("status_badge") or "").strip().lower()
     status_badge = raw_badge if raw_badge in _VALID_BADGES else "yellow"
 
-    whats_off = _humanize_large_sleep_minutes(str(parsed.get("whats_off") or "").strip())
+    raw_off = parsed.get("whats_off")
+    if isinstance(raw_off, list):
+        whats_off: str | list[str] = [
+            _humanize_large_sleep_minutes(str(item).strip())
+            for item in raw_off
+            if str(item).strip()
+        ][:3]
+    else:
+        whats_off = _humanize_large_sleep_minutes(str(raw_off or "").strip())
 
     raw_causes = parsed.get("likely_causes")
     likely_causes = (

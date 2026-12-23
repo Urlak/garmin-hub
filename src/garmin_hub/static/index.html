@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=11" />
+  <link rel="stylesheet" href="/static/app.css?v=12" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=12" defer></script>
+  <script src="/static/app.js?v=13" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -78,26 +78,29 @@
             <span class="meta-label" style="flex-shrink:0;" x-text="aiExpanded ? 'Hide ▲' : 'Summary ▼'"></span>
           </button>
           <div class="ai-body" x-show="aiExpanded">
-            <div x-show="snapshot.llm_brief && snapshot.llm_brief.whats_off">
+            <div x-show="snapshot.llm_brief && briefBullets(snapshot.llm_brief.whats_off).length > 0">
               <div class="brief-section-label">What's off</div>
-              <p class="brief-body-text" x-text="snapshot.llm_brief ? snapshot.llm_brief.whats_off : ''"></p>
+              <ul class="brief-bullet-list">
+                <template x-for="item in (snapshot.llm_brief ? briefBullets(snapshot.llm_brief.whats_off) : [])" :key="'so-' + item">
+                  <li x-text="item"></li>
+                </template>
+              </ul>
             </div>
             <div class="brief-plan-box">
               <div class="brief-section-label">Plan for today</div>
-              <p class="brief-body-text" x-text="snapshot.llm_brief ? snapshot.llm_brief.recommendation : 'Configure LLM_PROVIDER + LLM_MODEL in .env and run garmin-hub analyze or compare-llm.'"></p>
-            </div>
-            <div class="chip-row" x-show="snapshot.llm_brief && snapshot.llm_brief.deviations && snapshot.llm_brief.deviations.length">
-              <template x-for="dev in (snapshot.llm_brief ? snapshot.llm_brief.deviations || [] : [])" :key="dev">
-                <span class="info-chip tabular-nums" x-text="dev"></span>
+              <template x-if="snapshot.llm_brief && briefBullets(snapshot.llm_brief.recommendation).length > 0">
+                <ul class="brief-bullet-list">
+                  <template x-for="item in briefBullets(snapshot.llm_brief.recommendation)" :key="'sp-' + item">
+                    <li x-text="item"></li>
+                  </template>
+                </ul>
               </template>
-            </div>
-            <div class="chip-row" x-show="snapshot.llm_brief && !snapshot.llm_brief.whats_off && snapshot.llm_brief.watch_outs && snapshot.llm_brief.watch_outs.length">
-              <template x-for="w in (snapshot.llm_brief ? snapshot.llm_brief.watch_outs || [] : [])" :key="'sw-' + w">
-                <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
-              </template>
+              <p class="brief-body-text" x-show="!snapshot.llm_brief">Configure LLM_PROVIDER + LLM_MODEL in .env and run garmin-hub analyze or compare-llm.</p>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="meta-label" x-text="snapshot.llm_brief ? (snapshot.llm_brief.model + ' · ' + formatDate(snapshot.llm_brief.created_at)) : 'Not configured yet'"></span>
+              <span class="meta-label tabular-nums"
+                    :title="snapshot.llm_brief ? (snapshot.llm_brief.model || '') : ''"
+                    x-text="snapshot.llm_brief ? formatBriefTime(snapshot.llm_brief.created_at) : 'Not configured yet'"></span>
               <button class="link-btn" @click="setTab('insights')">Open Insights →</button>
             </div>
           </div>
@@ -555,10 +558,14 @@
           </template>
         </div>
         <div class="brief-grid">
-          <div class="brief-left" x-show="latestBrief() && latestBrief().summary && (latestBrief().summary.whats_off || (latestBrief().summary.likely_causes && latestBrief().summary.likely_causes.length))">
-            <div x-show="latestBrief() && latestBrief().summary && latestBrief().summary.whats_off">
+          <div class="brief-left" x-show="latestBrief() && latestBrief().summary && (briefBullets(latestBrief().summary.whats_off).length > 0 || (latestBrief().summary.likely_causes && latestBrief().summary.likely_causes.length))">
+            <div x-show="latestBrief() && latestBrief().summary && briefBullets(latestBrief().summary.whats_off).length > 0">
               <div class="brief-section-label">What's off</div>
-              <p class="brief-body-text" x-text="latestBrief() && latestBrief().summary ? latestBrief().summary.whats_off : ''"></p>
+              <ul class="brief-bullet-list">
+                <template x-for="item in (latestBrief() && latestBrief().summary ? briefBullets(latestBrief().summary.whats_off) : [])" :key="'io-' + item">
+                  <li x-text="item"></li>
+                </template>
+              </ul>
             </div>
             <div x-show="latestBrief() && latestBrief().summary && latestBrief().summary.likely_causes && latestBrief().summary.likely_causes.length">
               <button type="button" class="reasons-toggle-btn" :aria-expanded="reasonsOpen ? 'true' : 'false'" @click="reasonsOpen = !reasonsOpen"
@@ -572,10 +579,14 @@
           </div>
           <div class="brief-plan-box">
             <div class="brief-section-label">Plan for today</div>
-            <p class="brief-body-text" x-text="latestBrief() && latestBrief().summary ? latestBrief().summary.recommendation : ''"></p>
+            <ul class="brief-bullet-list" x-show="latestBrief() && latestBrief().summary && briefBullets(latestBrief().summary.recommendation).length > 0">
+              <template x-for="item in (latestBrief() && latestBrief().summary ? briefBullets(latestBrief().summary.recommendation) : [])" :key="'ip-' + item">
+                <li x-text="item"></li>
+              </template>
+            </ul>
           </div>
         </div>
-        <div class="chip-row" x-show="latestBrief() && latestBrief().summary && !latestBrief().summary.whats_off && latestBrief().summary.watch_outs && latestBrief().summary.watch_outs.length">
+        <div class="chip-row" x-show="latestBrief() && latestBrief().summary && briefBullets(latestBrief().summary.whats_off).length === 0 && latestBrief().summary.watch_outs && latestBrief().summary.watch_outs.length">
           <template x-for="w in (latestBrief() && latestBrief().summary ? latestBrief().summary.watch_outs || [] : [])" :key="'bw-' + w">
             <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
           </template>

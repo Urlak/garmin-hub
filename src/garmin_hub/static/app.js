@@ -2030,6 +2030,32 @@ function garminHub() {
       return brief.status_badge;
     },
 
+    briefBullets(val) {
+      if (Array.isArray(val)) {
+        return val.map((item) => String(item || '').trim()).filter(Boolean);
+      }
+      if (typeof val === 'string' && val.trim()) {
+        return [val.trim()];
+      }
+      return [];
+    },
+
+    formatBriefTime(iso) {
+      if (!iso) return 'Not configured yet';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return `Brief · ${String(iso).slice(0, 16)}`;
+      const pad = (n) => String(n).padStart(2, '0');
+      const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const now = new Date();
+      const sameDay = d.getFullYear() === now.getFullYear()
+        && d.getMonth() === now.getMonth()
+        && d.getDate() === now.getDate();
+      if (sameDay) {
+        return `${d.getHours() < 12 ? 'Morning brief' : 'Brief'} · ${hhmm}`;
+      }
+      return `Brief · ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`;
+    },
+
     signalStatusStyle(hs) {
       const st = hs ? hs.status : 'ok';
       if (st === 'no_data') return 'background:rgba(148,163,184,0.16);color:var(--text-muted);';
