@@ -28,7 +28,7 @@ from garmin_hub.analytics import (
     enrich_activity,
 )
 from garmin_hub.config import Settings
-from garmin_hub.db import connect_db, init_db
+from garmin_hub.db import connect_db, init_db, user_today
 from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
@@ -174,14 +174,13 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/trends")
     def get_trends(days: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
-        today = dt.date.today()
-        start_iso = (today - dt.timedelta(days=days - 1)).isoformat()
-        baseline_start = (today - dt.timedelta(days=max(days, 90) - 1)).isoformat()
-        acwr_load_start = (today - dt.timedelta(days=max(days, 90) + 27)).isoformat()
-
         conn = connect_db(db_path)
         try:
             init_db(conn)
+            today = user_today(conn)
+            start_iso = (today - dt.timedelta(days=days - 1)).isoformat()
+            baseline_start = (today - dt.timedelta(days=max(days, 90) - 1)).isoformat()
+            acwr_load_start = (today - dt.timedelta(days=max(days, 90) + 27)).isoformat()
             daily_rows = conn.execute(
                 f"""
                 SELECT {", ".join(DAILY_SERIES_FIELDS)}
@@ -262,17 +261,16 @@ def create_app(settings: Settings) -> FastAPI:
         activity_type: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=100),
     ) -> dict[str, Any]:
-        since = (dt.date.today() - dt.timedelta(days=days - 1)).isoformat()
-        params: list[Any] = [since]
-        type_clause = ""
-        if activity_type and activity_type.strip():
-            type_clause = "AND LOWER(activity_type) = LOWER(?)"
-            params.append(activity_type.strip())
-        params.append(limit)
-
         conn = connect_db(db_path)
         try:
             init_db(conn)
+            since = (user_today(conn) - dt.timedelta(days=days - 1)).isoformat()
+            params: list[Any] = [since]
+            type_clause = ""
+            if activity_type and activity_type.strip():
+                type_clause = "AND LOWER(activity_type) = LOWER(?)"
+                params.append(activity_type.strip())
+            params.append(limit)
             rows = conn.execute(
                 f"""
                 SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json

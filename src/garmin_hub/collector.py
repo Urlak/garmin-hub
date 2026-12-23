@@ -12,11 +12,14 @@ from typing import Any
 from garmin_personal_api.errors import HttpError
 
 from garmin_hub.db import (
+    USER_TZ_OFFSET_KEY,
+    get_user_tz_offset_minutes,
     set_sync_state,
     upsert_activity,
     upsert_daily_metric,
     upsert_raw_snapshot,
     upsert_vo2_max,
+    user_today,
 )
 
 
@@ -39,6 +42,133 @@ def _utc_now(now: dt.datetime | None) -> dt.datetime:
 
 def _to_iso_z(value: dt.datetime) -> str:
     return value.astimezone(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+_TZ_PAIR_KEYS = (
+    ("startTimestampLocal", "startTimestampGMT"),
+    ("endTimestampLocal", "endTimestampGMT"),
+    ("sleepStartTimestampLocal", "sleepStartTimestampGMT"),
+    ("sleepEndTimestampLocal", "sleepEndTimestampGMT"),
+    ("startTimeLocal", "startTimeGMT"),
+)
+
+
+def _parse_naive_iso_dt(value: Any) -> dt.datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1]
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=None) if parsed.tzinfo is not None else parsed
+
+
+def _extract_tz_offset_minutes_from_pair(local_val: Any, gmt_val: Any) -> int | None:
+    if (
+        isinstance(local_val, (int, float))
+        and not isinstance(local_val, bool)
+        and isinstance(gmt_val, (int, float))
+        and not isinstance(gmt_val, bool)
+    ):
+        diff = float(local_val) - float(gmt_val)
+        minutes = round(diff / 60000.0) if abs(float(local_val)) > 1e11 else round(diff / 60.0)
+    elif isinstance(local_val, str) and isinstance(gmt_val, str):
+        loc_dt = _parse_naive_iso_dt(local_val)
+        gmt_dt = _parse_naive_iso_dt(gmt_val)
+        if loc_dt is None or gmt_dt is None:
+            return None
+        minutes = round((loc_dt - gmt_dt).total_seconds() / 60.0)
+    else:
+        return None
+    if not (-720 <= minutes <= 840) or minutes % 15 != 0:
+        return None
+    return int(minutes)
+
+
+def _extract_tz_offset_from_item(item: Mapping[str, Any]) -> int | None:
+    for local_key, gmt_key in _TZ_PAIR_KEYS:
+        offset = _extract_tz_offset_minutes_from_pair(item.get(local_key), item.get(gmt_key))
+        if offset is not None:
+            return offset
+    return None
+
+
+def _is_valid_iso_date(day: Any) -> bool:
+    if not isinstance(day, str) or len(day) != 10:
+        return False
+    try:
+        dt.date.fromisoformat(day)
+    except ValueError:
+        return False
+    return True
+
+
+def detect_user_tz_offset_from_raw(conn: sqlite3.Connection) -> int | None:
+    """Derive the most recent user UTC offset (minutes) from stored Garmin raw_snapshots."""
+    rows = conn.execute(
+        """
+        SELECT endpoint, date_iso, payload_json
+        FROM raw_snapshots
+        WHERE endpoint IN ('daily_heart_rate', 'daily_body_battery', 'daily_sleep_summaries', 'search_activities')
+        ORDER BY fetched_at ASC
+        """
+    ).fetchall()
+    latest: tuple[str, int, int] | None = None
+    priority_map = {
+        "daily_heart_rate": 4,
+        "daily_body_battery": 3,
+        "daily_sleep_summaries": 2,
+        "search_activities": 1,
+    }
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        endpoint = str(row["endpoint"])
+        priority = priority_map[endpoint]
+        if endpoint == "daily_heart_rate":
+            items = [payload] if isinstance(payload, Mapping) else _extract_list(payload, "data")
+            fallback_day = str(row["date_iso"])[:10]
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                day = item.get("calendarDate") or fallback_day
+                offset = _extract_tz_offset_from_item(item)
+                if _is_valid_iso_date(day) and offset is not None:
+                    cand = (str(day), priority, offset)
+                    if latest is None or (cand[0], cand[1]) >= (latest[0], latest[1]):
+                        latest = cand
+        elif endpoint == "daily_body_battery":
+            for item in _extract_list(payload, "data"):
+                day = item.get("date") or item.get("calendarDate")
+                offset = _extract_tz_offset_from_item(item)
+                if _is_valid_iso_date(day) and offset is not None:
+                    cand = (str(day), priority, offset)
+                    if latest is None or (cand[0], cand[1]) >= (latest[0], latest[1]):
+                        latest = cand
+        elif endpoint == "daily_sleep_summaries":
+            for item in _extract_list(payload, "data"):
+                day = item.get("calendarDate")
+                offset = _extract_tz_offset_from_item(item)
+                if _is_valid_iso_date(day) and offset is not None:
+                    cand = (str(day), priority, offset)
+                    if latest is None or (cand[0], cand[1]) >= (latest[0], latest[1]):
+                        latest = cand
+        elif endpoint == "search_activities":
+            for item in _extract_list(payload, "activities", "data"):
+                day = _extract_activity_date(item)
+                offset = _extract_tz_offset_from_item(item)
+                if _is_valid_iso_date(day) and offset is not None:
+                    cand = (str(day), priority, offset)
+                    if latest is None or (cand[0], cand[1]) >= (latest[0], latest[1]):
+                        latest = cand
+    return latest[2] if latest is not None else None
 
 
 def _extract_list(payload: Any, *wrapper_keys: str) -> list[dict[str, Any]]:
@@ -374,6 +504,9 @@ def reparse_all_from_raw(conn: sqlite3.Connection) -> dict[str, int]:
                     continue
                 upsert_daily_metric(conn, day, _parse_hrv_summary_fields(item), fetched_at)
                 counts["daily_hrv_summaries"] += 1
+    detected_tz = detect_user_tz_offset_from_raw(conn)
+    if detected_tz is not None:
+        set_sync_state(conn, USER_TZ_OFFSET_KEY, str(detected_tz), _to_iso_z(_utc_now(None)))
     conn.commit()
     return counts
 
@@ -407,6 +540,18 @@ def sync_window(
     vo2_touched: set[str] = set()
     core_ok = 0
     core_errors: list[str] = []
+    latest_tz: tuple[str, int, int] | None = None
+
+    def _record_tz(day: str | None, priority: int, item: Mapping[str, Any]) -> None:
+        nonlocal latest_tz
+        if not _is_valid_iso_date(day):
+            return
+        offset = _extract_tz_offset_from_item(item)
+        if offset is None:
+            return
+        assert day is not None
+        if latest_tz is None or (day, priority) >= (latest_tz[0], latest_tz[1]):
+            latest_tz = (day, priority, offset)
 
     def _run_endpoint(
         endpoint: str,
@@ -486,6 +631,7 @@ def sync_window(
             day = item.get("date") or item.get("calendarDate")
             if not isinstance(day, str):
                 continue
+            _record_tz(day, 3, item)
             bb_high, bb_low, bb_latest = _extract_body_battery_levels(item)
             upsert_daily_metric(
                 conn,
@@ -511,6 +657,7 @@ def sync_window(
             day = item.get("calendarDate")
             if not isinstance(day, str):
                 continue
+            _record_tz(day, 2, item)
             upsert_daily_metric(conn, day, _parse_sleep_summary_fields(item), fetched_at)
             daily_touched.add(day)
 
@@ -550,6 +697,7 @@ def sync_window(
                 lambda d=day: client.get_daily_heart_rate(d),
             )
             if isinstance(hr_payload, Mapping):
+                _record_tz(str(hr_payload.get("calendarDate") or day), 4, hr_payload)
                 upsert_daily_metric(
                     conn,
                     day,
@@ -659,13 +807,15 @@ def sync_window(
             if not isinstance(activity_type, str):
                 raw_type = item.get("activityType")
                 activity_type = raw_type if isinstance(raw_type, str) else None
+            activity_day = _extract_activity_date(item)
+            _record_tz(activity_day, 1, item)
             upsert_activity(
                 conn,
                 {
                     "activity_id": str(activity_id),
                     "start_time_utc": item.get("startTimeGMT"),
                     "start_time_local": item.get("startTimeLocal"),
-                    "date_iso": _extract_activity_date(item),
+                    "date_iso": activity_day,
                     "activity_type": activity_type,
                     "name": item.get("activityName"),
                     "duration_s": _as_float(item.get("duration")),
@@ -687,6 +837,8 @@ def sync_window(
 
         stats.daily_rows = len(daily_touched)
         stats.vo2_rows = len(vo2_touched)
+        if latest_tz is not None:
+            set_sync_state(conn, USER_TZ_OFFSET_KEY, str(latest_tz[2]), fetched_at)
         set_sync_state(conn, "last_sync_ok_at", fetched_at, fetched_at)
         set_sync_state(conn, "last_error", "", fetched_at)
         conn.commit()
@@ -710,8 +862,16 @@ def sync_recent(
     """Sync rolling recent window ending at today (default: today + previous 3 days)."""
     if days <= 0:
         raise ValueError(f"days must be > 0, got {days}")
-    end_date = today if today is not None else dt.date.today()
-    start_date = end_date - dt.timedelta(days=days - 1)
+    if today is not None:
+        end_date = today
+        start_date = end_date - dt.timedelta(days=days - 1)
+    elif get_user_tz_offset_minutes(conn) is not None:
+        end_date = user_today(conn, now=now)
+        start_date = end_date - dt.timedelta(days=days - 1)
+    else:
+        # Bootstrap before first offset is known: include UTC+ tomorrow so watch local date is captured.
+        end_date = _utc_now(now).date() + dt.timedelta(days=1)
+        start_date = end_date - dt.timedelta(days=days)
     return sync_window(conn, client, start_date, end_date, now=now)
 
 
@@ -730,7 +890,7 @@ def backfill(
     if chunk_days <= 0:
         raise ValueError(f"chunk_days must be > 0, got {chunk_days}")
 
-    end_date = today if today is not None else dt.date.today()
+    end_date = today if today is not None else user_today(conn, now=now)
     cursor = end_date - dt.timedelta(days=days - 1)
     results: list[SyncStats] = []
     while cursor <= end_date:

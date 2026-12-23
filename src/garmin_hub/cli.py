@@ -14,7 +14,7 @@ from typing import Any
 
 from garmin_hub.collector import backfill, reparse_all_from_raw, sync_recent
 from garmin_hub.config import Settings, load_settings, require_garmin_api_key
-from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, set_sync_state
+from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, set_sync_state, user_now
 from garmin_hub.garmin_client import GarminClientWrapper
 from garmin_hub.llm import (
     LlmRunResult,
@@ -74,17 +74,26 @@ def _maybe_run_daily_brief(
     *,
     now: dt.datetime | None = None,
     window_days: int = 14,
+    sleep_fallback_hour: int = 12,
 ) -> LlmRunResult | None:
     provider = settings.llm_provider.strip().lower()
     if provider == "none" or not settings.llm_model.strip():
         return None
-    local_now = now if now is not None else dt.datetime.now()
+    local_now = now if now is not None else user_now(conn)
     if local_now.hour < settings.llm_daily_hour:
         return None
     today_iso = local_now.date().isoformat()
     state = get_sync_state(conn)
     if state.get("last_llm_brief_date") == today_iso:
         return None
+    if local_now.hour < sleep_fallback_hour:
+        row = conn.execute(
+            "SELECT sleep_seconds FROM daily_metrics WHERE date_iso = ?",
+            (today_iso,),
+        ).fetchone()
+        sleep_sec = row["sleep_seconds"] if row is not None else None
+        if sleep_sec is None or float(sleep_sec) <= 0:
+            return None
     _run_id, result = run_daily_brief(
         conn,
         provider=provider,

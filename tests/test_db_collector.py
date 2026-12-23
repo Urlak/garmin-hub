@@ -16,8 +16,17 @@ from garmin_hub.collector import (
     reparse_all_from_raw,
     reparse_daily_summaries_from_raw,
     sync_recent,
+    sync_window,
 )
-from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, upsert_raw_snapshot
+from garmin_hub.db import (
+    USER_TZ_OFFSET_KEY,
+    backup_db,
+    connect_db,
+    get_sync_state,
+    get_user_tz_offset_minutes,
+    init_db,
+    upsert_raw_snapshot,
+)
 from garmin_hub.garmin_client import GarminClientWrapper
 
 
@@ -523,6 +532,78 @@ class TestDbAndCollector(unittest.TestCase):
         self.assertEqual(auth.refresh_calls, 1)
         self.assertEqual(inner.tokens_seen, ["tok-1"])
         self.assertEqual(sleeps, [0.5, 1.0])
+
+    def test_auto_tz_offset_detection_travel_reparse_and_bootstrap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                client = _FakeClient()
+                client.search_activities = lambda **kw: []  # type: ignore[method-assign]
+                # Bootstrap before offset is known: ends at UTC+1d so UTC+ zones are included.
+                boot_now = dt.datetime(2026, 12, 23, 2, 0, tzinfo=dt.UTC)
+                boot_stats = sync_recent(conn, client, days=4, now=boot_now)
+                self.assertEqual(boot_stats.end_date, "2026-12-24")
+                self.assertEqual(boot_stats.start_date, "2026-12-20")
+                self.assertIsNone(get_user_tz_offset_minutes(conn))
+
+                # Epoch-ms sleep pair (+120 min) on 2026-12-22 + ISO HR pair (-300 min) on 2026-12-22:
+                # HR has higher priority on same date -> -300 wins.
+                client.get_daily_sleep_summaries = lambda s, e: {  # type: ignore[method-assign]
+                    "data": [
+                        {
+                            "calendarDate": "2026-12-22",
+                            "sleepTimeSeconds": 25200,
+                            "sleepStartTimestampGMT": 1766361600000,
+                            "sleepStartTimestampLocal": 1766361600000 + 120 * 60000,
+                        }
+                    ]
+                }
+                client.get_daily_heart_rate = lambda d: {  # type: ignore[method-assign]
+                    "calendarDate": d,
+                    "restingHeartRate": 50,
+                    "startTimestampGMT": "2026-12-22T05:00:00.0",
+                    "startTimestampLocal": "2026-12-22T00:00:00.0",
+                }
+                sync_window(
+                    conn,
+                    client,
+                    dt.date(2026, 12, 21),
+                    dt.date(2026, 12, 22),
+                    now=boot_now,
+                )
+                self.assertEqual(get_user_tz_offset_minutes(conn), -300)
+                self.assertEqual(get_sync_state(conn)[USER_TZ_OFFSET_KEY], "-300")
+
+                # With offset=-300 stored, sync_recent at 2026-12-23T02:00Z targets 2026-12-22 (not 2026-12-23).
+                recent_stats = sync_recent(conn, client, days=4, now=boot_now)
+                self.assertEqual(recent_stats.end_date, "2026-12-22")
+                self.assertEqual(recent_stats.start_date, "2026-12-19")
+
+                # Travel to UTC+02:00 (+120 min) on 2026-12-23 updates offset automatically.
+                client.get_daily_heart_rate = lambda d: {  # type: ignore[method-assign]
+                    "calendarDate": d,
+                    "restingHeartRate": 51,
+                    "startTimestampGMT": "2026-12-22T22:00:00.0",
+                    "startTimestampLocal": "2026-12-23T00:00:00.0",
+                }
+                sync_window(
+                    conn,
+                    client,
+                    dt.date(2026, 12, 23),
+                    dt.date(2026, 12, 23),
+                    now=dt.datetime(2026, 12, 23, 6, 0, tzinfo=dt.UTC),
+                )
+                self.assertEqual(get_user_tz_offset_minutes(conn), 120)
+
+                # Clear sync_state key and verify offline reparse restores +120 from raw_snapshots.
+                conn.execute("DELETE FROM sync_state WHERE key = ?", (USER_TZ_OFFSET_KEY,))
+                conn.commit()
+                self.assertIsNone(get_user_tz_offset_minutes(conn))
+                reparse_all_from_raw(conn)
+                self.assertEqual(get_user_tz_offset_minutes(conn), 120)
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

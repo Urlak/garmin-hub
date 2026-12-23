@@ -77,11 +77,11 @@ flowchart LR
 - `vo2_max_records(date_iso PK, ...)` — sparse `vo2_max_running`, `vo2_max_cycling`, `vo2_max_generic`, `fitness_age`, `achievable_fitness_age`, `source_endpoint`, `updated_at`. Merged via `COALESCE`.
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
-- `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`.
+- `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date`, and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
 
 ### Snapshot (`data/garmin.json`, schema v1)
 - `schema_version`: `1`
-- `meta`: `generated_at`, `last_sync_ok_at`, `last_attempt_at`, `stale`, `stale_hours`, `last_error`, `api_key_expires_at`, `api_key_days_left`, `api_key_warning` (`< 30` days).
+- `meta`: `generated_at`, `last_sync_ok_at`, `last_attempt_at`, `stale`, `stale_hours`, `last_error`, `api_key_expires_at`, `api_key_days_left`, `api_key_warning` (`< 30` days), `user_tz_offset_minutes`.
 - `today`: latest `daily_metrics` row + `vo2_max` (`value`, `sport`, `recorded_date`, `days_ago`, `fitness_age`, `achievable_fitness_age`).
 - `baselines`: `window_counts`, `medians_7d`, `medians_28d`, `medians_90d`, `rhr_delta`, `hrv_delta_pct`, `sleep_delta_min`, `steps_7d_avg`, `sleep_regularity_std_min`.
 - `series`: `last_7d[]`, `last_30d[]`.

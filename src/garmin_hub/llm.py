@@ -28,7 +28,7 @@ from garmin_hub.analytics import (
     has_core_daily_metrics,
     select_latest_vo2_max,
 )
-from garmin_hub.db import insert_llm_run
+from garmin_hub.db import insert_llm_run, user_today
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_insights_bundle
 
 SUPPORTED_PROVIDERS = (
@@ -262,7 +262,7 @@ def build_analysis_context(
 ) -> dict[str, Any]:
     """Build compact, PII-free numeric context from local SQLite (no activity names or GPS)."""
     bounded_window = max(1, min(90, int(window_days)))
-    target_today = today if today is not None else dt.date.today()
+    target_today = today if today is not None else user_today(conn)
     baseline_start = (target_today - dt.timedelta(days=max(bounded_window, 90) - 1)).isoformat()
     window_start = (target_today - dt.timedelta(days=bounded_window - 1)).isoformat()
     acwr_load_start = (target_today - dt.timedelta(days=max(bounded_window, 90) + 27)).isoformat()

@@ -26,7 +26,7 @@ from garmin_hub.analytics import (
     select_latest_vo2_max,
     select_latest_weight,
 )
-from garmin_hub.db import connect_db, init_db, set_sync_state, upsert_daily_metric, upsert_vo2_max
+from garmin_hub.db import USER_TZ_OFFSET_KEY, connect_db, init_db, set_sync_state, upsert_daily_metric, upsert_vo2_max
 from garmin_hub.snapshot import SCHEMA_VERSION, build_snapshot, refresh_snapshot_meta, write_snapshot_atomic
 
 
@@ -467,6 +467,29 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertIsNotNone(cl["strain_7d"])
         self.assertEqual(cl["streaks"]["step_goal_days"], 3)
         self.assertEqual(cl["stress_balance_7d"]["bb_net_7d"], -35)
+
+    def test_snapshot_and_refresh_meta_use_user_tz_offset_across_utc_midnight(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                set_sync_state(conn, USER_TZ_OFFSET_KEY, "-300", "2026-12-23T01:00:00Z")
+                set_sync_state(conn, "last_sync_ok_at", "2026-12-23T01:00:00Z", "2026-12-23T01:00:00Z")
+                upsert_daily_metric(conn, "2026-12-22", {"steps": 7500}, "2026-12-23T01:00:00Z")
+                conn.commit()
+
+                # At 2026-12-23T02:00Z, user local time in UTC-05:00 is 2026-12-22 21:00.
+                now_utc = dt.datetime(2026, 12, 23, 2, 0, tzinfo=dt.UTC)
+                snap = build_snapshot(conn, api_key_expires_at="2027-01-21", now=now_utc)
+                self.assertEqual(snap["meta"]["user_tz_offset_minutes"], -300)
+                self.assertEqual(snap["meta"]["api_key_days_left"], 30)
+                self.assertEqual(snap["today"]["date_iso"], "2026-12-22")
+
+                refreshed = refresh_snapshot_meta(snap, now=now_utc)
+                self.assertEqual(refreshed["meta"]["user_tz_offset_minutes"], -300)
+                self.assertEqual(refreshed["meta"]["api_key_days_left"], 30)
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

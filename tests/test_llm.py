@@ -16,12 +16,15 @@ import httpx
 from garmin_hub.cli import _maybe_run_daily_brief, main as cli_main
 from garmin_hub.config import Settings
 from garmin_hub.db import (
+    USER_TZ_OFFSET_KEY,
     connect_db,
     get_sync_state,
     init_db,
+    set_sync_state,
     upsert_activity,
     upsert_daily_metric,
     upsert_vo2_max,
+    user_now,
 )
 from garmin_hub.llm import (
     build_analysis_context,
@@ -366,6 +369,67 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                     res2 = _maybe_run_daily_brief(conn, settings, now=morning + dt.timedelta(hours=2))
                     self.assertIsNone(res2)
                     self.assertEqual(patched.call_count, 1)
+            finally:
+                conn.close()
+
+    def test_worker_daily_brief_waits_for_sleep_with_noon_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = dt.date(2026, 12, 22)
+                settings = Settings(
+                    garmin_api_key="unused",
+                    garmin_api_key_expires_at="",
+                    mcp_api_key="",
+                    data_dir=data_dir,
+                    sync_interval_minutes=60,
+                    llm_provider="openrouter",
+                    llm_model="deepseek/deepseek-chat",
+                    llm_api_key="or-test",
+                    llm_base_url="",
+                    llm_language="en",
+                    llm_daily_hour=7,
+                )
+                fake_result = mock.Mock(status="ok", provider="openrouter", model="deepseek/deepseek-chat", error_text=None)
+                with mock.patch("garmin_hub.cli.run_daily_brief", return_value=(1, fake_result)) as patched:
+                    # 07:15 with no sleep yet -> deferred
+                    self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=dt.datetime.combine(today, dt.time(7, 15))))
+                    self.assertEqual(patched.call_count, 0)
+
+                    # 12:15 with still no sleep -> fallback runs once
+                    res_noon = _maybe_run_daily_brief(conn, settings, now=dt.datetime.combine(today, dt.time(12, 15)))
+                    self.assertIs(res_noon, fake_result)
+                    self.assertEqual(patched.call_count, 1)
+
+                    # Reset for next day: sleep syncs at 08:30 -> runs immediately
+                    next_day = today + dt.timedelta(days=1)
+                    upsert_daily_metric(conn, next_day.isoformat(), {"sleep_seconds": 27000}, "2026-12-23T08:30:00Z")
+                    conn.commit()
+                    res_wake = _maybe_run_daily_brief(conn, settings, now=dt.datetime.combine(next_day, dt.time(8, 30)))
+                    self.assertIs(res_wake, fake_result)
+                    self.assertEqual(patched.call_count, 2)
+                    self.assertEqual(get_sync_state(conn)["last_llm_brief_date"], next_day.isoformat())
+            finally:
+                conn.close()
+
+    def test_user_now_and_context_respect_user_tz_offset_across_utc_midnight(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                set_sync_state(conn, USER_TZ_OFFSET_KEY, "-300", "2026-12-23T01:00:00Z")
+                upsert_daily_metric(conn, "2026-12-22", {"steps": 6400, "sleep_seconds": 25200}, "2026-12-23T01:00:00Z")
+                conn.commit()
+
+                now_utc = dt.datetime(2026, 12, 23, 2, 0, tzinfo=dt.UTC)
+                local_dt = user_now(conn, now=now_utc)
+                self.assertEqual(local_dt.date(), dt.date(2026, 12, 22))
+                self.assertEqual(local_dt.hour, 21)
+
+                ctx = build_analysis_context(conn, window_days=7, today=local_dt.date())
+                self.assertEqual(ctx["as_of_date"], "2026-12-22")
             finally:
                 conn.close()
 

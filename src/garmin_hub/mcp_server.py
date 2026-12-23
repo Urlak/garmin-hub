@@ -21,7 +21,7 @@ from garmin_hub.analytics import (
     enrich_activity,
     select_latest_vo2_max,
 )
-from garmin_hub.db import connect_db, init_db
+from garmin_hub.db import connect_db, init_db, user_today
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot, load_hr_zone_bounds
 
 SLEEP_COLUMNS = (
@@ -91,8 +91,9 @@ def _resolve_date_range(
     days: int,
     *,
     max_days: int = 90,
+    today: dt.date | None = None,
 ) -> tuple[dt.date, dt.date]:
-    end = _parse_iso_date(end_date) or dt.date.today()
+    end = _parse_iso_date(end_date) or today or dt.date.today()
     if start_date:
         start = _parse_iso_date(start_date)
         assert start is not None
@@ -146,8 +147,8 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
         days: int = 14,
     ) -> dict[str, Any]:
         """Return daily health summaries for a date range (bounded to max 90 days)."""
-        start, end = _resolve_date_range(start_date, end_date, days, max_days=90)
         with _open_db() as conn:
+            start, end = _resolve_date_range(start_date, end_date, days, max_days=90, today=user_today(conn))
             rows = conn.execute(
                 f"""
                 SELECT {", ".join(DAILY_SERIES_FIELDS)}
@@ -167,9 +168,9 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
     @mcp.tool()
     def garmin_get_sleep(days: int = 14) -> dict[str, Any]:
         """Return recent sleep durations, stages, scores, bed/wake times, and regularity (max 90 days)."""
-        start, end = _resolve_date_range(None, None, days, max_days=90)
-        earliest_90d = (end - dt.timedelta(days=89)).isoformat()
         with _open_db() as conn:
+            start, end = _resolve_date_range(None, None, days, max_days=90, today=user_today(conn))
+            earliest_90d = (end - dt.timedelta(days=89)).isoformat()
             rows = conn.execute(
                 f"""
                 SELECT {", ".join(SLEEP_COLUMNS)}
@@ -203,9 +204,9 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
     @mcp.tool()
     def garmin_get_recovery(days: int = 14) -> dict[str, Any]:
         """Return recent Body Battery, HRV, resting HR, stress, and recovery baselines (max 90 days)."""
-        start, end = _resolve_date_range(None, None, days, max_days=90)
-        earliest_90d = (end - dt.timedelta(days=89)).isoformat()
         with _open_db() as conn:
+            start, end = _resolve_date_range(None, None, days, max_days=90, today=user_today(conn))
+            earliest_90d = (end - dt.timedelta(days=89)).isoformat()
             rows = conn.execute(
                 f"""
                 SELECT {", ".join(RECOVERY_COLUMNS)}
@@ -253,9 +254,10 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
                 """,
                 (bounded_limit,),
             ).fetchall()
+            today = user_today(conn)
         records = [dict(row) for row in rows]
         return {
-            "latest": select_latest_vo2_max(records, today=dt.date.today()),
+            "latest": select_latest_vo2_max(records, today=today),
             "count": len(records),
             "records": records,
         }
@@ -269,16 +271,15 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
         """List recent workouts from SQLite with optional activity_type filter (max 100 items)."""
         bounded_days = _clamp(days, 1, 365)
         bounded_limit = _clamp(limit, 1, 100)
-        start_iso = (dt.date.today() - dt.timedelta(days=bounded_days - 1)).isoformat()
-
-        params: list[Any] = [start_iso]
-        type_clause = ""
-        if activity_type and activity_type.strip():
-            type_clause = "AND LOWER(activity_type) = LOWER(?)"
-            params.append(activity_type.strip())
-        params.append(bounded_limit)
 
         with _open_db() as conn:
+            start_iso = (user_today(conn) - dt.timedelta(days=bounded_days - 1)).isoformat()
+            params: list[Any] = [start_iso]
+            type_clause = ""
+            if activity_type and activity_type.strip():
+                type_clause = "AND LOWER(activity_type) = LOWER(?)"
+                params.append(activity_type.strip())
+            params.append(bounded_limit)
             rows = conn.execute(
                 f"""
                 SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
@@ -302,11 +303,11 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
         """Return deterministic medians, deltas, and sleep regularity comparing recent window to baseline."""
         bounded_window = _clamp(window_days, 1, 90)
         bounded_baseline = _clamp(baseline_days, 7, 365)
-        today = dt.date.today()
         lookback = max(bounded_baseline, bounded_window, 90)
-        start_iso = (today - dt.timedelta(days=lookback - 1)).isoformat()
 
         with _open_db() as conn:
+            today = user_today(conn)
+            start_iso = (today - dt.timedelta(days=lookback - 1)).isoformat()
             rows = conn.execute(
                 """
                 SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,

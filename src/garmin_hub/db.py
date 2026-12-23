@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import sqlite3
@@ -9,6 +10,8 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+USER_TZ_OFFSET_KEY = "user_tz_offset_minutes"
 
 DAILY_METRIC_COLUMNS = (
     "steps",
@@ -403,6 +406,40 @@ def set_sync_state(conn: sqlite3.Connection, key: str, value: str, updated_at: s
 def get_sync_state(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute("SELECT key, value FROM sync_state").fetchall()
     return {str(row["key"]): str(row["value"]) for row in rows}
+
+
+def get_user_tz_offset_minutes(conn: sqlite3.Connection) -> int | None:
+    """Return validated user UTC offset in minutes saved in sync_state, or None."""
+    row = conn.execute(
+        "SELECT value FROM sync_state WHERE key = ?",
+        (USER_TZ_OFFSET_KEY,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        offset = int(str(row["value"]).strip())
+    except (TypeError, ValueError):
+        return None
+    if not (-720 <= offset <= 840) or offset % 15 != 0:
+        return None
+    return offset
+
+
+def user_now(conn: sqlite3.Connection, *, now: dt.datetime | None = None) -> dt.datetime:
+    """Return current datetime in the user's auto-detected Garmin timezone (or host local fallback)."""
+    offset = get_user_tz_offset_minutes(conn)
+    if now is not None:
+        if now.tzinfo is not None and offset is not None:
+            return now.astimezone(dt.timezone(dt.timedelta(minutes=offset)))
+        return now
+    if offset is not None:
+        return dt.datetime.now(dt.timezone(dt.timedelta(minutes=offset)))
+    return dt.datetime.now().astimezone()
+
+
+def user_today(conn: sqlite3.Connection, *, now: dt.datetime | None = None) -> dt.date:
+    """Return current calendar date in the user's auto-detected Garmin timezone."""
+    return user_now(conn, now=now).date()
 
 
 def backup_db(src_path: Path, dst_path: Path) -> Path:

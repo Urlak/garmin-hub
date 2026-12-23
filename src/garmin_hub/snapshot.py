@@ -28,7 +28,7 @@ from garmin_hub.analytics import (
     parse_hr_zone_bounds,
     select_latest_vo2_max,
 )
-from garmin_hub.db import get_sync_state
+from garmin_hub.db import get_sync_state, get_user_tz_offset_minutes, user_today
 
 SCHEMA_VERSION = 1
 KEY_WARNING_DAYS = 30
@@ -226,8 +226,14 @@ def refresh_snapshot_meta(
 ) -> dict[str, Any]:
     """Recompute staleness and API key expiry flags on a cached snapshot payload."""
     current_dt = _utc_now(now)
-    target_today = today if today is not None else (dt.date.today() if now is None else current_dt.date())
     meta = dict(payload.get("meta") or {})
+    raw_offset = meta.get("user_tz_offset_minutes")
+    if today is not None:
+        target_today = today
+    elif isinstance(raw_offset, int) and not isinstance(raw_offset, bool) and -720 <= raw_offset <= 840:
+        target_today = current_dt.astimezone(dt.timezone(dt.timedelta(minutes=raw_offset))).date()
+    else:
+        target_today = dt.date.today() if now is None else current_dt.date()
     last_sync_dt = _parse_iso_utc(meta.get("last_sync_ok_at"))
     if last_sync_dt is None:
         meta["stale"] = True
@@ -257,7 +263,17 @@ def build_snapshot(
 ) -> dict[str, Any]:
     """Build compact schema v1 garmin.json payload from local SQLite only."""
     current_dt = _utc_now(now)
-    target_today = today if today is not None else (dt.date.today() if now is None else current_dt.date())
+    tz_offset = get_user_tz_offset_minutes(conn)
+    if today is not None:
+        target_today = today
+    elif now is not None:
+        target_today = (
+            current_dt.astimezone(dt.timezone(dt.timedelta(minutes=tz_offset))).date()
+            if tz_offset is not None
+            else current_dt.date()
+        )
+    else:
+        target_today = user_today(conn)
     state = get_sync_state(conn)
 
     last_sync_ok_at = state.get("last_sync_ok_at") or None
@@ -370,6 +386,7 @@ def build_snapshot(
             "api_key_expires_at": expires_iso,
             "api_key_days_left": days_left,
             "api_key_warning": key_warning,
+            "user_tz_offset_minutes": tz_offset,
         },
         "today": today_summary,
         "baselines": baselines,
