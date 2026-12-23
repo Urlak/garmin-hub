@@ -682,6 +682,30 @@ function garminHub() {
       return `${(c * clamped).toFixed(1)} ${c.toFixed(1)}`;
     },
 
+    isDomainAvailable(name) {
+      const dc = this.insights && this.insights.data_coverage;
+      if (!dc || !dc.domains) return true;
+      return Boolean(dc.domains[name] && dc.domains[name].available);
+    },
+
+    isDaytimeOnly() {
+      const dc = this.insights && this.insights.data_coverage;
+      return Boolean(dc && dc.wear_pattern === 'daytime_only');
+    },
+
+    vitalsSummaryNote() {
+      const hs = this.insights && this.insights.health_signals;
+      if (!hs || hs.status === 'no_data' || hs.available_count === 0) {
+        return 'No biomarkers tracked yet.';
+      }
+      const total = hs.total_count || (Array.isArray(hs.signals) ? hs.signals.length : 5);
+      const avail = hs.available_count !== undefined ? hs.available_count : total;
+      if (avail >= total) {
+        return `All ${total} biomarkers are within your 28-day baseline.`;
+      }
+      return `All ${avail} tracked biomarkers are within your 28-day baseline.`;
+    },
+
     rebuildCards() {
       const t = this.today || {};
       const b = this.snapshot.baselines || {};
@@ -693,13 +717,16 @@ function garminHub() {
       const activeGoal = Math.max(15, Math.round((t.intensity_goal_min || 150) / 7));
       const floors = t.floors_ascended;
       const ready = t.readiness || {};
+      const readySub = ready.confidence && ready.confidence !== 'high' && ready.score !== null && ready.score !== undefined
+        ? (this.isDomainAvailable('sleep') ? 'partial est.' : 'daytime est.')
+        : 'est./100';
       const rhr = t.resting_hr;
       const rhrDelta = b.rhr_delta;
       const last30 = (this.snapshot.series && Array.isArray(this.snapshot.series.last_30d))
         ? this.snapshot.series.last_30d
         : [];
 
-      this.dailyRings = [
+      const rings = [
         {
           id: 'steps',
           label: 'Steps',
@@ -735,7 +762,7 @@ function garminHub() {
         {
           id: 'readiness',
           label: 'Ready',
-          sub: 'est./100',
+          sub: readySub,
           center: ready.score !== null && ready.score !== undefined ? String(ready.score) : '—',
           pct: ready.score !== null && ready.score !== undefined ? ready.score / 100 : 0,
           color: 'var(--c-ready)',
@@ -753,13 +780,16 @@ function garminHub() {
           color: 'var(--c-rhr)',
         },
       ];
+      this.dailyRings = this.isDomainAvailable('sleep')
+        ? rings
+        : rings.filter((item) => item.id !== 'sleep');
 
       const w = t.weight;
       const vo2 = t.vo2_max;
       const acwr = t.acwr || {};
       const hrvDelta = b.hrv_delta_pct;
 
-      this.trendPills = [
+      const pills = [
         {
           id: 'weight',
           label: 'Weight',
@@ -808,6 +838,9 @@ function garminHub() {
           sparkline: this.buildSparklinePoints(last30.map((r) => r.acwr)),
         },
       ];
+      this.trendPills = this.isDomainAvailable('hrv')
+        ? pills
+        : pills.filter((item) => item.id !== 'hrv');
     },
 
     buildMetricConfig() {
@@ -954,6 +987,11 @@ function garminHub() {
         case 'readiness': {
           const r = t.readiness || {};
           const fColors = ['var(--c-sleep)', 'var(--c-hrv)', 'var(--c-rhr)', 'var(--c-bb)', 'var(--c-ready)'];
+          let readyNote = 'Local estimate blending sleep, HRV, resting HR, Body Battery, stress, and 3d load.';
+          if (r.confidence && r.confidence !== 'high' && Array.isArray(r.missing_factors) && r.missing_factors.length > 0) {
+            const prefix = this.isDomainAvailable('sleep') ? 'Partial estimate' : 'Daytime estimate';
+            readyNote = `${prefix} (missing: ${r.missing_factors.join(', ')}).`;
+          }
           return {
             title: 'Readiness (est.)',
             latest: r.score !== null && r.score !== undefined ? `${r.score} / 100` : '—',
@@ -973,7 +1011,7 @@ function garminHub() {
             ],
             stages: [],
             factors: (r.factors || []).map((f, idx) => ({ ...f, color: fColors[idx % fColors.length] })),
-            note: 'Local estimate blending sleep, HRV, resting HR, Body Battery, stress, and 3d load.',
+            note: readyNote,
           };
         }
         case 'rhr': {
@@ -1163,11 +1201,19 @@ function garminHub() {
     updateSpotlightState() {
       const cfg = this.buildMetricConfig();
       const nonNullCount = (cfg.values || []).filter((v) => v !== null && v !== undefined).length;
+      const overnightUnavailable =
+        (this.metric === 'sleep' && !this.isDomainAvailable('sleep'))
+        || (this.metric === 'hrv' && !this.isDomainAvailable('hrv'));
       this.spotlight = {
         ...cfg,
         hasData: nonNullCount > 0,
         emptyMessage: nonNullCount === 0
-          ? (this.trendsError || cfg.emptyMessage || (this.range === '7d' ? 'No readings in last 7d — try 30d or 90d.' : 'No readings recorded in this range.'))
+          ? (
+              this.trendsError
+              || (overnightUnavailable ? 'Not tracked — requires wearing watch overnight.' : '')
+              || cfg.emptyMessage
+              || (this.range === '7d' ? 'No readings in last 7d — try 30d or 90d.' : 'No readings recorded in this range.')
+            )
           : '',
       };
     },
@@ -1434,9 +1480,13 @@ function garminHub() {
     _pickInitialInsightSection() {
       const hs = this.insights.health_signals;
       if (hs && hs.anomaly_count > 0) return 'vitals';
+      const sleepAvail = this.isDomainAvailable('sleep');
       const si = this.insights.sleep_intelligence;
-      if (si && (si.verdict === 'Short / Debt' || si.verdict === 'Restless')) return 'sleep';
-      return si ? 'sleep' : 'vitals';
+      if (sleepAvail && si && (si.verdict === 'Short / Debt' || si.verdict === 'Restless')) return 'sleep';
+      if (sleepAvail && si) return 'sleep';
+      if (this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d) return 'cardio';
+      if (this.insights.fitness_age) return 'fitness';
+      return 'vitals';
     },
 
     metricHelp(id) {
@@ -1465,6 +1515,7 @@ function garminHub() {
 
     signalStatusStyle(hs) {
       const st = hs ? hs.status : 'ok';
+      if (st === 'no_data') return 'background:rgba(148,163,184,0.16);color:var(--text-muted);';
       if (st === 'alert') return 'background:rgba(244,91,105,0.16);color:var(--error);';
       if (st === 'watch') return 'background:rgba(245,185,66,0.16);color:var(--warning);';
       return 'background:rgba(45,212,143,0.16);color:var(--success);';
@@ -1559,14 +1610,16 @@ function garminHub() {
     },
 
     signalBadgeLabel(sig) {
-      if (!sig || sig.status !== 'flagged') return 'Normal';
+      if (!sig || sig.status === 'no_data') return 'No data';
+      if (sig.status !== 'flagged') return 'Normal';
       if (sig.key === 'hrv') return 'Below normal';
       if (sig.key === 'spo2_breathing') return 'Low dip';
       return 'Elevated';
     },
 
     signalBadgeStyle(sig) {
-      if (!sig || sig.status !== 'flagged') return 'background:rgba(45,212,143,0.16);color:var(--success);';
+      if (!sig || sig.status === 'no_data') return 'background:rgba(148,163,184,0.16);color:var(--text-muted);';
+      if (sig.status !== 'flagged') return 'background:rgba(45,212,143,0.16);color:var(--success);';
       if (sig.key === 'spo2_breathing') return 'background:rgba(244,91,105,0.16);color:var(--error);';
       return 'background:rgba(245,185,66,0.16);color:var(--warning);';
     },
@@ -1667,17 +1720,29 @@ function garminHub() {
 
     briefFactPills() {
       const t = this.today || {};
-      const pills = [];
+      const candidates = [];
       if (t.sleep_seconds !== null && t.sleep_seconds !== undefined) {
-        pills.push({ label: "Last night's sleep", value: this.fmtDuration(t.sleep_seconds) });
+        candidates.push({ label: "Last night's sleep", value: this.fmtDuration(t.sleep_seconds) });
       }
       if (t.hrv_last_night !== null && t.hrv_last_night !== undefined) {
-        pills.push({ label: 'HRV', value: `${Math.round(t.hrv_last_night)} ms` });
+        candidates.push({ label: 'HRV', value: `${Math.round(t.hrv_last_night)} ms` });
       }
       if (t.body_battery_latest !== null && t.body_battery_latest !== undefined) {
-        pills.push({ label: 'Body Battery', value: `${this.fmtInt(t.body_battery_latest)} now` });
+        candidates.push({ label: 'Body Battery', value: `${this.fmtInt(t.body_battery_latest)} now` });
       }
-      return pills;
+      if (t.resting_hr !== null && t.resting_hr !== undefined) {
+        candidates.push({ label: 'Resting HR', value: `${this.fmtInt(t.resting_hr)} bpm` });
+      }
+      if (t.steps !== null && t.steps !== undefined) {
+        candidates.push({ label: 'Steps', value: this.fmtInt(t.steps) });
+      }
+      if (t.active_minutes !== null && t.active_minutes !== undefined) {
+        candidates.push({ label: 'Active min', value: `${this.fmtInt(t.active_minutes)}m` });
+      }
+      if (t.stress_avg !== null && t.stress_avg !== undefined) {
+        candidates.push({ label: 'Stress', value: this.fmtInt(t.stress_avg) });
+      }
+      return candidates.slice(0, 3);
     },
 
     cardioTotalLabel() {
@@ -1722,17 +1787,30 @@ function garminHub() {
       const flaggedNames = hs && Array.isArray(hs.signals)
         ? hs.signals.filter((s) => s.status === 'flagged').map((s) => shortName[s.key] || s.label)
         : [];
+      const totalSignals = (hs && hs.total_count) || (hs && Array.isArray(hs.signals) ? hs.signals.length : 5);
+      const availableSignals = hs && hs.available_count !== undefined
+        ? hs.available_count
+        : (hs && Array.isArray(hs.signals) ? hs.signals.filter((s) => s.status !== 'no_data').length : totalSignals);
       const anomalyCount = hs ? hs.anomaly_count : 0;
-      const vitalsVal = !hs ? '—' : (anomalyCount >= 3 ? 'Check' : (anomalyCount === 2 ? 'Watch' : 'Normal'));
-      let vitalsSub = '5/5 normal';
-      if (!hs) {
-        vitalsSub = 'No data';
-      } else if (flaggedNames.length > 0) {
-        vitalsSub = flaggedNames.length <= 3
-          ? flaggedNames.join(' · ')
-          : `${flaggedNames.slice(0, 2).join(' · ')} +${flaggedNames.length - 2}`;
+      let vitalsVal = 'Normal';
+      let vitalsSub = `${availableSignals}/${totalSignals} normal`;
+      let vitalsTone = 'var(--success)';
+      let vitalsDot = 'var(--success)';
+      if (!hs || hs.status === 'no_data' || availableSignals === 0) {
+        vitalsVal = 'No data';
+        vitalsSub = `0/${totalSignals} tracked`;
+        vitalsTone = 'var(--text-muted)';
+        vitalsDot = '';
+      } else {
+        vitalsVal = anomalyCount >= 3 ? 'Check' : (anomalyCount === 2 || (anomalyCount >= 1 && availableSignals <= 2) ? 'Watch' : 'Normal');
+        if (flaggedNames.length > 0) {
+          vitalsSub = flaggedNames.length <= 3
+            ? flaggedNames.join(' · ')
+            : `${flaggedNames.slice(0, 2).join(' · ')} +${flaggedNames.length - 2}`;
+        }
+        vitalsTone = anomalyCount >= 3 ? 'var(--error)' : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)');
+        vitalsDot = vitalsTone;
       }
-      const vitalsTone = anomalyCount >= 3 ? 'var(--error)' : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)');
 
       const sleepSec = this.today && this.today.sleep_seconds;
       const sleepVal = sleepSec ? this.fmtDuration(sleepSec) : (si ? si.verdict : '—');
@@ -1770,14 +1848,14 @@ function garminHub() {
         : (zm ? `${this.fmtMinutesHM(zm.total_min)} · 30d` : '30d zones');
       const cardioTone = ce && ce.delta_pct !== null && ce.delta_pct >= 0 ? 'var(--success)' : 'var(--text-muted)';
 
-      return [
+      const tiles = [
         {
           id: 'vitals',
           label: 'Vitals',
           value: vitalsVal,
           sub: vitalsSub,
           tone: vitalsTone,
-          dotColor: anomalyCount >= 3 ? 'var(--error)' : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)'),
+          dotColor: vitalsDot,
         },
         {
           id: 'sleep',
@@ -1804,6 +1882,9 @@ function garminHub() {
           dotColor: '',
         },
       ];
+      return this.isDomainAvailable('sleep')
+        ? tiles
+        : tiles.filter((item) => item.id !== 'sleep');
     },
 
     visibleVitals() {

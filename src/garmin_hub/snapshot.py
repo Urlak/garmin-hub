@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from garmin_hub.analytics import (
     compute_daily_acwr_series,
     compute_daily_readiness_series,
     compute_daily_weight_ema_series,
+    compute_data_coverage,
     compute_health_signals,
     compute_readiness,
     compute_sleep_intelligence,
@@ -196,13 +198,26 @@ def build_insights_bundle(
     *,
     today: dt.date,
     state: dict[str, str] | None = None,
+    vo2_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], float | None, dict[int, dict[str, int]]]:
     """Compute unified insights dict, optional target weight_kg, and HR zone bpm bounds."""
     hr_bounds = load_hr_zone_bounds(conn)
     weight_goal_kg = load_weight_goal_kg(conn, state=state)
     fitness_age = parse_fitness_age_levers(_load_latest_raw_json(conn, "fitness_age"))
     activity_dicts = [dict(r) for r in activity_rows]
+    if vo2_rows is None:
+        fetched_vo2 = conn.execute(
+            """
+            SELECT date_iso, vo2_max_running, vo2_max_cycling, vo2_max_generic
+            FROM vo2_max_records
+            ORDER BY date_iso DESC
+            """
+        ).fetchall()
+        vo2_dicts = [dict(r) for r in fetched_vo2]
+    else:
+        vo2_dicts = [dict(r) for r in vo2_rows]
     insights = {
+        "data_coverage": compute_data_coverage(daily_dicts, vo2_dicts, activity_dicts, today=today),
         "health_signals": compute_health_signals(daily_dicts, today=today),
         "sleep_intelligence": compute_sleep_intelligence(daily_dicts, today=today),
         "fitness_age": fitness_age,
@@ -341,6 +356,7 @@ def build_snapshot(
         load_dicts,
         today=target_today,
         state=state,
+        vo2_rows=[dict(row) for row in vo2_rows],
     )
     recent_activities = [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in activity_rows]
 

@@ -312,7 +312,13 @@ def build_analysis_context(
         (window_start, target_today.isoformat()),
     ).fetchall()
 
-    insights, weight_goal_kg, hr_bounds = build_insights_bundle(conn, daily_dicts, load_dicts, today=target_today)
+    insights, weight_goal_kg, hr_bounds = build_insights_bundle(
+        conn,
+        daily_dicts,
+        load_dicts,
+        today=target_today,
+        vo2_rows=[dict(row) for row in vo2_rows],
+    )
     baselines = compute_baselines(daily_dicts, today=target_today)
     readiness = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
     acwr = compute_acwr(load_dicts, today=target_today)
@@ -325,7 +331,11 @@ def build_analysis_context(
     if sleep_dur is not None:
         today_ctx["sleep_duration"] = sleep_dur
     if readiness.get("score") is not None:
-        today_ctx["readiness"] = {"score": readiness["score"], "label": readiness.get("label")}
+        ready_ctx: dict[str, Any] = {"score": readiness["score"], "label": readiness.get("label")}
+        if readiness.get("confidence") != "high":
+            ready_ctx["confidence"] = readiness.get("confidence")
+            ready_ctx["coverage_pct"] = readiness.get("coverage_pct")
+        today_ctx["readiness"] = ready_ctx
     if acwr:
         today_ctx["acwr"] = _compact_dict(acwr, ("ratio", "status", "acute_7d", "chronic_28d_weekly"))
     if weight:
@@ -337,6 +347,8 @@ def build_analysis_context(
             vo2_latest, ("value", "sport", "recorded_date", "days_ago", "fitness_age")
         )
 
+    dc = insights.get("data_coverage") or {}
+    unavailable_domains = list(dc.get("unavailable_domains") or [])
     hs = insights["health_signals"]
     si = insights["sleep_intelligence"]
     fa = insights["fitness_age"]
@@ -346,34 +358,43 @@ def build_analysis_context(
         for s in hs.get("signals", [])
         if s.get("status") == "flagged"
     ]
-    sleep_ctx: dict[str, Any] = {}
-    if si.get("verdict") is not None:
-        sleep_ctx["verdict"] = si["verdict"]
-    debt_human = _fmt_sleep_debt_human(si.get("sleep_debt_7d_min"))
-    if debt_human is not None:
-        sleep_ctx["sleep_debt_7d"] = debt_human
-    next_need_human = format_minutes_hm(si.get("next_sleep_need_min"))
-    if next_need_human is not None:
-        sleep_ctx["next_sleep_need"] = next_need_human
-    if si.get("sleep_efficiency_pct") is not None:
-        sleep_ctx["sleep_efficiency_pct"] = si["sleep_efficiency_pct"]
-    jetlag_human = format_minutes_hm(si.get("social_jetlag_min"))
-    if jetlag_human is not None:
-        sleep_ctx["weekend_sleep_shift"] = jetlag_human
-
     compact_insights: dict[str, Any] = {
+        "data_coverage": {
+            "wear_pattern": dc.get("wear_pattern"),
+            "unavailable_domains": unavailable_domains,
+        },
         "health_signals": {
             "status": hs.get("status"),
             "anomaly_count": hs.get("anomaly_count"),
+            "available_count": hs.get("available_count"),
+            "total_count": hs.get("total_count"),
             "flagged": flagged_signals,
         },
-        "sleep": sleep_ctx,
-        "hrv_corridor": _compact_dict(
-            latest_daily, ("hrv_baseline_low", "hrv_baseline_upper", "hrv_status")
-        ),
         "monotony_7d": cl.get("monotony_7d"),
         "streaks": cl.get("streaks"),
     }
+    if "sleep" not in unavailable_domains:
+        sleep_ctx: dict[str, Any] = {}
+        if si.get("verdict") is not None:
+            sleep_ctx["verdict"] = si["verdict"]
+        debt_human = _fmt_sleep_debt_human(si.get("sleep_debt_7d_min"))
+        if debt_human is not None:
+            sleep_ctx["sleep_debt_7d"] = debt_human
+        next_need_human = format_minutes_hm(si.get("next_sleep_need_min"))
+        if next_need_human is not None:
+            sleep_ctx["next_sleep_need"] = next_need_human
+        if si.get("sleep_efficiency_pct") is not None:
+            sleep_ctx["sleep_efficiency_pct"] = si["sleep_efficiency_pct"]
+        jetlag_human = format_minutes_hm(si.get("social_jetlag_min"))
+        if jetlag_human is not None:
+            sleep_ctx["weekend_sleep_shift"] = jetlag_human
+        if sleep_ctx:
+            compact_insights["sleep"] = sleep_ctx
+    hrv_corridor = _compact_dict(
+        latest_daily, ("hrv_baseline_low", "hrv_baseline_upper", "hrv_status")
+    )
+    if hrv_corridor:
+        compact_insights["hrv_corridor"] = hrv_corridor
     if fa:
         compact_insights["fitness_age"] = _compact_dict(
             fa, ("fitness_age", "chronological_age", "achievable_fitness_age")
@@ -453,6 +474,7 @@ def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[
         "Use plain language without unexplained acronyms (e.g., say 'heart rate variability (HRV)' or 'resting heart rate' the first time). "
         "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), "
         "like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
+        "DATA COVERAGE RULE: If insights.data_coverage.unavailable_domains lists metrics (e.g., sleep, hrv, spo2), the user intentionally does not track them (e.g., does not wear the watch overnight). Never treat their absence as an anomaly, never advise wearing the watch to sleep, and base your brief strictly on the available daytime and activity metrics. "
         "Connect related signals together to explain what is off, mention realistic everyday non-medical possibilities "
         "(accumulated sleep deficit, late meal or alcohol, work/travel stress, dehydration, congestion, or coming down with something), "
         "and give a concrete plan for today. "

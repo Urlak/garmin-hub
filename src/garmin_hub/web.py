@@ -251,6 +251,7 @@ def create_app(settings: Settings) -> FastAPI:
                 baseline_dicts,
                 load_dicts,
                 today=today,
+                vo2_rows=[dict(row) for row in vo2_rows],
             )
         finally:
             conn.close()

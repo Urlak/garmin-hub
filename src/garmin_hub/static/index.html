@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/app.css?v=5" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=5" defer></script>
+  <script src="/static/app.js?v=6" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -434,6 +434,7 @@
         <div>
           <h2 class="page-title">Insights</h2>
           <div class="meta-label">Daily summary and health checks</div>
+          <div class="meta-label" x-show="isDaytimeOnly()">Daytime-only wear detected — overnight sleep &amp; HRV metrics are hidden.</div>
         </div>
       </div>
 
@@ -534,9 +535,7 @@
           <strong x-text="insightCardHelp('vitals').title"></strong>
           <span x-text="insightCardHelp('vitals').text"></span>
         </div>
-        <p class="spotlight-note" x-show="!showAllVitals && (!insights.health_signals || insights.health_signals.anomaly_count === 0)">
-          All 5 biomarkers are within your 28-day baseline.
-        </p>
+        <p class="spotlight-note" x-show="!showAllVitals && (!insights.health_signals || insights.health_signals.anomaly_count === 0)" x-text="vitalsSummaryNote()"></p>
         <div class="insight-card-grid" x-show="visibleVitals().length > 0">
           <template x-for="sig in visibleVitals()" :key="sig.key">
             <div class="signal-card-row" :class="{ 'is-flagged': sig.status === 'flagged' }">

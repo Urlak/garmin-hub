@@ -463,10 +463,22 @@ def _score_readiness_for_row(
     raw_factors.append(("3d training load", 0.10, load_score))
 
     available = [(name, weight, score) for name, weight, score in raw_factors if score is not None]
-    if not available:
-        return {"score": None, "label": "No data", "is_estimate": True, "factors": []}
-
+    missing_factors = [name for name, _, score in raw_factors if score is None]
     total_weight = sum(weight for _, weight, _ in available)
+    coverage_pct = int(round(total_weight * 100))
+    has_physio = any(score is not None for _, _, score in raw_factors[:4])
+    if not available or not has_physio or total_weight < 0.30:
+        return {
+            "score": None,
+            "label": "Insufficient data" if available else "No data",
+            "is_estimate": True,
+            "coverage_pct": coverage_pct,
+            "confidence": "none",
+            "missing_factors": missing_factors,
+            "factors": [],
+        }
+
+    confidence = "high" if coverage_pct >= 75 else ("partial" if coverage_pct >= 40 else "low")
     weighted_sum = 0.0
     factors_out: list[dict[str, Any]] = []
     for name, weight, score in available:
@@ -493,6 +505,9 @@ def _score_readiness_for_row(
         "score": final_score,
         "label": label,
         "is_estimate": True,
+        "coverage_pct": coverage_pct,
+        "confidence": confidence,
+        "missing_factors": missing_factors,
         "factors": factors_out,
     }
 
@@ -511,7 +526,15 @@ def compute_readiness(
         if has_core_daily_metrics(row) and (day := _parse_date(row.get("date_iso"))) is not None and day <= today
     ]
     if not dated_rows:
-        return {"score": None, "label": "No data", "is_estimate": True, "factors": []}
+        return {
+            "score": None,
+            "label": "No data",
+            "is_estimate": True,
+            "coverage_pct": 0,
+            "confidence": "none",
+            "missing_factors": [],
+            "factors": [],
+        }
     dated_rows.sort(key=lambda item: item[0])
     target_day, target_row = dated_rows[-1]
     return _score_readiness_for_row(
@@ -756,6 +779,84 @@ def _to_epoch_seconds(raw_ts: Any) -> float | None:
     return ts_val / 1000.0 if abs(ts_val) > 10_000_000_000 else ts_val
 
 
+def compute_data_coverage(
+    daily_rows: Sequence[Mapping[str, Any]],
+    vo2_rows: Sequence[Mapping[str, Any]],
+    activities: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+) -> dict[str, Any]:
+    """Detect available metric domains and wear pattern over the last 30 days (sparse metrics use full history)."""
+    rows_30d = _filter_window(daily_rows, today=today, days=30)
+    start_30d = today - dt.timedelta(days=29)
+    days_with_core_30d = sum(1 for r in rows_30d if has_core_daily_metrics(r))
+
+    def _daily_domain(predicate: Any) -> dict[str, Any]:
+        days = sum(1 for r in rows_30d if predicate(r))
+        return {"days_30d": days, "available": days > 0}
+
+    weight_days_30d = sum(
+        1 for r in rows_30d if (w := _as_float(r.get("weight_kg"))) is not None and w > 0
+    )
+    weight_any = any(
+        (w := _as_float(r.get("weight_kg"))) is not None and w > 0 for r in daily_rows
+    )
+
+    def _has_vo2(row: Mapping[str, Any]) -> bool:
+        return any(
+            row.get(k) is not None for k in ("vo2_max_generic", "vo2_max_running", "vo2_max_cycling")
+        )
+
+    vo2_dates_30d = {
+        d
+        for r in vo2_rows
+        if _has_vo2(r) and (d := _parse_date(r.get("date_iso"))) is not None and start_30d <= d <= today
+    }
+    vo2_any = any(_has_vo2(r) for r in vo2_rows)
+
+    act_dates_30d = {
+        d
+        for a in activities
+        if (d := _parse_date(a.get("date_iso"))) is not None and start_30d <= d <= today
+    }
+
+    domains: dict[str, dict[str, Any]] = {
+        "sleep": _daily_domain(lambda r: r.get("sleep_seconds") is not None),
+        "hrv": _daily_domain(lambda r: r.get("hrv_last_night") is not None),
+        "resting_hr": _daily_domain(lambda r: r.get("resting_hr") is not None),
+        "body_battery": _daily_domain(
+            lambda r: r.get("body_battery_high") is not None or r.get("body_battery_latest") is not None
+        ),
+        "stress": _daily_domain(lambda r: r.get("stress_avg") is not None),
+        "steps": _daily_domain(lambda r: r.get("steps") is not None),
+        "floors": _daily_domain(lambda r: r.get("floors_ascended") is not None),
+        "active_minutes": _daily_domain(lambda r: compute_active_minutes(r) is not None),
+        "spo2": _daily_domain(lambda r: r.get("spo2_min") is not None or r.get("spo2_avg") is not None),
+        "respiration": _daily_domain(lambda r: r.get("respiration_avg") is not None),
+        "weight": {"days_30d": weight_days_30d, "available": weight_any},
+        "vo2_max": {"days_30d": len(vo2_dates_30d), "available": vo2_any},
+        "activities": {"days_30d": len(act_dates_30d), "available": len(activities) > 0},
+    }
+
+    if days_with_core_30d == 0 and not domains["activities"]["available"]:
+        wear_pattern = "empty"
+    elif days_with_core_30d == 0:
+        wear_pattern = "workouts_only"
+    elif not domains["sleep"]["available"] and not domains["hrv"]["available"]:
+        wear_pattern = "daytime_only"
+    else:
+        wear_pattern = "24h"
+
+    unavailable_domains = sorted(k for k, v in domains.items() if not v["available"])
+    return {
+        "window_days": 30,
+        "days_with_core_30d": days_with_core_30d,
+        "wear_pattern": wear_pattern,
+        "domains": domains,
+        "unavailable_domains": unavailable_domains,
+    }
+
+
 def compute_health_signals(
     daily_rows: Sequence[Mapping[str, Any]],
     *,
@@ -778,22 +879,28 @@ def compute_health_signals(
     rhr = _as_float(latest.get("resting_hr"))
     rhr_base = _med("resting_hr")
     rhr_flag = bool(rhr is not None and rhr_base is not None and (rhr - rhr_base) >= 3.0)
+    rhr_status = "no_data" if rhr is None else ("flagged" if rhr_flag else "ok")
+    rhr_note = (
+        "No recent reading"
+        if rhr is None
+        else (
+            f"{rhr - rhr_base:+.1f} bpm above your normal — body working harder at rest"
+            if (rhr_flag and rhr_base is not None)
+            else "Within your normal resting range"
+        )
+    )
     signals.append(
         {
             "key": "resting_hr",
             "label": "Resting HR",
-            "status": "flagged" if rhr_flag else "ok",
+            "status": rhr_status,
             "value": f"{int(round(rhr))} bpm" if rhr is not None else "—",
             "baseline": f"{rhr_base:.1f} bpm" if rhr_base is not None else "—",
             "numeric_value": round(rhr, 1) if rhr is not None else None,
             "baseline_value": rhr_base,
             "baseline_low": None,
             "baseline_high": round(rhr_base + 3.0, 1) if rhr_base is not None else None,
-            "note": (
-                f"{rhr - rhr_base:+.1f} bpm above your normal — body working harder at rest"
-                if (rhr_flag and rhr is not None and rhr_base is not None)
-                else "Within your normal resting range"
-            ),
+            "note": rhr_note,
         }
     )
 
@@ -820,20 +927,21 @@ def compute_health_signals(
         hrv_bl_str = f"{hrv_base:.1f} ms"
     else:
         hrv_bl_str = "—"
+    hrv_status = "no_data" if hrv is None else ("flagged" if hrv_flag else "ok")
     hrv_note = "Balanced — normal load"
-    if hrv_flag:
+    if hrv is None:
+        hrv_note = "No overnight reading"
+    elif hrv_flag:
         hrv_note = (
             f"Below corridor ({below_streak} night{'s' if below_streak != 1 else ''}) — ease off"
             if below_streak >= 1
             else "More than 15% below 28d median"
         )
-    elif hrv is None:
-        hrv_note = "No reading yet"
     signals.append(
         {
             "key": "hrv",
             "label": "HRV",
-            "status": "flagged" if hrv_flag else "ok",
+            "status": hrv_status,
             "value": f"{int(round(hrv))} ms" if hrv is not None else "—",
             "baseline": hrv_bl_str,
             "numeric_value": round(hrv, 1) if hrv is not None else None,
@@ -849,22 +957,28 @@ def compute_health_signals(
     resp = _as_float(latest.get("respiration_avg"))
     resp_base = _med("respiration_avg")
     resp_flag = bool(resp is not None and resp_base is not None and (resp - resp_base) >= 1.5)
+    resp_status = "no_data" if resp is None else ("flagged" if resp_flag else "ok")
+    resp_note = (
+        "No recent reading"
+        if resp is None
+        else (
+            f"{resp - resp_base:+.1f} breaths/min above normal — mild strain or congestion"
+            if (resp_flag and resp_base is not None)
+            else "Steady breathing rate"
+        )
+    )
     signals.append(
         {
             "key": "respiration",
             "label": "Respiration",
-            "status": "flagged" if resp_flag else "ok",
+            "status": resp_status,
             "value": f"{resp:.1f} brpm" if resp is not None else "—",
             "baseline": f"{resp_base:.1f} brpm" if resp_base is not None else "—",
             "numeric_value": round(resp, 1) if resp is not None else None,
             "baseline_value": resp_base,
             "baseline_low": None,
             "baseline_high": round(resp_base + 1.5, 1) if resp_base is not None else None,
-            "note": (
-                f"{resp - resp_base:+.1f} breaths/min above normal — mild strain or congestion"
-                if (resp_flag and resp is not None and resp_base is not None)
-                else "Steady breathing rate"
-            ),
+            "note": resp_note,
         }
     )
 
@@ -873,18 +987,24 @@ def compute_health_signals(
     spo2_avg = _as_float(latest.get("spo2_avg"))
     disruption = str(latest.get("breathing_disruption") or "").strip().upper()
     disruption_flag = disruption not in {"", "NONE", "MINIMAL", "UNKNOWN"}
+    spo2_missing = spo2_min is None and spo2_avg is None and not disruption_flag
     spo2_flag = bool((spo2_min is not None and spo2_min < 90.0) or disruption_flag)
+    spo2_status = "no_data" if spo2_missing else ("flagged" if spo2_flag else "ok")
     spo2_val = f"min {int(round(spo2_min))}%" if spo2_min is not None else (f"{spo2_avg:.0f}%" if spo2_avg is not None else "—")
     spo2_note = (
-        f"Breathing disruption: {disruption.capitalize()}"
-        if disruption_flag
-        else ("Dipped below 90% overnight (watch if it repeats)" if spo2_flag else "Normal overnight oxygen")
+        "No overnight reading"
+        if spo2_missing
+        else (
+            f"Breathing disruption: {disruption.capitalize()}"
+            if disruption_flag
+            else ("Dipped below 90% overnight (watch if it repeats)" if spo2_flag else "Normal overnight oxygen")
+        )
     )
     signals.append(
         {
             "key": "spo2_breathing",
             "label": "SpO2 / Breathing",
-            "status": "flagged" if spo2_flag else "ok",
+            "status": spo2_status,
             "value": spo2_val,
             "baseline": ">= 90% min",
             "numeric_value": round(spo2_min, 1) if spo2_min is not None else (round(spo2_avg, 1) if spo2_avg is not None else None),
@@ -902,39 +1022,53 @@ def compute_health_signals(
         sl_stress is not None
         and ((sl_stress_base is not None and (sl_stress - sl_stress_base) >= 6.0) or sl_stress > 25.0)
     )
+    sl_stress_status = "no_data" if sl_stress is None else ("flagged" if stress_flag else "ok")
+    sl_stress_note = (
+        "No overnight reading"
+        if sl_stress is None
+        else (
+            "Higher overnight stress than usual — less restorative sleep"
+            if stress_flag
+            else "Calm overnight recovery"
+        )
+    )
     signals.append(
         {
             "key": "sleep_stress",
             "label": "Sleep Stress",
-            "status": "flagged" if stress_flag else "ok",
+            "status": sl_stress_status,
             "value": f"{int(round(sl_stress))}" if sl_stress is not None else "—",
             "baseline": f"{sl_stress_base:.1f}" if sl_stress_base is not None else "<= 25",
             "numeric_value": round(sl_stress, 1) if sl_stress is not None else None,
             "baseline_value": sl_stress_base if sl_stress_base is not None else 25.0,
             "baseline_low": 0.0,
             "baseline_high": 25.0,
-            "note": (
-                "Higher overnight stress than usual — less restorative sleep"
-                if stress_flag
-                else "Calm overnight recovery"
-            ),
+            "note": sl_stress_note,
         }
     )
 
     anomaly_count = sum(1 for s in signals if s["status"] == "flagged")
-    if anomaly_count >= 3:
+    available_count = sum(1 for s in signals if s["status"] != "no_data")
+    total_count = len(signals)
+    if available_count == 0:
+        status, label = "no_data", "No vitals data"
+    elif anomaly_count >= 3:
         status, label = "alert", "Check vitals"
-    elif anomaly_count == 2:
-        status, label = "watch", "Watch recovery"
+    elif anomaly_count == 2 or (anomaly_count >= 1 and available_count <= 2):
+        status = "watch"
+        label = "Watch recovery" if anomaly_count >= 2 else f"{anomaly_count}/{available_count} flagged"
     elif anomaly_count == 1:
-        status, label = "ok", "All mostly normal (1 flag)"
+        status, label = "ok", f"{available_count - 1}/{available_count} normal (1 flag)"
     else:
-        status, label = "ok", "All vitals normal"
+        status = "ok"
+        label = "All vitals normal" if available_count == total_count else f"{available_count}/{total_count} vitals normal"
 
     return {
         "status": status,
         "label": label,
         "anomaly_count": anomaly_count,
+        "available_count": available_count,
+        "total_count": total_count,
         "signals": signals,
     }
 

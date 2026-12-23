@@ -186,6 +186,7 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(snap.json()["schema_version"], 1)
                 self.assertIn("insights", snap.json())
                 self.assertIn("health_signals", snap.json()["insights"])
+                self.assertIn("data_coverage", snap.json()["insights"])
 
                 trends = client.get("/api/trends?days=30")
                 self.assertEqual(trends.status_code, 200)
@@ -197,6 +198,7 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("acwr", tdata)
                 self.assertIn("weight", tdata)
                 self.assertIn("insights", tdata)
+                self.assertIn("data_coverage", tdata["insights"])
                 self.assertEqual(tdata["daily"][0]["weight_ema"], 77.5)
 
                 acts_resp = client.get("/api/activities?days=30")
@@ -322,6 +324,7 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(overview["today"]["steps"], 8123)
                 self.assertEqual(overview["today"]["stress_avg"], 22)
                 self.assertIn("insights", overview)
+                self.assertIn("data_coverage", overview["insights"])
 
                 sleep_resp = client.post(
                     "/mcp",

@@ -28,6 +28,7 @@ from garmin_hub.db import (
 )
 from garmin_hub.llm import (
     build_analysis_context,
+    build_prompts,
     compare_models,
     estimate_cost_usd,
     format_comparison_table,
@@ -432,6 +433,38 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                 self.assertEqual(ctx["as_of_date"], "2026-12-22")
             finally:
                 conn.close()
+
+    def test_daytime_only_context_and_prompt_include_data_coverage_rule(self) -> None:
+        today = dt.date(2026, 12, 23)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                for off in range(10):
+                    day = (today - dt.timedelta(days=off)).isoformat()
+                    upsert_daily_metric(
+                        conn,
+                        day,
+                        {"steps": 8000, "resting_hr": 56, "body_battery_high": 80, "stress_avg": 25},
+                        "2026-12-23T12:00:00Z",
+                    )
+                conn.commit()
+                ctx = build_analysis_context(conn, window_days=7, today=today)
+            finally:
+                conn.close()
+
+        dc = ctx["insights"]["data_coverage"]
+        self.assertEqual(dc["wear_pattern"], "daytime_only")
+        self.assertIn("sleep", dc["unavailable_domains"])
+        self.assertIn("hrv", dc["unavailable_domains"])
+        self.assertNotIn("sleep", ctx["insights"])
+        self.assertNotIn("hrv_corridor", ctx["insights"])
+        self.assertEqual(ctx["insights"]["health_signals"]["available_count"], 1)
+        self.assertEqual(ctx["today"]["readiness"]["confidence"], "low")
+
+        sys_prompt, _user_prompt = build_prompts(ctx, language="en")
+        self.assertIn("DATA COVERAGE RULE", sys_prompt)
+        self.assertIn("unavailable_domains", sys_prompt)
 
 
 if __name__ == "__main__":

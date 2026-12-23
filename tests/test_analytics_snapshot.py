@@ -13,6 +13,7 @@ from garmin_hub.analytics import (
     compute_acwr,
     compute_baselines,
     compute_cardio_and_load,
+    compute_data_coverage,
     compute_daily_weight_ema_series,
     compute_health_signals,
     compute_readiness,
@@ -558,6 +559,92 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                     {"api_key_expired", "last_sync_failed", "worker_silent", "last_llm_failed"}.issubset(codes)
                 )
                 self.assertTrue(bad_status["api_key"]["expired"])
+            finally:
+                conn.close()
+
+    def test_daytime_only_coverage_health_signals_and_readiness(self) -> None:
+        today = dt.date(2026, 12, 23)
+        daily_rows = [
+            {
+                "date_iso": (today - dt.timedelta(days=off)).isoformat(),
+                "steps": 8500,
+                "resting_hr": 56,
+                "body_battery_high": 82,
+                "body_battery_latest": 55,
+                "stress_avg": 24,
+            }
+            for off in range(30)
+        ]
+        acts = [{"date_iso": (today - dt.timedelta(days=1)).isoformat(), "training_load": 55.0}]
+
+        cov = compute_data_coverage(daily_rows, [], acts, today=today)
+        self.assertEqual(cov["wear_pattern"], "daytime_only")
+        self.assertFalse(cov["domains"]["sleep"]["available"])
+        self.assertFalse(cov["domains"]["hrv"]["available"])
+        self.assertTrue(cov["domains"]["resting_hr"]["available"])
+        self.assertIn("sleep", cov["unavailable_domains"])
+        self.assertIn("hrv", cov["unavailable_domains"])
+
+        hs = compute_health_signals(daily_rows, today=today)
+        self.assertEqual(hs["available_count"], 1)
+        self.assertEqual(hs["total_count"], 5)
+        self.assertEqual(hs["status"], "ok")
+        self.assertEqual(hs["label"], "1/5 vitals normal")
+        by_key = {s["key"]: s for s in hs["signals"]}
+        self.assertEqual(by_key["resting_hr"]["status"], "ok")
+        for key in ("hrv", "respiration", "spo2_breathing", "sleep_stress"):
+            self.assertEqual(by_key[key]["status"], "no_data")
+
+        # Single available signal flagged -> watch (not "All mostly normal").
+        flagged_rows = [dict(r) for r in daily_rows]
+        flagged_rows[0]["resting_hr"] = 62
+        hs_flagged = compute_health_signals(flagged_rows, today=today)
+        self.assertEqual(hs_flagged["status"], "watch")
+        self.assertEqual(hs_flagged["label"], "1/1 flagged")
+
+        # Zero available signals -> no_data.
+        empty_hs = compute_health_signals(
+            [{"date_iso": today.isoformat(), "steps": 5000}],
+            today=today,
+        )
+        self.assertEqual(empty_hs["status"], "no_data")
+        self.assertEqual(empty_hs["available_count"], 0)
+        self.assertEqual(empty_hs["label"], "No vitals data")
+
+        # Daytime-only readiness -> 45% coverage (RHR 15 + BB/stress 20 + 3d load 10), partial confidence.
+        baselines = compute_baselines(daily_rows, today=today)
+        readiness = compute_readiness(daily_rows, acts, today=today, baselines=baselines)
+        self.assertIsNotNone(readiness["score"])
+        self.assertEqual(readiness["coverage_pct"], 45)
+        self.assertEqual(readiness["confidence"], "partial")
+        self.assertIn("Sleep score & duration", readiness["missing_factors"])
+        self.assertIn("HRV vs 28d baseline", readiness["missing_factors"])
+
+        # Load-only row (no physiological signals) -> score must be None.
+        load_only = compute_readiness(
+            [{"date_iso": today.isoformat(), "steps": 4000}],
+            acts,
+            today=today,
+            baselines={"medians_28d": {}},
+        )
+        self.assertIsNone(load_only["score"])
+        self.assertEqual(load_only["confidence"], "none")
+        self.assertEqual(load_only["label"], "Insufficient data")
+
+        # Snapshot includes insights.data_coverage.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                upsert_daily_metric(
+                    conn,
+                    today.isoformat(),
+                    {"steps": 8500, "resting_hr": 56, "body_battery_high": 82, "stress_avg": 24},
+                    "2026-12-23T12:00:00Z",
+                )
+                conn.commit()
+                snap = build_snapshot(conn, today=today)
+                self.assertEqual(snap["insights"]["data_coverage"]["wear_pattern"], "daytime_only")
             finally:
                 conn.close()
 
