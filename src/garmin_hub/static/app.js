@@ -162,7 +162,7 @@ const INSIGHT_CARD_HELP = {
   },
   cardio: {
     title: 'How to read Cardio Mix',
-    text: 'Tracks how much of your last 30 days was easy aerobic base (Z1–Z2) vs harder effort (Z3–Z5). Roughly 80% easy / 20% hard builds fitness without burnout.',
+    text: 'Workout HR zones (Z1–Z5) track recorded cardio time over 30 days — roughly 80% easy / 20% hard builds fitness without burnout. Pace-HR efficiency compares your speed per heartbeat vs the prior 30 days. Intensity min (7d) counts all daily movement where vigorous minutes count double.',
   },
 };
 
@@ -752,10 +752,13 @@ function garminHub() {
         const avg = Math.round(Number(stats.avg_impact));
         const unit = key === 'SLEEP' ? '/night' : ' avg';
         const sign = avg > 0 ? '+' : (avg < 0 ? '−' : '');
+        const tone = key === 'ACTIVITY'
+          ? 'var(--primary)'
+          : (avg > 0 ? 'var(--success)' : (avg < 0 ? 'var(--warning)' : 'var(--text-muted)'));
         out.push({
           label: labels[key] || this.formatActivityType(key.toLowerCase()),
           text: `${sign}${Math.abs(avg)}${unit}`,
-          tone: avg > 0 ? 'var(--success)' : (avg < 0 ? 'var(--warning)' : 'var(--text-muted)'),
+          tone,
         });
       }
       return out.slice(0, 4);
@@ -2145,7 +2148,20 @@ function garminHub() {
     cardioTotalLabel() {
       const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
       if (!zm) return 'No zone data in 30d';
-      return `${this.fmtMinutesHM(zm.total_min)} · 30d`;
+      return `Workout HR zones · 30d · ${this.fmtMinutesHM(zm.total_min)}`;
+    },
+
+    cardioWeeklyAvgLabel() {
+      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
+      if (!zm || !zm.total_min) return '—';
+      const weeklyMin = Math.round(Number(zm.total_min) / (30 / 7));
+      return `~${this.fmtMinutesHM(weeklyMin)} / wk`;
+    },
+
+    weeklyIntensityLabel() {
+      const wi = this.insights.cardio_load && this.insights.cardio_load.weekly_intensity;
+      if (!wi || wi.minutes === null || wi.minutes === undefined) return '—';
+      return `${this.fmtMinutesHM(wi.minutes)} / ${this.fmtMinutesHM(wi.goal_min)}`;
     },
 
     cardioEasyHardBreakdown() {
@@ -2182,10 +2198,11 @@ function garminHub() {
         sleep_stress: 'Stress',
         hr_dip: 'HR Dip',
       };
-      const flaggedNames = hs && Array.isArray(hs.signals)
-        ? hs.signals.filter((s) => s.status === 'flagged').map((s) => shortName[s.key] || s.label)
+      const flaggedSignals = hs && Array.isArray(hs.signals)
+        ? hs.signals.filter((s) => s.status === 'flagged')
         : [];
-      const totalSignals = (hs && hs.total_count) || (hs && Array.isArray(hs.signals) ? hs.signals.length : 5);
+      const flaggedNames = flaggedSignals.map((s) => shortName[s.key] || s.label);
+      const totalSignals = (hs && hs.total_count) || (hs && Array.isArray(hs.signals) ? hs.signals.length : 6);
       const availableSignals = hs && hs.available_count !== undefined
         ? hs.available_count
         : (hs && Array.isArray(hs.signals) ? hs.signals.filter((s) => s.status !== 'no_data').length : totalSignals);
@@ -2200,8 +2217,20 @@ function garminHub() {
         vitalsTone = 'var(--text-muted)';
         vitalsDot = '';
       } else {
-        vitalsVal = anomalyCount >= 3 ? 'Check' : (anomalyCount === 2 || (anomalyCount >= 1 && availableSignals <= 2) ? 'Watch' : 'Normal');
-        if (flaggedNames.length > 0) {
+        if (anomalyCount >= 3) {
+          vitalsVal = 'Check';
+        } else if (anomalyCount === 2 || (anomalyCount >= 1 && availableSignals <= 2)) {
+          vitalsVal = 'Watch';
+        } else if (anomalyCount === 1) {
+          vitalsVal = '1 watch';
+        } else {
+          vitalsVal = 'Normal';
+        }
+        if (flaggedSignals.length === 1) {
+          const fs = flaggedSignals[0];
+          const label = shortName[fs.key] || fs.label;
+          vitalsSub = fs.value && fs.value !== '—' ? `${label} ${fs.value}` : label;
+        } else if (flaggedNames.length > 1) {
           vitalsSub = flaggedNames.length <= 3
             ? flaggedNames.join(' · ')
             : `${flaggedNames.slice(0, 2).join(' · ')} +${flaggedNames.length - 2}`;

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=8" />
+  <link rel="stylesheet" href="/static/app.css?v=9" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=9" defer></script>
+  <script src="/static/app.js?v=10" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -435,7 +435,7 @@
               </div>
               <div class="cardio-bar-labels tabular-nums">
                 <span><span class="cardio-dot" style="background:rgba(56,189,248,0.85);"></span><span x-text="(activityEasyHard(a) ? activityEasyHard(a).easyPct : 0) + '% Easy (Z1–Z2)'"></span></span>
-                <span><span class="cardio-dot" style="background:rgba(245,185,66,0.9);"></span><span x-text="(activityEasyHard(a) ? activityEasyHard(a).hardPct : 0) + '% Hard (Z3–Z5)'"></span></span>
+                <span><span class="cardio-dot" style="background:#a78bfa;"></span><span x-text="(activityEasyHard(a) ? activityEasyHard(a).hardPct : 0) + '% Hard (Z3–Z5)'"></span></span>
               </div>
             </div>
           </button>
@@ -629,6 +629,10 @@
             </div>
           </template>
         </div>
+        <div class="vitals-stress-row tabular-nums" x-show="highStressLabel() !== '—'">
+          <span class="meta-label">Daytime stress balance (7d)</span>
+          <span class="stat-val" x-text="'High stress ' + highStressLabel() + (restStressSubline() ? ' · ' + restStressSubline() : '')"></span>
+        </div>
       </article>
 
       <article class="card insight-card insight-pad" x-show="insightSection === 'sleep' && insights.sleep_intelligence">
@@ -764,44 +768,37 @@
           <span class="meta-label tabular-nums" x-show="insights.cardio_load && insights.cardio_load.zone_mix_30d && insights.cardio_load.zone_mix_30d.zones.length" x-text="'Breakdown: ' + (insights.cardio_load && insights.cardio_load.zone_mix_30d ? insights.cardio_load.zone_mix_30d.zones : []).map((z) => z.label + ' ' + Math.round(z.pct) + '%').join(' · ')"></span>
         </div>
         <div class="cardio-bar-wrap" x-show="cardioEasyHardBreakdown()">
-          <div class="cardio-bar" role="img" aria-label="Easy vs hard cardio split over 30 days">
-            <div class="cardio-bar-easy" :style="{ width: (cardioEasyHardBreakdown() ? cardioEasyHardBreakdown().easyPct : 0) + '%' }"></div>
-            <div class="cardio-bar-hard" :style="{ width: (cardioEasyHardBreakdown() ? cardioEasyHardBreakdown().hardPct : 0) + '%' }"></div>
+          <div class="cardio-bar-shell">
+            <span class="cardio-target-label meta-label tabular-nums">Target 80/20</span>
+            <div class="cardio-bar" role="img" aria-label="Easy vs hard cardio split over 30 days">
+              <div class="cardio-bar-easy" :style="{ width: (cardioEasyHardBreakdown() ? cardioEasyHardBreakdown().easyPct : 0) + '%' }"></div>
+              <div class="cardio-bar-hard" :style="{ width: (cardioEasyHardBreakdown() ? cardioEasyHardBreakdown().hardPct : 0) + '%' }"></div>
+            </div>
+            <div class="cardio-target-line" aria-hidden="true"></div>
           </div>
           <div class="cardio-bar-labels tabular-nums">
             <span><span class="cardio-dot" style="background:rgba(56,189,248,0.85);"></span><span x-text="cardioEasyHardBreakdown() ? (cardioEasyHardBreakdown().easyPct + '% Easy · ' + cardioEasyHardBreakdown().easyHM) : ''"></span></span>
-            <span><span class="cardio-dot" style="background:rgba(245,185,66,0.9);"></span><span x-text="cardioEasyHardBreakdown() ? (cardioEasyHardBreakdown().hardPct + '% Hard · ' + cardioEasyHardBreakdown().hardHM) : ''"></span></span>
+            <span><span class="cardio-dot" style="background:#a78bfa;"></span><span x-text="cardioEasyHardBreakdown() ? (cardioEasyHardBreakdown().hardPct + '% Hard · ' + cardioEasyHardBreakdown().hardHM) : ''"></span></span>
           </div>
           <div class="signal-top" style="flex-wrap:wrap;margin-top:2px;">
-            <span class="meta-label tabular-nums">Target: 80% / 20%</span>
             <span class="badge-chip" style="background:rgba(56,189,248,0.14);color:var(--primary);" x-text="cardioEasyHardBreakdown() ? cardioEasyHardBreakdown().verdict : ''"></span>
           </div>
         </div>
-        <div class="stat-grid tabular-nums">
+        <div class="stat-grid cardio-stat-grid tabular-nums">
           <div>
-            <div class="meta-label">Aerobic trend</div>
+            <div class="meta-label">Pace-HR efficiency</div>
             <div class="stat-val" x-text="aerobicTrendLabel()"></div>
+            <div class="meta-label" style="font-size:11.5px;">vs prior 30d</div>
           </div>
           <div>
-            <div class="meta-label">Load variety</div>
-            <div class="stat-val" x-text="loadVarietyLabel()"></div>
+            <div class="meta-label">Zone avg / wk</div>
+            <div class="stat-val" x-text="cardioWeeklyAvgLabel()"></div>
+            <div class="meta-label" style="font-size:11.5px;">from 30d total</div>
           </div>
           <div>
-            <div class="meta-label">High stress (7d)</div>
-            <div class="stat-val" x-text="highStressLabel()"></div>
-            <div class="meta-label" style="font-size:12px;" x-show="restStressSubline()" x-text="restStressSubline()"></div>
-          </div>
-          <div>
-            <div class="meta-label" x-text="weeklyOrStreakTitle()"></div>
-            <div class="stat-val" x-text="weeklyActiveOrStreakLabel()"></div>
-          </div>
-        </div>
-        <div class="driver-strip" x-show="bbDriversSummary().length > 0">
-          <div class="brief-section-label">7-day Energy Drivers (Body Battery)</div>
-          <div class="chip-row">
-            <template x-for="dr in bbDriversSummary()" :key="'cbb-' + dr.label">
-              <span class="driver-chip tabular-nums"><span x-text="dr.label"></span> <strong :style="{ color: dr.tone }" x-text="dr.text"></strong></span>
-            </template>
+            <div class="meta-label">Intensity min (7d)</div>
+            <div class="stat-val" x-text="weeklyIntensityLabel()"></div>
+            <div class="meta-label" style="font-size:11.5px;">all movement · vig ×2</div>
           </div>
         </div>
       </article>
