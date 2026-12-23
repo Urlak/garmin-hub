@@ -451,6 +451,11 @@ def build_snapshot(
 
     series_30d = [row for row in enriched_daily if row["date_iso"] >= earliest_30d]
     series_7d = [row for row in enriched_daily if row["date_iso"] >= earliest_7d]
+    vo2_series = [
+        {"date_iso": str(r["date_iso"]), "value": float(val)}
+        for r in reversed(vo2_rows)
+        if (val := r["vo2_max_generic"] if r["vo2_max_generic"] is not None else (r["vo2_max_running"] if r["vo2_max_running"] is not None else r["vo2_max_cycling"])) is not None
+    ][-24:]
 
     core_daily = [row for row in enriched_daily if has_core_daily_metrics(row)]
     latest_daily = core_daily[-1] if core_daily else (enriched_daily[-1] if enriched_daily else None)
@@ -480,6 +485,7 @@ def build_snapshot(
         "series": {
             "last_7d": series_7d,
             "last_30d": series_30d,
+            "vo2": vo2_series,
         },
         "recent_activities": recent_activities,
         "insights": insights,

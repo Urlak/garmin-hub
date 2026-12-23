@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=9" />
+  <link rel="stylesheet" href="/static/app.css?v=10" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=10" defer></script>
+  <script src="/static/app.js?v=11" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -68,11 +68,46 @@
     <!-- TODAY TAB -->
     <section x-show="!loading && tab === 'today'" class="today-grid">
       <div class="today-left">
+        <!-- Collapsible Summary Strip (Top Priority) -->
+        <div class="card ai-strip">
+          <button class="ai-strip-btn" :aria-expanded="aiExpanded ? 'true' : 'false'" @click="aiExpanded = !aiExpanded">
+            <div class="ai-strip-left">
+              <span class="badge-chip" :style="briefBadgeStyle(snapshot.llm_brief)" x-text="briefBadgeLabel(snapshot.llm_brief)"></span>
+              <span class="ai-headline" x-text="snapshot.llm_brief ? snapshot.llm_brief.headline : 'Configure LLM_PROVIDER in .env to enable daily briefs'"></span>
+            </div>
+            <span class="meta-label" style="flex-shrink:0;" x-text="aiExpanded ? 'Hide ▲' : 'Summary ▼'"></span>
+          </button>
+          <div class="ai-body" x-show="aiExpanded">
+            <div x-show="snapshot.llm_brief && snapshot.llm_brief.whats_off">
+              <div class="brief-section-label">What's off</div>
+              <p class="brief-body-text" x-text="snapshot.llm_brief ? snapshot.llm_brief.whats_off : ''"></p>
+            </div>
+            <div class="brief-plan-box">
+              <div class="brief-section-label">Plan for today</div>
+              <p class="brief-body-text" x-text="snapshot.llm_brief ? snapshot.llm_brief.recommendation : 'Configure LLM_PROVIDER + LLM_MODEL in .env and run garmin-hub analyze or compare-llm.'"></p>
+            </div>
+            <div class="chip-row" x-show="snapshot.llm_brief && snapshot.llm_brief.deviations && snapshot.llm_brief.deviations.length">
+              <template x-for="dev in (snapshot.llm_brief ? snapshot.llm_brief.deviations || [] : [])" :key="dev">
+                <span class="info-chip tabular-nums" x-text="dev"></span>
+              </template>
+            </div>
+            <div class="chip-row" x-show="snapshot.llm_brief && !snapshot.llm_brief.whats_off && snapshot.llm_brief.watch_outs && snapshot.llm_brief.watch_outs.length">
+              <template x-for="w in (snapshot.llm_brief ? snapshot.llm_brief.watch_outs || [] : [])" :key="'sw-' + w">
+                <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
+              </template>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="meta-label" x-text="snapshot.llm_brief ? (snapshot.llm_brief.model + ' · ' + formatDate(snapshot.llm_brief.created_at)) : 'Not configured yet'"></span>
+              <button class="link-btn" @click="setTab('insights')">Open Insights →</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Hero Body Battery -->
         <button class="card hero-card" :class="{ 'is-selected': metric === 'body_battery' }" :aria-label="'Body battery ' + fmtInt(today.body_battery_latest) + ', show chart'" :aria-pressed="metric === 'body_battery' ? 'true' : 'false'" @click="selectMetric('body_battery', false)">
           <svg viewBox="0 0 74 74" width="74" height="74" aria-hidden="true" style="flex-shrink:0;">
             <circle cx="37" cy="37" r="33" fill="none" stroke="var(--border)" stroke-width="8"></circle>
-            <circle cx="37" cy="37" r="33" fill="none" stroke="var(--c-bb)" stroke-width="8" stroke-linecap="round"
+            <circle cx="37" cy="37" r="33" fill="none" :stroke="bodyBatteryColor()" stroke-width="8" stroke-linecap="round"
                     :stroke-dasharray="ringDash(bodyBatteryPct(), 33)" transform="rotate(-90 37 37)"></circle>
             <text x="37" y="37" text-anchor="middle" dominant-baseline="central" class="tabular-nums"
                   style="font-size:21px;font-weight:700;fill:var(--text);" x-text="fmtInt(today.body_battery_latest)"></text>
@@ -88,31 +123,48 @@
           </div>
         </button>
 
-        <!-- 6 Clickable Daily Indicators (progress/score rings + numeric Rest HR) -->
-        <div class="ring-strip-wrap">
-          <div id="daily-ring-strip" class="ring-strip" aria-label="Daily metrics">
-            <template x-for="ring in dailyRings" :key="ring.id">
-              <button class="ring-card" @click="selectMetric(ring.id, false)"
-                      :aria-label="ring.label + ' ' + ring.center + ', show chart'"
-                      :aria-pressed="metric === ring.id ? 'true' : 'false'"
-                      :style="metric === ring.id ? 'border-color:' + ring.color + ';box-shadow:0 0 0 1px ' + ring.color + ';' : ''">
-                <template x-if="!ring.noRing">
-                  <svg viewBox="0 0 52 52" width="52" height="52" aria-hidden="true">
-                    <circle cx="26" cy="26" r="23" fill="none" stroke="var(--border)" stroke-width="5.5"></circle>
-                    <circle cx="26" cy="26" r="23" fill="none" :stroke="ring.color" stroke-width="5.5" stroke-linecap="round"
-                            :stroke-dasharray="ringDash(ring.pct, 23)" transform="rotate(-90 26 26)"></circle>
-                    <text x="26" y="26" text-anchor="middle" dominant-baseline="central" class="tabular-nums"
-                          style="font-size:12.5px;font-weight:700;fill:var(--text);" x-text="ring.center"></text>
-                  </svg>
-                </template>
-                <template x-if="ring.noRing">
-                  <div class="ring-numeric">
-                    <div class="ring-numeric-val tabular-nums" x-text="ring.center"></div>
-                    <div class="ring-numeric-unit" x-text="ring.unit"></div>
-                  </div>
-                </template>
-                <div class="ring-label" x-text="ring.label"></div>
-                <div class="ring-sub tabular-nums" x-text="ring.sub"></div>
+        <!-- Morning Recovery Status (3 spacious cards) -->
+        <div id="daily-ring-strip" class="recovery-grid" aria-label="Morning recovery metrics">
+          <template x-for="ring in recoveryCards" :key="ring.id">
+            <button class="ring-card" @click="selectMetric(ring.id, false)"
+                    :aria-label="ring.label + ' ' + ring.center + ', show chart'"
+                    :aria-pressed="metric === ring.id ? 'true' : 'false'"
+                    :style="metric === ring.id ? 'border-color:' + ring.color + ';box-shadow:0 0 0 1px ' + ring.color + ';' : ''">
+              <template x-if="!ring.noRing">
+                <svg viewBox="0 0 52 52" width="52" height="52" aria-hidden="true">
+                  <circle cx="26" cy="26" r="23" fill="none" stroke="var(--border)" stroke-width="5.5"></circle>
+                  <circle cx="26" cy="26" r="23" fill="none" :stroke="ring.color" stroke-width="5.5" stroke-linecap="round"
+                          :stroke-dasharray="ringDash(ring.pct, 23)" transform="rotate(-90 26 26)"></circle>
+                  <text x="26" y="26" text-anchor="middle" dominant-baseline="central" class="tabular-nums"
+                        style="font-size:12.5px;font-weight:700;fill:var(--text);" x-text="ring.center"></text>
+                </svg>
+              </template>
+              <template x-if="ring.noRing">
+                <div class="ring-numeric">
+                  <div class="ring-numeric-val tabular-nums" x-text="ring.center"></div>
+                  <div class="ring-numeric-unit" x-text="ring.unit"></div>
+                </div>
+              </template>
+              <div class="ring-label" x-text="ring.label"></div>
+              <div class="ring-sub tabular-nums" x-text="ring.sub"></div>
+            </button>
+          </template>
+        </div>
+
+        <!-- Today's Activity (compact linear progress bars) -->
+        <div class="section-block">
+          <div class="section-eyebrow">Today's Activity</div>
+          <div class="activity-bars-card card">
+            <template x-for="ab in activityBars" :key="ab.id">
+              <button class="activity-bar-row" @click="selectMetric(ab.id, false)"
+                      :class="{ 'is-selected': metric === ab.id }"
+                      :aria-label="ab.label + ' ' + ab.valueText + ' of ' + ab.goalText + ', show chart'"
+                      :aria-pressed="metric === ab.id ? 'true' : 'false'">
+                <span class="activity-bar-label" x-text="ab.label"></span>
+                <div class="activity-bar-track" aria-hidden="true">
+                  <div class="activity-bar-fill" :style="{ width: ab.pct + '%', background: ab.color }"></div>
+                </div>
+                <span class="activity-bar-val tabular-nums" x-text="ab.valueText + ' / ' + ab.goalText"></span>
               </button>
             </template>
           </div>
@@ -151,7 +203,7 @@
             <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasMobile"></canvas>
             <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
           </div>
-          <div class="stat-grid tabular-nums">
+          <div class="stat-grid tabular-nums" x-show="spotlight.stats.length > 0">
             <template x-for="st in spotlight.stats" :key="'ms-' + st.label">
               <div>
                 <div class="meta-label" x-text="st.label"></div>
@@ -192,18 +244,18 @@
             </div>
           </div>
           <div class="factors-wrap" x-show="spotlight.factors.length > 0">
-            <div class="section-eyebrow">Factor Breakdown (estimate)</div>
+            <div class="section-eyebrow">Factor Breakdown (worst first)</div>
             <template x-for="f in spotlight.factors" :key="'mf-' + f.name">
               <div class="factor-row">
                 <div class="factor-head tabular-nums">
-                  <span><span x-text="f.name"></span> <span class="meta-label" x-text="'(' + f.weight_pct + '%)'"></span></span>
-                  <strong x-text="f.score"></strong>
+                  <span x-text="f.displayName || f.name"></span>
+                  <strong :style="{ color: f.color }" x-text="f.score"></strong>
                 </div>
                 <div class="factor-track"><div class="factor-fill" :style="'width:' + f.score + '%;background:' + f.color"></div></div>
               </div>
             </template>
           </div>
-          <p class="spotlight-note" x-text="spotlight.note"></p>
+          <p class="spotlight-note" x-show="spotlight.note" x-text="spotlight.note"></p>
         </div>
 
         <!-- Health Trends -->
@@ -221,6 +273,7 @@
                 <svg class="trend-sparkline" viewBox="0 0 72 20" preserveAspectRatio="none" aria-hidden="true" x-show="p.sparkline">
                   <polyline fill="none" :stroke="p.color" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" :points="p.sparkline"></polyline>
                 </svg>
+                <div class="sparkline-cap" x-show="p.sparklineCaption" x-text="p.sparklineCaption"></div>
                 <div class="goal-mini" x-show="p.progressPct !== null && p.progressPct !== undefined">
                   <div class="goal-mini-track">
                     <div class="goal-mini-fill" :style="'width:' + (p.progressPct || 0) + '%'"></div>
@@ -232,41 +285,6 @@
                 </div>
               </button>
             </template>
-          </div>
-        </div>
-
-        <!-- Collapsible Summary Strip -->
-        <div class="card ai-strip">
-          <button class="ai-strip-btn" :aria-expanded="aiExpanded ? 'true' : 'false'" @click="aiExpanded = !aiExpanded">
-            <div class="ai-strip-left">
-              <span class="badge-chip" :style="briefBadgeStyle(snapshot.llm_brief)" x-text="briefBadgeLabel(snapshot.llm_brief)"></span>
-              <span class="ai-headline" x-text="snapshot.llm_brief ? snapshot.llm_brief.headline : 'Configure LLM_PROVIDER in .env to enable daily briefs'"></span>
-            </div>
-            <span class="meta-label" style="flex-shrink:0;" x-text="aiExpanded ? 'Hide ▲' : 'Summary ▼'"></span>
-          </button>
-          <div class="ai-body" x-show="aiExpanded">
-            <div x-show="snapshot.llm_brief && snapshot.llm_brief.whats_off">
-              <div class="brief-section-label">What's off</div>
-              <p class="brief-body-text" x-text="snapshot.llm_brief ? snapshot.llm_brief.whats_off : ''"></p>
-            </div>
-            <div class="brief-plan-box">
-              <div class="brief-section-label">Plan for today</div>
-              <p class="brief-body-text" x-text="snapshot.llm_brief ? snapshot.llm_brief.recommendation : 'Configure LLM_PROVIDER + LLM_MODEL in .env and run garmin-hub analyze or compare-llm.'"></p>
-            </div>
-            <div class="chip-row" x-show="snapshot.llm_brief && snapshot.llm_brief.deviations && snapshot.llm_brief.deviations.length">
-              <template x-for="dev in (snapshot.llm_brief ? snapshot.llm_brief.deviations || [] : [])" :key="dev">
-                <span class="info-chip tabular-nums" x-text="dev"></span>
-              </template>
-            </div>
-            <div class="chip-row" x-show="snapshot.llm_brief && !snapshot.llm_brief.whats_off && snapshot.llm_brief.watch_outs && snapshot.llm_brief.watch_outs.length">
-              <template x-for="w in (snapshot.llm_brief ? snapshot.llm_brief.watch_outs || [] : [])" :key="'sw-' + w">
-                <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
-              </template>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="meta-label" x-text="snapshot.llm_brief ? (snapshot.llm_brief.model + ' · ' + formatDate(snapshot.llm_brief.created_at)) : 'Not configured yet'"></span>
-              <button class="link-btn" @click="setTab('insights')">Open Insights →</button>
-            </div>
           </div>
         </div>
       </div>
@@ -304,7 +322,7 @@
           <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasDesktop"></canvas>
           <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
         </div>
-        <div class="stat-grid tabular-nums">
+        <div class="stat-grid tabular-nums" x-show="spotlight.stats.length > 0">
           <template x-for="st in spotlight.stats" :key="'ds-' + st.label">
             <div>
               <div class="meta-label" x-text="st.label"></div>
@@ -345,18 +363,18 @@
           </div>
         </div>
         <div class="factors-wrap" x-show="spotlight.factors.length > 0">
-          <div class="section-eyebrow">Factor Breakdown (estimate)</div>
+          <div class="section-eyebrow">Factor Breakdown (worst first)</div>
           <template x-for="f in spotlight.factors" :key="'df-' + f.name">
             <div class="factor-row">
               <div class="factor-head tabular-nums">
-                <span><span x-text="f.name"></span> <span class="meta-label" x-text="'(' + f.weight_pct + '%)'"></span></span>
-                <strong x-text="f.score"></strong>
+                <span x-text="f.displayName || f.name"></span>
+                <strong :style="{ color: f.color }" x-text="f.score"></strong>
               </div>
               <div class="factor-track"><div class="factor-fill" :style="'width:' + f.score + '%;background:' + f.color"></div></div>
             </div>
           </template>
         </div>
-        <p class="spotlight-note" x-text="spotlight.note"></p>
+        <p class="spotlight-note" x-show="spotlight.note" x-text="spotlight.note"></p>
       </div>
     </section>
 

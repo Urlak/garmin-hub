@@ -279,6 +279,8 @@ function garminHub() {
     expandedActivityId: null,
     briefs: [],
     dailyRings: [],
+    recoveryCards: [],
+    activityBars: [],
     trendPills: [],
     spotlight: {
       title: 'Steps',
@@ -976,6 +978,22 @@ function garminHub() {
       return Number.isFinite(val) ? Math.max(0, Math.min(1, val / 100)) : 0;
     },
 
+    bodyBatteryColor() {
+      const val = Number(this.today.body_battery_latest);
+      if (!Number.isFinite(val)) return 'var(--c-bb)';
+      if (val >= 60) return 'var(--success)';
+      if (val >= 30) return 'var(--warning)';
+      return 'var(--error)';
+    },
+
+    scoreColor(score) {
+      const val = Number(score);
+      if (!Number.isFinite(val)) return 'var(--text-muted)';
+      if (val >= 75) return 'var(--success)';
+      if (val >= 60) return 'var(--warning)';
+      return 'var(--error)';
+    },
+
     bodyBatterySubline() {
       const ch = this.today.body_battery_charged;
       const dr = this.today.body_battery_drained;
@@ -1037,15 +1055,23 @@ function garminHub() {
       const last30 = (this.snapshot.series && Array.isArray(this.snapshot.series.last_30d))
         ? this.snapshot.series.last_30d
         : [];
+      const vo2Hist = (this.snapshot.series && Array.isArray(this.snapshot.series.vo2))
+        ? this.snapshot.series.vo2
+        : [];
 
-      const rings = [
+      const readyWord = ready.score === null || ready.score === undefined
+        ? 'Building'
+        : (ready.score >= 80 ? 'Good to push' : (ready.score >= 60 ? 'Moderate' : 'Recover'));
+      const recovery = [
         {
-          id: 'steps',
-          label: 'Steps',
-          sub: `${this.fmtStepGoal(stepGoal)} auto`,
-          center: t.steps !== null && t.steps !== undefined ? this.fmtK(steps) : '—',
-          pct: stepGoal > 0 ? steps / stepGoal : 0,
-          color: 'var(--c-steps)',
+          id: 'readiness',
+          label: 'Readiness',
+          sub: ready.confidence && ready.confidence !== 'high' && ready.score !== null && ready.score !== undefined
+            ? (this.isDomainAvailable('sleep') ? `${readyWord} · est.` : 'Daytime est.')
+            : readyWord,
+          center: ready.score !== null && ready.score !== undefined ? String(ready.score) : '—',
+          pct: ready.score !== null && ready.score !== undefined ? ready.score / 100 : 0,
+          color: this.scoreColor(ready.score),
         },
         {
           id: 'sleep',
@@ -1053,48 +1079,53 @@ function garminHub() {
           sub: sleepSec ? this.fmtDuration(sleepSec) : 'No data',
           center: sleepScore !== null && sleepScore !== undefined ? String(sleepScore) : '—',
           pct: sleepScore !== null && sleepScore !== undefined ? sleepScore / 100 : (sleepSec ? sleepSec / 28800 : 0),
-          color: 'var(--c-sleep)',
+          color: this.scoreColor(sleepScore),
+        },
+        {
+          id: 'rhr',
+          label: 'Resting HR',
+          noRing: true,
+          unit: 'bpm',
+          sub: rhrDelta !== null && rhrDelta !== undefined
+            ? (Math.abs(rhrDelta) < 0.2 ? 'Normal (28d)' : `${rhrDelta > 0 ? '+' : ''}${Number(rhrDelta).toFixed(0)} vs 28d`)
+            : '28d norm',
+          center: rhr !== null && rhr !== undefined ? String(rhr) : '—',
+          pct: 0,
+          color: rhrDelta !== null && rhrDelta !== undefined && rhrDelta >= 3 ? 'var(--warning)' : 'var(--c-rhr)',
+        },
+      ];
+      this.recoveryCards = this.isDomainAvailable('sleep')
+        ? recovery
+        : recovery.filter((item) => item.id !== 'sleep');
+
+      const flGoal = t.floors_goal || 10;
+      this.activityBars = [
+        {
+          id: 'steps',
+          label: 'Steps',
+          valueText: t.steps !== null && t.steps !== undefined ? this.fmtK(steps) : '—',
+          goalText: this.fmtStepGoal(stepGoal),
+          pct: Math.max(0, Math.min(100, stepGoal > 0 ? Math.round((steps / stepGoal) * 100) : 0)),
+          color: 'var(--c-steps)',
         },
         {
           id: 'active',
           label: 'Active',
-          sub: `${activeGoal}m goal`,
-          center: activeMin !== null && activeMin !== undefined ? `${activeMin}m` : '—',
-          pct: activeMin !== null && activeMin !== undefined ? activeMin / activeGoal : 0,
+          valueText: activeMin !== null && activeMin !== undefined ? `${activeMin}m` : '—',
+          goalText: `${activeGoal}m`,
+          pct: Math.max(0, Math.min(100, activeMin !== null && activeMin !== undefined ? Math.round((activeMin / activeGoal) * 100) : 0)),
           color: 'var(--c-active)',
         },
         {
           id: 'floors',
           label: 'Floors',
-          sub: `${t.floors_goal || 10} goal`,
-          center: floors !== null && floors !== undefined ? String(Math.round(floors)) : '—',
-          pct: floors !== null && floors !== undefined ? floors / (t.floors_goal || 10) : 0,
+          valueText: floors !== null && floors !== undefined ? String(Math.round(floors)) : '—',
+          goalText: String(flGoal),
+          pct: Math.max(0, Math.min(100, floors !== null && floors !== undefined ? Math.round((floors / flGoal) * 100) : 0)),
           color: 'var(--c-floors)',
         },
-        {
-          id: 'readiness',
-          label: 'Ready',
-          sub: readySub,
-          center: ready.score !== null && ready.score !== undefined ? String(ready.score) : '—',
-          pct: ready.score !== null && ready.score !== undefined ? ready.score / 100 : 0,
-          color: 'var(--c-ready)',
-        },
-        {
-          id: 'rhr',
-          label: 'Rest HR',
-          noRing: true,
-          unit: 'bpm',
-          sub: rhrDelta !== null && rhrDelta !== undefined
-            ? (Math.abs(rhrDelta) < 0.2 ? 'At 28d norm' : `${rhrDelta > 0 ? '+' : ''}${Number(rhrDelta).toFixed(0)} vs 28d`)
-            : '28d norm',
-          center: rhr !== null && rhr !== undefined ? String(rhr) : '—',
-          pct: 0,
-          color: 'var(--c-rhr)',
-        },
       ];
-      this.dailyRings = this.isDomainAvailable('sleep')
-        ? rings
-        : rings.filter((item) => item.id !== 'sleep');
+      this.dailyRings = [...this.recoveryCards];
 
       const w = t.weight;
       const vo2 = t.vo2_max;
@@ -1114,6 +1145,7 @@ function garminHub() {
           tone: w && ((w.to_goal_kg !== null && Math.abs(w.to_goal_kg) < 0.1) || (w.delta_30d !== null && w.delta_30d <= 0)) ? 'var(--success)' : 'var(--text-muted)',
           color: 'var(--c-weight)',
           sparkline: this.buildSparklinePoints(last30.map((r) => r.weight_kg)),
+          sparklineCaption: '',
           progressPct: w && w.progress_pct !== null && w.progress_pct !== undefined ? w.progress_pct : null,
           goalLabel: w && w.goal_kg ? `Goal ${w.goal_kg.toFixed(1)}` : '',
           startLabel: w && w.start_kg ? `Start ${w.start_kg.toFixed(1)}` : '',
@@ -1125,7 +1157,8 @@ function garminHub() {
           delta: vo2 && vo2.recorded_date ? `${vo2.days_ago}d ago${vo2.fitness_age ? ' · Fit age ' + Math.round(vo2.fitness_age) : ''}` : 'No readings',
           tone: 'var(--text-muted)',
           color: 'var(--c-vo2)',
-          sparkline: '',
+          sparkline: this.buildSparklinePoints(vo2Hist.map((r) => r.value)),
+          sparklineCaption: vo2Hist.length >= 2 ? 'Recent trend' : '',
         },
         {
           id: 'hrv',
@@ -1141,6 +1174,7 @@ function garminHub() {
             : (hrvDelta !== null && hrvDelta >= 0 ? 'var(--success)' : (hrvDelta !== null ? 'var(--warning)' : 'var(--text-muted)')),
           color: 'var(--c-hrv)',
           sparkline: this.buildSparklinePoints(last30.map((r) => r.hrv_last_night)),
+          sparklineCaption: '',
         },
         {
           id: 'load',
@@ -1154,10 +1188,11 @@ function garminHub() {
           tone: hasPmc
             ? this.formStatusTone(pmc.form_status)
             : (acwr.status === 'optimal' ? 'var(--success)' : (acwr.status === 'elevated' || acwr.status === 'high' ? 'var(--warning)' : 'var(--text-muted)')),
-          color: 'var(--c-load)',
+          color: hasPmc ? 'var(--primary)' : 'var(--c-load)',
           sparkline: hasPmc
             ? this.buildSparklinePoints(last30.map((r) => r.ctl))
             : this.buildSparklinePoints(last30.map((r) => r.acwr)),
+          sparklineCaption: hasPmc ? '42d fitness curve' : '',
         },
       ];
       this.trendPills = this.isDomainAvailable('hrv')
@@ -1308,8 +1343,40 @@ function garminHub() {
         }
         case 'readiness': {
           const r = t.readiness || {};
-          const fColors = ['var(--c-sleep)', 'var(--c-hrv)', 'var(--c-rhr)', 'var(--c-bb)', 'var(--c-ready)'];
-          let readyNote = 'Local estimate blending sleep, HRV, resting HR, Body Battery, stress, and 3d load.';
+          const values = makeSeries((row) => row.readiness_est);
+          const validVals = values.filter((v) => v !== null && v !== undefined).map(Number);
+          const avgReady = validVals.length > 0
+            ? Math.round(validVals.reduce((acc, v) => acc + v, 0) / validVals.length)
+            : null;
+          const factorDetail = (name) => {
+            if (name === 'Sleep score & duration' && t.sleep_seconds) {
+              const base = med28.sleep_seconds ? ` (vs ${this.fmtDuration(med28.sleep_seconds)})` : '';
+              return `Sleep · ${this.fmtDuration(t.sleep_seconds)}${base}`;
+            }
+            if (name === 'HRV vs 28d baseline' && t.hrv_last_night !== null && t.hrv_last_night !== undefined) {
+              const base = med28.hrv_last_night ? ` (vs ${Math.round(med28.hrv_last_night)} ms)` : '';
+              return `HRV · ${Math.round(t.hrv_last_night)} ms${base}`;
+            }
+            if (name === 'Resting HR vs 28d' && t.resting_hr !== null && t.resting_hr !== undefined) {
+              const base = med28.resting_hr ? ` (vs ${Math.round(med28.resting_hr)} bpm)` : '';
+              return `Resting HR · ${t.resting_hr} bpm${base}`;
+            }
+            if (name === 'Body Battery & stress') {
+              const parts = [];
+              if (t.body_battery_latest !== null && t.body_battery_latest !== undefined) parts.push(`BB ${Math.round(t.body_battery_latest)}`);
+              if (t.stress_avg !== null && t.stress_avg !== undefined) parts.push(`stress ${Math.round(t.stress_avg)}`);
+              return parts.length ? `Body Battery & stress · ${parts.join(' / ')}` : name;
+            }
+            return name;
+          };
+          const factors = [...(r.factors || [])]
+            .sort((a, b) => Number(a.score) - Number(b.score))
+            .map((f) => ({
+              ...f,
+              displayName: factorDetail(f.name),
+              color: this.scoreColor(f.score),
+            }));
+          let readyNote = '';
           if (r.confidence && r.confidence !== 'high' && Array.isArray(r.missing_factors) && r.missing_factors.length > 0) {
             const prefix = this.isDomainAvailable('sleep') ? 'Partial estimate' : 'Daytime estimate';
             readyNote = `${prefix} (missing: ${r.missing_factors.join(', ')}).`;
@@ -1318,21 +1385,20 @@ function garminHub() {
             title: 'Readiness (est.)',
             latest: r.score !== null && r.score !== undefined ? `${r.score} / 100` : '—',
             badge: r.label || 'Proxy estimate',
-            badgeColor: r.score === null || r.score === undefined
-              ? 'var(--text-muted)'
-              : (r.score >= 80 ? 'var(--success)' : (r.score >= 60 ? 'var(--warning)' : 'var(--error)')),
+            badgeColor: this.scoreColor(r.score),
             type: 'line',
             colorVar: '--c-ready',
+            targetBand: { min: 75, max: 100, label: 'Optimal 75–100' },
+            goal: avgReady,
+            goalLabel: avgReady !== null ? `Avg ${avgReady}` : '',
+            legend: avgReady !== null
+              ? `Green band: good to push (75–100) · Dashed line: ${this.range} avg (${avgReady})`
+              : 'Green band: good to push (75–100)',
             labels,
-            values: makeSeries((row) => row.readiness_est),
-            stats: [
-              { label: 'Sleep 28d', value: med28.sleep_seconds ? this.fmtDuration(med28.sleep_seconds) : '—' },
-              { label: 'HRV 28d', value: med28.hrv_last_night ? `${Math.round(med28.hrv_last_night)} ms` : '—' },
-              { label: 'RHR 28d', value: med28.resting_hr ? `${Math.round(med28.resting_hr)} bpm` : '—' },
-              { label: 'Stress', value: this.fmtInt(t.stress_avg) },
-            ],
+            values,
+            stats: [],
             stages: [],
-            factors: (r.factors || []).map((f, idx) => ({ ...f, color: fColors[idx % fColors.length] })),
+            factors,
             note: readyNote,
           };
         }
@@ -1904,8 +1970,8 @@ function garminHub() {
     briefBadgeLabel(brief) {
       if (!brief || !brief.status_badge) return 'AI Coach';
       if (brief.status_badge === 'green') return 'Good to push';
-      if (brief.status_badge === 'yellow') return 'Steady day';
-      if (brief.status_badge === 'red') return 'Recover';
+      if (brief.status_badge === 'yellow') return 'Take it easy';
+      if (brief.status_badge === 'red') return 'Recovery focus';
       return brief.status_badge;
     },
 
