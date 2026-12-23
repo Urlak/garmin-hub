@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=6" />
+  <link rel="stylesheet" href="/static/app.css?v=7" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=7" defer></script>
+  <script src="/static/app.js?v=8" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -159,6 +159,17 @@
               </div>
             </template>
           </div>
+          <div class="driver-strip" x-show="metric === 'load' && loadChartMode === 'form' && freshnessMeter()">
+            <div class="meter-head tabular-nums">
+              <span class="meta-label">Morning balance</span>
+              <span class="meta-label" :style="{ color: freshnessMeter() ? freshnessMeter().color : '' }" x-text="freshnessMeter() ? (freshnessMeter().hint + ' (' + freshnessMeter().tsbText + ')') : ''"></span>
+            </div>
+            <div class="balance-track" aria-hidden="true">
+              <div class="balance-zero"></div>
+              <div class="balance-marker" :style="{ left: (freshnessMeter() ? freshnessMeter().pct : 50) + '%', background: freshnessMeter() ? freshnessMeter().color : 'var(--primary)' }"></div>
+            </div>
+            <div class="meter-ends meta-label"><span>Tired (−30)</span><span>0</span><span>Fresh (+20)</span></div>
+          </div>
           <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
             <div class="section-eyebrow">7d energy drivers</div>
             <div class="chip-row">
@@ -300,6 +311,17 @@
               <div class="stat-val" x-text="st.value"></div>
             </div>
           </template>
+        </div>
+        <div class="driver-strip" x-show="metric === 'load' && loadChartMode === 'form' && freshnessMeter()">
+          <div class="meter-head tabular-nums">
+            <span class="meta-label">Morning balance</span>
+            <span class="meta-label" :style="{ color: freshnessMeter() ? freshnessMeter().color : '' }" x-text="freshnessMeter() ? (freshnessMeter().hint + ' (' + freshnessMeter().tsbText + ')') : ''"></span>
+          </div>
+          <div class="balance-track" aria-hidden="true">
+            <div class="balance-zero"></div>
+            <div class="balance-marker" :style="{ left: (freshnessMeter() ? freshnessMeter().pct : 50) + '%', background: freshnessMeter() ? freshnessMeter().color : 'var(--primary)' }"></div>
+          </div>
+          <div class="meter-ends meta-label"><span>Tired (−30)</span><span>0</span><span>Fresh (+20)</span></div>
         </div>
         <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
           <div class="section-eyebrow">7d energy drivers</div>
@@ -443,9 +465,17 @@
               <div class="meta-label">Est. sweat</div>
               <div class="stat-val" x-text="a.water_ml ? a.water_ml + ' ml' : '—'"></div>
             </div>
-            <div x-show="fmtRelativeEffort(a)">
+            <div x-show="fmtEffortMeter(a)">
               <div class="meta-label">Effort score</div>
-              <div class="stat-val" x-text="fmtRelativeEffort(a)"></div>
+              <div class="effort-meter">
+                <div class="effort-segs" aria-hidden="true">
+                  <template x-for="i in [1, 2, 3, 4]" :key="'ef-' + a.activity_id + '-' + i">
+                    <span class="effort-seg" :style="fmtEffortMeter(a) && !fmtEffortMeter(a).muted && i <= fmtEffortMeter(a).level ? 'background:' + fmtEffortMeter(a).color : ''"></span>
+                  </template>
+                </div>
+                <span class="stat-val" x-text="fmtEffortMeter(a) ? fmtEffortMeter(a).label : ''"></span>
+                <span class="meta-label" x-text="fmtEffortMeter(a) ? fmtEffortMeter(a).sub : ''"></span>
+              </div>
             </div>
             <div x-show="fmtNetCalories(a)">
               <div class="meta-label">Net workout kcal</div>
@@ -648,6 +678,21 @@
             <template x-for="chip in sleepWeakChips()" :key="'swc-' + chip">
               <span class="driver-chip warn-chip" x-text="chip"></span>
             </template>
+          </div>
+        </div>
+        <div class="driver-strip" x-show="hrNadirBar()">
+          <div class="meter-head tabular-nums">
+            <span class="brief-section-label" style="margin:0;">Overnight HR low timing</span>
+            <span class="meta-label" :style="{ color: hrNadirBar() ? hrNadirBar().color : '' }" x-text="hrNadirBar() ? hrNadirBar().label : ''"></span>
+          </div>
+          <div class="nadir-track" aria-hidden="true">
+            <div class="nadir-ideal"></div>
+            <div class="balance-marker" :style="{ left: (hrNadirBar() ? hrNadirBar().pct : 50) + '%', background: hrNadirBar() ? hrNadirBar().color : 'var(--primary)' }"></div>
+          </div>
+          <div class="meter-ends meta-label">
+            <span>Bed</span>
+            <span x-text="hrNadirBar() ? hrNadirBar().hint : 'Ideal: 1st half'"></span>
+            <span>Wake</span>
           </div>
         </div>
         <p class="spotlight-note" x-text="sleepIntelNote()"></p>

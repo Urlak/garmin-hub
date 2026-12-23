@@ -1519,3 +1519,75 @@ button {
   border: 1px dashed var(--border);
   background: var(--bg);
 }
+
+/* Visual meters: Freshness balance bar, Overnight HR low timeline, Effort 4-segment meter */
+.meter-head,
+.meter-ends {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.meter-ends {
+  font-size: 11px;
+}
+
+.balance-track,
+.nadir-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: visible;
+}
+
+.balance-zero {
+  position: absolute;
+  left: 60%;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  background: var(--text-muted);
+  opacity: 0.6;
+}
+
+.nadir-ideal {
+  position: absolute;
+  left: 0;
+  width: 50%;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px 0 0 999px;
+  background: rgba(45, 212, 143, 0.28);
+}
+
+.balance-marker {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid var(--card);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.effort-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.effort-segs {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.effort-seg {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--border);
+}

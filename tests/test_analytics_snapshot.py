@@ -859,7 +859,28 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(si["as_of_date"], (today - dt.timedelta(days=1)).isoformat())
         self.assertEqual(si["sleep_need_feedback"], "INCREASED")
         self.assertEqual(si["sleep_need_drivers"], ["hrv_dip", "sleep_low_quality"])
-        self.assertEqual(si["weak_components"], ["rem", "deep"])
+        # Only POOR components are flagged as weak (FAIR deep is excluded).
+        self.assertEqual(si["weak_components"], ["rem"])
+
+        # Stress rated POOR must still be suppressed when sleep_avg_stress <= 25.
+        calm_rows = [dict(r) for r in rows]
+        calm_rows[-2]["sleep_avg_stress"] = 21.0
+        calm_rows[-2]["sleep_score_qualifiers_json"] = json.dumps({"stress": "POOR", "rem": "POOR"})
+        calm_rows[-2]["deep_sleep_seconds"] = 3600
+        calm_rows[-2]["rem_sleep_seconds"] = 3600
+        calm_rows[-2]["light_sleep_seconds"] = 18000
+        si_calm = compute_sleep_intelligence(calm_rows, today=today)
+        self.assertEqual(si_calm["weak_components"], ["rem"])
+        self.assertEqual(si_calm["deep_pct"], 14)
+        self.assertEqual(si_calm["rem_pct"], 14)
+        self.assertEqual(si_calm["light_pct"], 71)
+
+        # Low-volume positive TSB must report "light" instead of misleading "optimal".
+        light_acts = [
+            {"date_iso": (today - dt.timedelta(days=off)).isoformat(), "training_load": 10.0}
+            for off in range(5, 55, 2)
+        ]
+        self.assertEqual(compute_pmc(light_acts, today=today)["form_status"], "light")
 
         # Body battery drivers summary across 7 completed days (today excluded)
         cl = compute_cardio_and_load(rows, [], today=today)

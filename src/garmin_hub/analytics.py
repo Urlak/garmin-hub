@@ -428,7 +428,17 @@ def _build_pmc_timeline(
     return timeline
 
 
-def _classify_form_status(tsb: float) -> str:
+def _classify_form_status(
+    tsb: float,
+    *,
+    ctl: float | None = None,
+    atl: float | None = None,
+) -> str:
+    if tsb >= 0.0 and (
+        (ctl is not None and ctl < 15.0)
+        or (ctl is not None and ctl > 0 and atl is not None and (atl / ctl) < 0.75)
+    ):
+        return "light"
     if tsb > 5.0:
         return "fresh"
     if tsb >= -10.0:
@@ -512,7 +522,7 @@ def compute_pmc(
         "tsb": tsb_val,
         "ramp_rate_7d": ramp_rate_7d,
         "ramp_warning": ramp_warning,
-        "form_status": _classify_form_status(tsb_val),
+        "form_status": _classify_form_status(tsb_val, ctl=ctl_raw, atl=atl_raw),
         "confidence": confidence,
         "history_days": history_days,
         "fallback_load_count": fallback_count,
@@ -1503,7 +1513,11 @@ def _extract_sleep_need_drivers(raw_factors: Any) -> tuple[list[str], str | None
     return drivers, feedback_str
 
 
-def _extract_sleep_qualifiers(raw_qualifiers: Any) -> tuple[dict[str, str], list[str]]:
+def _extract_sleep_qualifiers(
+    raw_qualifiers: Any,
+    *,
+    sleep_avg_stress: float | None = None,
+) -> tuple[dict[str, str], list[str]]:
     parsed = _parse_json_field(raw_qualifiers)
     if not isinstance(parsed, Mapping):
         return {}, []
@@ -1511,9 +1525,13 @@ def _extract_sleep_qualifiers(raw_qualifiers: Any) -> tuple[dict[str, str], list
     for key, val in parsed.items():
         if isinstance(val, str) and val.strip():
             qualifiers[str(key)] = val.strip().upper()
-    poor = [k for k, v in qualifiers.items() if v == "POOR"]
-    fair = [k for k, v in qualifiers.items() if v == "FAIR"]
-    return qualifiers, poor + fair
+    # Only surface genuinely POOR components; never flag stress as weak when avg <= 25 (normal).
+    weak = [
+        k
+        for k, v in qualifiers.items()
+        if v == "POOR" and not (k == "stress" and sleep_avg_stress is not None and sleep_avg_stress <= 25.0)
+    ]
+    return qualifiers, weak
 
 
 def _compute_bb_drivers_7d(rows_7d: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
@@ -1623,12 +1641,33 @@ def compute_sleep_intelligence(
 
     sleep_debt_nights = round(sleep_debt_7d_min / 480.0, 1) if sleep_debt_7d_min is not None else None
     sleep_need_drivers, sleep_need_feedback = _extract_sleep_need_drivers(latest.get("sleep_need_factors_json"))
-    qualifiers, weak_components = _extract_sleep_qualifiers(latest.get("sleep_score_qualifiers_json"))
+    qualifiers, weak_components = _extract_sleep_qualifiers(
+        latest.get("sleep_score_qualifiers_json"),
+        sleep_avg_stress=sleep_stress,
+    )
+    sleep_sec = _as_float(latest.get("sleep_seconds"))
+    deep_pct: int | None = None
+    rem_pct: int | None = None
+    light_pct: int | None = None
+    if sleep_sec is not None and sleep_sec > 0:
+        deep_s = _as_float(latest.get("deep_sleep_seconds"))
+        rem_s = _as_float(latest.get("rem_sleep_seconds"))
+        light_s = _as_float(latest.get("light_sleep_seconds"))
+        if deep_s is not None:
+            deep_pct = int(round((deep_s / sleep_sec) * 100.0))
+        if rem_s is not None:
+            rem_pct = int(round((rem_s / sleep_sec) * 100.0))
+        if light_s is not None:
+            light_pct = int(round((light_s / sleep_sec) * 100.0))
 
     return {
         "verdict": verdict,
         "as_of_date": as_of_date,
         "is_stale_sleep": is_stale_sleep,
+        "sleep_seconds": int(round(sleep_sec)) if sleep_sec is not None else None,
+        "deep_pct": deep_pct,
+        "rem_pct": rem_pct,
+        "light_pct": light_pct,
         "sleep_debt_7d_min": sleep_debt_7d_min,
         "sleep_debt_nights": sleep_debt_nights,
         "nights_counted_7d": len(debt_deltas),

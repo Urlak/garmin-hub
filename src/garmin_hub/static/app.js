@@ -594,11 +594,27 @@ function garminHub() {
       return parts.length ? parts.join(' · ') : '—';
     },
 
-    fmtRelativeEffort(a) {
-      if (!a || a.relative_effort === null || a.relative_effort === undefined) return '';
+    fmtEffortMeter(a) {
+      if (!a || a.relative_effort === null || a.relative_effort === undefined) return null;
       const val = Math.round(Number(a.relative_effort));
-      const tag = val < 50 ? 'Easy' : (val <= 110 ? 'Moderate' : 'Hard');
-      return `${val} (${tag})`;
+      if (val < 5) {
+        return { level: 1, muted: true, label: 'Minimal', sub: 'below Z1', color: 'var(--text-muted)' };
+      }
+      if (val < 50) {
+        return { level: 1, muted: false, label: 'Light', sub: `${val} pts`, color: 'var(--primary)' };
+      }
+      if (val < 110) {
+        return { level: 2, muted: false, label: 'Moderate', sub: `${val} pts`, color: 'var(--success)' };
+      }
+      if (val < 170) {
+        return { level: 3, muted: false, label: 'Hard', sub: `${val} pts`, color: 'var(--warning)' };
+      }
+      return { level: 4, muted: false, label: 'Very hard', sub: `${val} pts`, color: 'var(--error)' };
+    },
+
+    fmtRelativeEffort(a) {
+      const m = this.fmtEffortMeter(a);
+      return m ? `${m.label} · ${m.sub}` : '';
     },
 
     fmtNetCalories(a) {
@@ -641,6 +657,7 @@ function garminHub() {
 
     formatFormStatus(status) {
       const map = {
+        light: 'Light load',
         fresh: 'Fresh',
         optimal: 'Optimal',
         productive: 'Productive',
@@ -660,6 +677,7 @@ function garminHub() {
     },
 
     formStatusTone(status) {
+      if (status === 'light') return 'var(--primary)';
       if (status === 'fresh' || status === 'optimal' || status === 'productive') return 'var(--success)';
       if (status === 'fatigued') return 'var(--warning)';
       if (status === 'overreaching') return 'var(--error)';
@@ -671,6 +689,7 @@ function garminHub() {
         return 'Needs at least 28 days of workout history to build your long-term fitness curve.';
       }
       const notes = {
+        light: 'Light recent load — rested and ready to build back up.',
         fresh: 'Fresh: well rested and ready for a harder session or big day.',
         optimal: 'Optimal: good balance of fitness and recovery for steady training.',
         productive: 'Productive: healthy training load helping build fitness over time.',
@@ -680,6 +699,22 @@ function garminHub() {
       return notes[pmc.form_status] || 'Morning freshness reflects balance between 42-day fitness and 7-day fatigue.';
     },
 
+    freshnessMeter() {
+      const pmc = (this.today && this.today.pmc) || (this.insights && this.insights.pmc) || {};
+      if (pmc.tsb === null || pmc.tsb === undefined) return null;
+      const tsb = Number(pmc.tsb);
+      if (!Number.isFinite(tsb)) return null;
+      // Scale -30 (tired) .. +20 (fresh) -> 0..100%
+      const pct = Math.max(0, Math.min(100, ((tsb + 30) / 50) * 100));
+      const hint = tsb > 5 ? 'Rested & fresh' : (tsb >= -10 ? 'Balanced' : (tsb >= -20 ? 'Building' : 'Tired'));
+      return {
+        tsbText: `${tsb > 0 ? '+' : ''}${tsb}`,
+        pct: Math.round(pct),
+        hint,
+        color: this.formStatusTone(pmc.form_status),
+      };
+    },
+
     fmtWeightEta(w) {
       if (!w || !w.goal_kg) return '—';
       if (w.eta_status === 'reached') return 'Reached';
@@ -687,6 +722,7 @@ function garminHub() {
       if (w.eta_status === 'moving_away') return 'Moving away';
       if (w.eta_status === 'insufficient_data') return 'Need more weigh-ins';
       if (w.eta_status === 'on_track' && w.eta_days !== null && w.eta_days !== undefined) {
+        if (w.eta_days > 365) return 'Very slow (>1 yr)';
         if (w.eta_days <= 90) return `~${w.eta_days}d`;
         if (w.eta_date) {
           const dt = new Date(`${w.eta_date}T00:00:00`);
@@ -741,16 +777,61 @@ function garminHub() {
     sleepWeakChips() {
       const si = this.insights.sleep_intelligence;
       if (!si || !Array.isArray(si.weak_components)) return [];
-      const map = {
-        rem: 'REM sleep',
-        deep: 'Deep sleep',
-        light: 'Light sleep',
-        stress: 'Overnight stress',
-        restlessness: 'Restlessness',
-        awake_count: 'Awakenings',
-        duration: 'Sleep duration',
-      };
-      return si.weak_components.slice(0, 4).map((k) => map[k] || this.formatActivityType(String(k)));
+      const out = [];
+      for (const k of si.weak_components.slice(0, 4)) {
+        if (k === 'rem') {
+          if (si.rem_pct !== null && si.rem_pct !== undefined && si.rem_pct < 20) {
+            out.push(`Low REM (${si.rem_pct}% · norm 20–25%)`);
+          } else {
+            out.push('REM sleep');
+          }
+        } else if (k === 'deep') {
+          if (si.deep_pct !== null && si.deep_pct !== undefined && si.deep_pct < 13) {
+            out.push(`Low Deep (${si.deep_pct}% · norm 13–23%)`);
+          } else {
+            out.push('Deep sleep');
+          }
+        } else if (k === 'light') {
+          if (si.light_pct !== null && si.light_pct !== undefined && si.light_pct > 65) {
+            out.push(`Too much light (${si.light_pct}% · norm <65%)`);
+          } else {
+            out.push('Light sleep');
+          }
+        } else if (k === 'duration') {
+          if (si.sleep_seconds && si.sleep_need_min) {
+            out.push(`Short sleep (${this.fmtDuration(si.sleep_seconds)} vs ${this.fmtMinutesHM(si.sleep_need_min)})`);
+          } else {
+            out.push('Short sleep');
+          }
+        } else if (k === 'stress') {
+          if (si.sleep_avg_stress !== null && si.sleep_avg_stress !== undefined) {
+            out.push(`High overnight stress (${Math.round(si.sleep_avg_stress)})`);
+          } else {
+            out.push('High overnight stress');
+          }
+        } else if (k === 'restlessness') {
+          out.push('Restless night');
+        } else if (k === 'awake_count') {
+          const n = si.awake_count;
+          out.push(n !== null && n !== undefined ? `Frequent awakenings (${n})` : 'Frequent awakenings');
+        } else {
+          out.push(this.formatActivityType(String(k)));
+        }
+      }
+      return out;
+    },
+
+    hrNadirBar() {
+      const off = this.latestHrNadirOffset();
+      if (off === null || !Number.isFinite(off)) return null;
+      const pct = Math.max(0, Math.min(100, Math.round(off * 100)));
+      if (off < 0.45) {
+        return { pct, label: `Early drop (${pct}%)`, hint: 'Strong overnight recovery', color: 'var(--success)' };
+      }
+      if (off <= 0.7) {
+        return { pct, label: `Mid-sleep drop (${pct}%)`, hint: 'Normal recovery timing', color: 'var(--primary)' };
+      }
+      return { pct, label: `Late drop (${pct}%)`, hint: 'Heart stayed elevated most of the night', color: 'var(--warning)' };
     },
 
     latestHrNadirOffset() {
@@ -1364,12 +1445,12 @@ function garminHub() {
               badge: pmc.tsb !== null && pmc.tsb !== undefined ? `Freshness ${freshnessText}` : 'Warming up',
               badgeColor: this.formStatusTone(pmc.form_status),
               type: 'line',
-              colorVar: '--c-load',
+              colorVar: '--primary',
               secondarySeries: hasCtl ? atlSeries : null,
               secondaryLabel: 'Fatigue (7d)',
               secondaryColor: cssVar('--warning') || '#f5b942',
               legend: hasCtl
-                ? 'Solid line: Fitness (42d) · Dashed line: Fatigue (7d) · Freshness is morning form before today’s workout'
+                ? 'Blue line: Fitness (42d) · Amber dashed: Fatigue (7d) · Freshness is morning form before today’s workout'
                 : 'Fatigue (7d) curve building until 28 days of history are available',
               labels,
               values: hasCtl ? ctlSeries : atlSeries,
@@ -1864,7 +1945,9 @@ function garminHub() {
       const parts = [];
       if (si.sleep_avg_hr) parts.push(`Avg sleep HR ${Math.round(si.sleep_avg_hr)} bpm`);
       if (si.sleep_avg_stress !== null && si.sleep_avg_stress !== undefined) parts.push(`Overnight stress ${Math.round(si.sleep_avg_stress)}`);
-      if (si.awake_count !== null && si.awake_count !== undefined) parts.push(`${si.awake_count} brief awakenings`);
+      if (si.awake_count !== null && si.awake_count !== undefined) {
+        parts.push(`${si.awake_count} brief ${si.awake_count === 1 ? 'awakening' : 'awakenings'}`);
+      }
       if (si.nap_min > 0) parts.push(`Nap ${this.fmtMinutesHM(si.nap_min)}`);
       const nadir = this.fmtHrNadirTiming();
       if (nadir) parts.push(nadir);
