@@ -10,12 +10,15 @@ from pathlib import Path
 
 from garmin_hub.analytics import (
     compute_active_minutes,
+    compute_activity_load,
     compute_acwr,
     compute_baselines,
     compute_cardio_and_load,
+    compute_daily_pmc_series,
     compute_data_coverage,
     compute_daily_weight_ema_series,
     compute_health_signals,
+    compute_pmc,
     compute_readiness,
     compute_sleep_intelligence,
     compute_weight_analytics,
@@ -23,6 +26,7 @@ from garmin_hub.analytics import (
     enrich_activity,
     format_minutes_hm,
     parse_fitness_age_levers,
+    parse_hr_profile,
     parse_hr_zone_bounds,
     select_latest_vo2_max,
     select_latest_weight,
@@ -647,6 +651,131 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 self.assertEqual(snap["insights"]["data_coverage"]["wear_pattern"], "daytime_only")
             finally:
                 conn.close()
+
+    def test_phase2_pmc_trimp_hr_profile_and_activity_metrics(self) -> None:
+        today = dt.date(2026, 12, 23)
+
+        # parse_hr_profile keeps max_hr_used, lthr_used, and training_method
+        profile = parse_hr_profile(
+            [
+                {
+                    "sport": "DEFAULT",
+                    "trainingMethod": "HR_MAX",
+                    "maxHeartRateUsed": 199,
+                    "lactateThresholdHeartRateUsed": 169,
+                    "zone1Floor": 100,
+                    "zone2Floor": 120,
+                    "zone3Floor": 140,
+                    "zone4Floor": 160,
+                    "zone5Floor": 180,
+                }
+            ]
+        )
+        self.assertEqual(profile["max_hr_used"], 199)
+        self.assertEqual(profile["lthr_used"], 169)
+        self.assertEqual(profile["training_method"], "HR_MAX")
+        self.assertEqual(profile["zones"][2], {"min": 120, "max": 139})
+
+        # TRIMP fallback when training_load is missing
+        self.assertEqual(compute_activity_load({"training_load": 80.0}), (80.0, "garmin_load"))
+        fb_load, fb_src = compute_activity_load({"raw_json": json.dumps({"hrTimeInZone_2": 2700.0})})
+        self.assertEqual(fb_src, "trimp_fallback")
+        self.assertEqual(fb_load, 45.0)
+
+        # Warm-up thresholds: <7d insufficient, 14d atl_only, 35d warming_up, 50d high
+        short_acts = [{"date_iso": (today - dt.timedelta(days=3)).isoformat(), "training_load": 60.0}]
+        pmc_short = compute_pmc(short_acts, today=today)
+        self.assertEqual(pmc_short["confidence"], "insufficient_data")
+        self.assertIsNone(pmc_short["atl"])
+        self.assertIsNone(pmc_short["ctl"])
+
+        mid_acts = [
+            {"date_iso": (today - dt.timedelta(days=13)).isoformat(), "training_load": 70.0},
+            {"date_iso": (today - dt.timedelta(days=2)).isoformat(), "training_load": 90.0},
+        ]
+        pmc_mid = compute_pmc(mid_acts, today=today)
+        self.assertEqual(pmc_mid["confidence"], "atl_only")
+        self.assertIsNotNone(pmc_mid["atl"])
+        self.assertIsNone(pmc_mid["ctl"])
+
+        warm_acts = [{"date_iso": (today - dt.timedelta(days=off)).isoformat(), "training_load": 60.0} for off in range(1, 36, 2)]
+        pmc_warm = compute_pmc(warm_acts, today=today)
+        self.assertEqual(pmc_warm["confidence"], "warming_up")
+        self.assertIsNotNone(pmc_warm["ctl"])
+        self.assertIsNotNone(pmc_warm["ramp_rate_7d"])
+
+        # TSB[today] invariance: adding a workout on today must NOT change today's entering TSB
+        base_acts = [
+            {"date_iso": (today - dt.timedelta(days=off)).isoformat(), "training_load": 50.0 if off % 2 == 0 else 0.0}
+            for off in range(1, 51)
+        ]
+        pmc_before = compute_pmc(base_acts, today=today)
+        pmc_after = compute_pmc([*base_acts, {"date_iso": today.isoformat(), "training_load": 250.0}], today=today)
+        self.assertEqual(pmc_before["confidence"], "high")
+        self.assertEqual(pmc_before["tsb"], pmc_after["tsb"])
+        self.assertGreater(pmc_after["atl"], pmc_before["atl"])
+        self.assertGreater(pmc_after["ctl"], pmc_before["ctl"])
+
+        series = compute_daily_pmc_series(base_acts, [(today - dt.timedelta(days=1)).isoformat(), today.isoformat()])
+        self.assertEqual(series[today.isoformat()]["tsb"], pmc_before["tsb"])
+
+        # Activity enrichment: relative_effort, net_active_kcal, gap_distance_m, vam_m_per_h, watch_strength_summary
+        walk = enrich_activity(
+            {
+                "activity_id": "w1",
+                "activity_type": "walking",
+                "distance_m": 4000.0,
+                "duration_s": 3600.0,
+                "calories": 350.0,
+                "elevation_gain_m": 120.0,
+                "raw_json": json.dumps(
+                    {
+                        "bmrCalories": 80.0,
+                        "movingDuration": 3600.0,
+                        "hrTimeInZone_1": 1800.0,
+                        "hrTimeInZone_2": 1800.0,
+                    }
+                ),
+            }
+        )
+        self.assertEqual(walk["relative_effort"], 45)
+        self.assertEqual(walk["net_active_kcal"], 270.0)
+        self.assertEqual(walk["gap_distance_m"], 5200.0)
+        self.assertEqual(walk["vam_m_per_h"], 120.0)
+        self.assertIsNone(walk["watch_strength_summary"])
+
+        strength = enrich_activity(
+            {
+                "activity_id": "s1",
+                "activity_type": "strength_training",
+                "duration_s": 2400.0,
+                "calories": 260.0,
+                "raw_json": json.dumps(
+                    {
+                        "bmrCalories": 60.0,
+                        "totalSets": 15,
+                        "activeSets": 12,
+                        "totalReps": 120,
+                        "summarizedExerciseSets": [
+                            {"category": "BENCH_PRESS", "sets": 4},
+                            {"category": "UNKNOWN", "sets": 2},
+                            {"category": "ROW", "sets": 4},
+                        ],
+                    }
+                ),
+            }
+        )
+        self.assertEqual(strength["net_active_kcal"], 200.0)
+        self.assertEqual(
+            strength["watch_strength_summary"],
+            {
+                "total_sets": 15,
+                "active_sets": 12,
+                "total_reps": 120,
+                "categories": ["BENCH_PRESS", "ROW"],
+                "is_estimated_by_watch": True,
+            },
+        )
 
 
 if __name__ == "__main__":

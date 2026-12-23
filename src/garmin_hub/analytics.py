@@ -340,6 +340,213 @@ def _load_by_date(activities: Sequence[Mapping[str, Any]]) -> dict[dt.date, floa
     return totals
 
 
+_HR_ZONE_WEIGHTS = {1: 0.5, 2: 1.0, 3: 2.0, 4: 3.5, 5: 5.0}
+
+
+def _zone_trimp_load(act: Mapping[str, Any]) -> float | None:
+    """Estimate training load from HR zone durations when Garmin training_load is absent."""
+    raw_zones = act.get("hr_zones")
+    weighted_min = 0.0
+    found = False
+    if isinstance(raw_zones, Sequence) and not isinstance(raw_zones, (str, bytes)):
+        for z in raw_zones:
+            if not isinstance(z, Mapping):
+                continue
+            zn = _as_float(z.get("zone"))
+            sec = _as_float(z.get("seconds"))
+            if zn is not None and sec is not None and sec > 0 and int(zn) in _HR_ZONE_WEIGHTS:
+                weighted_min += (sec / 60.0) * _HR_ZONE_WEIGHTS[int(zn)]
+                found = True
+    if not found:
+        raw_text = act.get("raw_json")
+        raw: Mapping[str, Any] = {}
+        if isinstance(raw_text, str) and raw_text.strip():
+            try:
+                parsed = json.loads(raw_text)
+                if isinstance(parsed, Mapping):
+                    raw = parsed
+            except (TypeError, json.JSONDecodeError):
+                raw = {}
+        elif isinstance(raw_text, Mapping):
+            raw = raw_text
+        for zone, weight in _HR_ZONE_WEIGHTS.items():
+            sec = _as_float(raw.get(f"hrTimeInZone_{zone}"))
+            if sec is not None and sec > 0:
+                weighted_min += (sec / 60.0) * weight
+                found = True
+    return round(weighted_min, 1) if found and weighted_min > 0 else None
+
+
+def compute_activity_load(act: Mapping[str, Any]) -> tuple[float | None, str | None]:
+    """Return (load, source) preferring Garmin training_load, falling back to zone-weighted TRIMP."""
+    load = _as_float(act.get("training_load"))
+    if load is not None and load > 0:
+        return round(load, 1), "garmin_load"
+    trimp = _zone_trimp_load(act)
+    if trimp is not None:
+        return trimp, "trimp_fallback"
+    return None, None
+
+
+def _pmc_load_by_date(activities: Sequence[Mapping[str, Any]]) -> tuple[dict[dt.date, float], int]:
+    totals: dict[dt.date, float] = {}
+    fallback_count = 0
+    for act in activities:
+        day = _parse_date(act.get("date_iso"))
+        if day is None:
+            continue
+        load, source = compute_activity_load(act)
+        if load is not None and load > 0:
+            totals[day] = totals.get(day, 0.0) + load
+            if source == "trimp_fallback":
+                fallback_count += 1
+    return totals, fallback_count
+
+
+def _build_pmc_timeline(
+    totals: Mapping[dt.date, float],
+    *,
+    end_date: dt.date,
+) -> dict[dt.date, tuple[float, float, float]]:
+    """Return {date: (ctl, atl, entering_tsb)} across continuous daily grid from earliest load day."""
+    if not totals:
+        return {}
+    earliest = min(totals.keys())
+    if earliest > end_date:
+        return {}
+    ctl = 0.0
+    atl = 0.0
+    timeline: dict[dt.date, tuple[float, float, float]] = {}
+    day = earliest
+    while day <= end_date:
+        entering_tsb = ctl - atl
+        load = totals.get(day, 0.0)
+        ctl = ctl + (load - ctl) / 42.0
+        atl = atl + (load - atl) / 7.0
+        timeline[day] = (ctl, atl, entering_tsb)
+        day += dt.timedelta(days=1)
+    return timeline
+
+
+def _classify_form_status(tsb: float) -> str:
+    if tsb > 5.0:
+        return "fresh"
+    if tsb >= -10.0:
+        return "optimal"
+    if tsb >= -20.0:
+        return "productive"
+    if tsb >= -30.0:
+        return "fatigued"
+    return "overreaching"
+
+
+def compute_pmc(
+    activities: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+) -> dict[str, Any]:
+    """Compute TrainingPeaks-style PMC (CTL 42d, ATL 7d, entering-day TSB, 7d Ramp Rate)."""
+    totals, fallback_count = _pmc_load_by_date(activities)
+    valid_days = [d for d in totals if d <= today]
+    if not valid_days:
+        return {
+            "ctl": None,
+            "atl": None,
+            "tsb": None,
+            "ramp_rate_7d": None,
+            "ramp_warning": None,
+            "form_status": "insufficient_data",
+            "confidence": "insufficient_data",
+            "history_days": 0,
+            "fallback_load_count": 0,
+        }
+
+    earliest = min(valid_days)
+    history_days = (today - earliest).days + 1
+    timeline = _build_pmc_timeline(totals, end_date=today)
+    ctl_raw, atl_raw, tsb_raw = timeline[today]
+
+    if history_days < 7:
+        return {
+            "ctl": None,
+            "atl": None,
+            "tsb": None,
+            "ramp_rate_7d": None,
+            "ramp_warning": None,
+            "form_status": "insufficient_data",
+            "confidence": "insufficient_data",
+            "history_days": history_days,
+            "fallback_load_count": fallback_count,
+        }
+    if history_days < 28:
+        return {
+            "ctl": None,
+            "atl": round(atl_raw, 1),
+            "tsb": None,
+            "ramp_rate_7d": None,
+            "ramp_warning": None,
+            "form_status": "warming_up",
+            "confidence": "atl_only",
+            "history_days": history_days,
+            "fallback_load_count": fallback_count,
+        }
+
+    confidence = "high" if history_days >= 42 else "warming_up"
+    tsb_val = round(tsb_raw, 1)
+    ramp_rate_7d: float | None = None
+    ramp_warning: str | None = None
+    if history_days >= 35:
+        prev_day = today - dt.timedelta(days=7)
+        if prev_day in timeline:
+            ramp_rate_7d = round(ctl_raw - timeline[prev_day][0], 1)
+            if ramp_rate_7d > 8.0:
+                ramp_warning = "high"
+            elif ramp_rate_7d > 5.0:
+                ramp_warning = "elevated"
+            else:
+                ramp_warning = "normal"
+
+    return {
+        "ctl": round(ctl_raw, 1),
+        "atl": round(atl_raw, 1),
+        "tsb": tsb_val,
+        "ramp_rate_7d": ramp_rate_7d,
+        "ramp_warning": ramp_warning,
+        "form_status": _classify_form_status(tsb_val),
+        "confidence": confidence,
+        "history_days": history_days,
+        "fallback_load_count": fallback_count,
+    }
+
+
+def compute_daily_pmc_series(
+    activities: Sequence[Mapping[str, Any]],
+    dates: Sequence[str],
+) -> dict[str, dict[str, float | None]]:
+    """Compute daily {ctl, atl, tsb} series aligned to `dates`, honoring warm-up thresholds."""
+    parsed_dates = [d for raw in dates if (d := _parse_date(raw)) is not None]
+    totals, _ = _pmc_load_by_date(activities)
+    if not parsed_dates or not totals:
+        return {raw: {"ctl": None, "atl": None, "tsb": None} for raw in dates}
+    earliest = min(totals.keys())
+    timeline = _build_pmc_timeline(totals, end_date=max(parsed_dates))
+    out: dict[str, dict[str, float | None]] = {}
+    for raw_date in dates:
+        day = _parse_date(raw_date)
+        if day is None or day not in timeline:
+            out[raw_date] = {"ctl": None, "atl": None, "tsb": None}
+            continue
+        history_days = (day - earliest).days + 1
+        ctl_raw, atl_raw, tsb_raw = timeline[day]
+        if history_days < 7:
+            out[raw_date] = {"ctl": None, "atl": None, "tsb": None}
+        elif history_days < 28:
+            out[raw_date] = {"ctl": None, "atl": round(atl_raw, 1), "tsb": None}
+        else:
+            out[raw_date] = {"ctl": round(ctl_raw, 1), "atl": round(atl_raw, 1), "tsb": round(tsb_raw, 1)}
+    return out
+
+
 def compute_acwr(
     activities: Sequence[Mapping[str, Any]],
     *,
@@ -711,6 +918,55 @@ def enrich_activity(
     hr_zones = _extract_hr_zones(raw, hr_zone_bounds=hr_zone_bounds)
     training_effect_label = _humanize_training_effect(raw.get("trainingEffectLabel"))
 
+    relative_effort: int | None = None
+    if hr_zones:
+        re_val = sum((float(z["seconds"]) / 60.0) * _HR_ZONE_WEIGHTS.get(int(z["zone"]), 1.0) for z in hr_zones)
+        relative_effort = int(round(re_val))
+
+    total_calories = _as_float(base.get("calories"))
+    bmr_calories = _as_float(raw.get("bmrCalories"))
+    net_active_kcal = (
+        round(max(0.0, total_calories - bmr_calories), 1)
+        if (total_calories is not None and bmr_calories is not None)
+        else None
+    )
+
+    kind = (base.get("activity_type") or "").strip().lower()
+    gap_distance_m: float | None = None
+    if kind in (WALKING_TYPES | ENDURANCE_TYPES) and distance_m is not None and distance_m > 0 and elevation_gain_m is not None:
+        gap_distance_m = round(distance_m + 10.0 * max(0.0, elevation_gain_m), 1)
+
+    vam_dur_s = moving_duration_s if (moving_duration_s and moving_duration_s > 0) else duration_s
+    vam_m_per_h: float | None = None
+    if elevation_gain_m is not None and vam_dur_s is not None and vam_dur_s >= 60.0:
+        if elevation_gain_m >= 20.0 or (kind == "floor_climbing" and elevation_gain_m > 0):
+            vam_m_per_h = round(elevation_gain_m / (vam_dur_s / 3600.0), 1)
+
+    watch_strength_summary: dict[str, Any] | None = None
+    if kind == "strength_training":
+        raw_sets = _as_float(raw.get("totalSets"))
+        raw_active_sets = _as_float(raw.get("activeSets"))
+        raw_reps = _as_float(raw.get("totalReps"))
+        categories: set[str] = set()
+        ex_sets = raw.get("summarizedExerciseSets")
+        if isinstance(ex_sets, list):
+            for ex in ex_sets:
+                if not isinstance(ex, Mapping):
+                    continue
+                cat = ex.get("category")
+                if isinstance(cat, str):
+                    cleaned = cat.strip().upper()
+                    if cleaned and cleaned != "UNKNOWN":
+                        categories.add(cleaned)
+        if raw_sets is not None or raw_active_sets is not None or raw_reps is not None or categories:
+            watch_strength_summary = {
+                "total_sets": int(round(raw_sets)) if raw_sets is not None else None,
+                "active_sets": int(round(raw_active_sets)) if raw_active_sets is not None else None,
+                "total_reps": int(round(raw_reps)) if raw_reps is not None else None,
+                "categories": sorted(categories),
+                "is_estimated_by_watch": True,
+            }
+
     steps_raw = _as_float(raw.get("steps"))
     steps = int(round(steps_raw)) if steps_raw is not None and steps_raw > 0 else None
     elevation_loss_m = _as_float(raw.get("elevationLoss"))
@@ -769,6 +1025,11 @@ def enrich_activity(
         "training_effect_label": training_effect_label,
         "route_shape": route_shape,
         "effort_tag": effort_tag,
+        "relative_effort": relative_effort,
+        "net_active_kcal": net_active_kcal,
+        "gap_distance_m": gap_distance_m,
+        "vam_m_per_h": vam_m_per_h,
+        "watch_strength_summary": watch_strength_summary,
     }
 
 
@@ -1292,15 +1553,16 @@ def parse_fitness_age_levers(raw_payload: Any) -> dict[str, Any] | None:
     }
 
 
-def parse_hr_zone_bounds(raw_payload: Any) -> dict[int, dict[str, int]]:
-    """Extract {1..5: {min, max}} bpm zone bounds defensively from Garmin heartRateZones payload."""
+def parse_hr_profile(raw_payload: Any) -> dict[str, Any]:
+    """Extract default HR zone bounds plus max_hr_used, lthr_used, and training_method."""
+    empty: dict[str, Any] = {"zones": {}, "max_hr_used": None, "lthr_used": None, "training_method": None}
     sets: list[Mapping[str, Any]] = []
     if isinstance(raw_payload, list):
         sets = [item for item in raw_payload if isinstance(item, Mapping)]
     elif isinstance(raw_payload, Mapping):
         sets = [raw_payload]
     if not sets:
-        return {}
+        return empty
 
     selected = sets[0]
     for candidate in sets:
@@ -1316,18 +1578,29 @@ def parse_hr_zone_bounds(raw_payload: Any) -> dict[int, dict[str, int]]:
         val = _as_float(selected.get(f"zone{z}Floor"))
         floors.append(int(round(val)) if val is not None and val > 0 else None)
     max_hr = _as_float(selected.get("maxHeartRateUsed"))
-    if not any(floors):
-        return {}
+    lthr = _as_float(selected.get("lactateThresholdHeartRateUsed"))
+    method = selected.get("trainingMethod")
 
     bounds: dict[int, dict[str, int]] = {}
-    for idx in range(5):
-        lo = floors[idx]
-        if lo is None:
-            continue
-        hi_raw = floors[idx + 1] - 1 if (idx < 4 and floors[idx + 1] is not None) else (int(round(max_hr)) if max_hr else None)
-        if hi_raw is not None and hi_raw >= lo:
-            bounds[idx + 1] = {"min": lo, "max": hi_raw}
-    return bounds
+    if any(floors):
+        for idx in range(5):
+            lo = floors[idx]
+            if lo is None:
+                continue
+            hi_raw = floors[idx + 1] - 1 if (idx < 4 and floors[idx + 1] is not None) else (int(round(max_hr)) if max_hr else None)
+            if hi_raw is not None and hi_raw >= lo:
+                bounds[idx + 1] = {"min": lo, "max": hi_raw}
+    return {
+        "zones": bounds,
+        "max_hr_used": int(round(max_hr)) if max_hr is not None and max_hr > 0 else None,
+        "lthr_used": int(round(lthr)) if lthr is not None and lthr > 0 else None,
+        "training_method": method.strip() if isinstance(method, str) and method.strip() else None,
+    }
+
+
+def parse_hr_zone_bounds(raw_payload: Any) -> dict[int, dict[str, int]]:
+    """Extract {1..5: {min, max}} bpm zone bounds defensively from Garmin heartRateZones payload."""
+    return parse_hr_profile(raw_payload)["zones"]
 
 
 def compute_cardio_and_load(
