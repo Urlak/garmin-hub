@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from garmin_hub.analytics import (
+    build_nocturnal_hr_curve,
     compute_active_minutes,
     compute_activity_load,
     compute_acwr,
@@ -947,6 +948,22 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         )
         hr_dip_sig = next(s for s in hs["signals"] if s["key"] == "hr_dip")
         self.assertEqual(hr_dip_sig["status"], "flagged")
+
+        # Overnight HR curve sparkline: 15-min median buckets, local HH:MM labels, nadir BPM & time
+        curve = build_nocturnal_hr_curve(
+            hr_values,
+            sleep_start_local_ms,
+            sleep_end_local_ms,
+            tz_offset_minutes=-300,
+            sleep_timestamps_are_local=True,
+        )
+        assert curve is not None
+        self.assertEqual(curve["bed_time"], "00:00")
+        self.assertEqual(curve["wake_time"], "08:00")
+        self.assertEqual(curve["min_bpm"], 48)
+        self.assertEqual(curve["status"], "early")
+        self.assertGreaterEqual(len(curve["points"]), 20)
+        self.assertIsNone(build_nocturnal_hr_curve(hr_values[:10], sleep_start_local_ms, sleep_end_local_ms))
 
 
 if __name__ == "__main__":

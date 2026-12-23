@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from garmin_hub.analytics import (
+    build_nocturnal_hr_curve,
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
@@ -203,6 +204,52 @@ def load_weight_goal_kg(conn: sqlite3.Connection, state: dict[str, str] | None =
         return None
 
 
+def _tz_offset_from_hr_payload(hr_payload: Mapping[str, Any]) -> int | None:
+    loc_raw = hr_payload.get("startTimestampLocal")
+    gmt_raw = hr_payload.get("startTimestampGMT")
+    if not (isinstance(loc_raw, str) and isinstance(gmt_raw, str)):
+        return None
+    try:
+        loc_dt = dt.datetime.fromisoformat(loc_raw.strip().rstrip("Z")).replace(tzinfo=None)
+        gmt_dt = dt.datetime.fromisoformat(gmt_raw.strip().rstrip("Z")).replace(tzinfo=None)
+    except ValueError:
+        return None
+    minutes = round((loc_dt - gmt_dt).total_seconds() / 60.0)
+    if not (-720 <= minutes <= 840) or minutes % 15 != 0:
+        return None
+    return int(minutes)
+
+
+def _load_sleep_hr_curve(conn: sqlite3.Connection, sleep_intel: Mapping[str, Any]) -> dict[str, Any] | None:
+    as_of = sleep_intel.get("as_of_date")
+    start_ts = sleep_intel.get("sleep_start_ts")
+    end_ts = sleep_intel.get("sleep_end_ts")
+    if not (isinstance(as_of, str) and start_ts is not None and end_ts is not None):
+        return None
+    row = conn.execute(
+        "SELECT payload_json FROM raw_snapshots WHERE endpoint = 'daily_heart_rate' AND date_iso = ?",
+        (as_of,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        hr_payload = json.loads(row["payload_json"])
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(hr_payload, Mapping):
+        return None
+    tz_offset = _tz_offset_from_hr_payload(hr_payload)
+    if tz_offset is None:
+        tz_offset = get_user_tz_offset_minutes(conn)
+    return build_nocturnal_hr_curve(
+        hr_payload.get("heartRateValues"),
+        start_ts,
+        end_ts,
+        tz_offset_minutes=tz_offset,
+        sleep_timestamps_are_local=True,
+    )
+
+
 def build_insights_bundle(
     conn: sqlite3.Connection,
     daily_dicts: list[dict[str, Any]],
@@ -229,10 +276,12 @@ def build_insights_bundle(
         vo2_dicts = [dict(r) for r in fetched_vo2]
     else:
         vo2_dicts = [dict(r) for r in vo2_rows]
+    sleep_intel = compute_sleep_intelligence(daily_dicts, today=today)
+    sleep_intel["hr_curve"] = _load_sleep_hr_curve(conn, sleep_intel)
     insights = {
         "data_coverage": compute_data_coverage(daily_dicts, vo2_dicts, activity_dicts, today=today),
         "health_signals": compute_health_signals(daily_dicts, today=today),
-        "sleep_intelligence": compute_sleep_intelligence(daily_dicts, today=today),
+        "sleep_intelligence": sleep_intel,
         "fitness_age": fitness_age,
         "cardio_load": compute_cardio_and_load(daily_dicts, activity_dicts, today=today, hr_zone_bounds=hr_bounds),
         "pmc": compute_pmc(activity_dicts, today=today),

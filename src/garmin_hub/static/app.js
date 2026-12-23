@@ -821,17 +821,60 @@ function garminHub() {
       return out;
     },
 
-    hrNadirBar() {
-      const off = this.latestHrNadirOffset();
-      if (off === null || !Number.isFinite(off)) return null;
-      const pct = Math.max(0, Math.min(100, Math.round(off * 100)));
-      if (off < 0.45) {
-        return { pct, label: `Early drop (${pct}%)`, hint: 'Strong overnight recovery', color: 'var(--success)' };
-      }
-      if (off <= 0.7) {
-        return { pct, label: `Mid-sleep drop (${pct}%)`, hint: 'Normal recovery timing', color: 'var(--primary)' };
-      }
-      return { pct, label: `Late drop (${pct}%)`, hint: 'Heart stayed elevated most of the night', color: 'var(--warning)' };
+    overnightHrCurve() {
+      const si = this.insights && this.insights.sleep_intelligence;
+      const c = si && si.hr_curve;
+      if (!c || !Array.isArray(c.points) || c.points.length < 3) return null;
+      const W = 320;
+      const H = 56;
+      const padL = 8;
+      const padR = 8;
+      const padT = 16;
+      const padB = 6;
+      const innerW = W - padL - padR;
+      const innerH = H - padT - padB;
+      const minBpm = Number(c.min_axis_bpm);
+      const maxBpm = Number(c.max_axis_bpm);
+      const span = Math.max(4, maxBpm - minBpm);
+
+      const toX = (x) => padL + Math.max(0, Math.min(1, Number(x))) * innerW;
+      const toY = (bpm) => padT + (1 - (Number(bpm) - minBpm) / span) * innerH;
+
+      const coords = c.points.map((p) => [toX(p.x), toY(p.bpm)]);
+      const pointsStr = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+      const firstX = coords[0][0].toFixed(1);
+      const lastX = coords[coords.length - 1][0].toFixed(1);
+      const baseY = (H - padB).toFixed(1);
+      const areaPath = `M ${firstX},${baseY} L ` + coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' L ') + ` L ${lastX},${baseY} Z`;
+
+      const dotX = toX(c.min_x);
+      const dotY = toY(c.min_bpm);
+      const anchor = dotX > 225 ? 'end' : (dotX < 95 ? 'start' : 'middle');
+      const labelX = dotX > 225 ? dotX + 2 : (dotX < 95 ? dotX - 2 : dotX);
+      const labelY = Math.max(10, dotY - 7);
+
+      const statusMap = {
+        early: { label: 'Early drop', color: 'var(--success)', bg: 'rgba(45,212,143,0.16)' },
+        mid: { label: 'Mid-sleep drop', color: 'var(--primary)', bg: 'rgba(56,189,248,0.16)' },
+        late: { label: 'Late drop', color: 'var(--warning)', bg: 'rgba(245,185,66,0.16)' },
+      };
+      const st = statusMap[c.status] || statusMap.mid;
+      return {
+        points: pointsStr,
+        areaPath,
+        dotX: dotX.toFixed(1),
+        dotY: dotY.toFixed(1),
+        labelX: labelX.toFixed(1),
+        labelY: labelY.toFixed(1),
+        textAnchor: anchor,
+        minLabel: `${c.min_bpm} bpm · ${c.min_time}`,
+        bedTime: c.bed_time,
+        wakeTime: c.wake_time,
+        midX: (padL + innerW * 0.5).toFixed(1),
+        statusLabel: st.label,
+        color: st.color,
+        badgeStyle: `background:${st.bg};color:${st.color};`,
+      };
     },
 
     latestHrNadirOffset() {
@@ -1205,10 +1248,7 @@ function garminHub() {
             ],
             stages,
             factors: [],
-            note: [
-              'Hours slept per night vs your personal Sleep Need (dashed line).',
-              this.fmtHrNadirTiming(),
-            ].filter(Boolean).join(' '),
+            note: 'Hours slept per night vs your personal Sleep Need (dashed line).',
           };
         }
         case 'active': {
@@ -1944,13 +1984,11 @@ function garminHub() {
       if (!si) return '';
       const parts = [];
       if (si.sleep_avg_hr) parts.push(`Avg sleep HR ${Math.round(si.sleep_avg_hr)} bpm`);
-      if (si.sleep_avg_stress !== null && si.sleep_avg_stress !== undefined) parts.push(`Overnight stress ${Math.round(si.sleep_avg_stress)}`);
+      if (si.sleep_avg_stress !== null && si.sleep_avg_stress !== undefined) parts.push(`Stress ${Math.round(si.sleep_avg_stress)}`);
       if (si.awake_count !== null && si.awake_count !== undefined) {
         parts.push(`${si.awake_count} brief ${si.awake_count === 1 ? 'awakening' : 'awakenings'}`);
       }
       if (si.nap_min > 0) parts.push(`Nap ${this.fmtMinutesHM(si.nap_min)}`);
-      const nadir = this.fmtHrNadirTiming();
-      if (nadir) parts.push(nadir);
       return parts.length ? parts.join(' · ') : 'Compares last 7 nights against your personal Sleep Need.';
     },
 

@@ -1533,8 +1533,7 @@ button {
   font-size: 11px;
 }
 
-.balance-track,
-.nadir-track {
+.balance-track {
   position: relative;
   height: 8px;
   border-radius: 999px;
@@ -1552,14 +1551,18 @@ button {
   opacity: 0.6;
 }
 
-.nadir-ideal {
-  position: absolute;
-  left: 0;
-  width: 50%;
-  top: 0;
-  bottom: 0;
-  border-radius: 999px 0 0 999px;
-  background: rgba(45, 212, 143, 0.28);
+.hr-curve-svg {
+  width: 100%;
+  height: auto;
+  max-height: 92px;
+  display: block;
+  overflow: visible;
+}
+
+.hr-curve-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .balance-marker {

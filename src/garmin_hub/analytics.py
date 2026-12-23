@@ -1205,6 +1205,86 @@ def compute_nocturnal_hr_metrics(
     }
 
 
+def _fmt_local_hhmm(utc_ms: float, tz_offset_minutes: int | None) -> str:
+    offset_min = tz_offset_minutes if tz_offset_minutes is not None else 0
+    tz = dt.timezone(dt.timedelta(minutes=offset_min))
+    return dt.datetime.fromtimestamp(utc_ms / 1000.0, tz=dt.UTC).astimezone(tz).strftime("%H:%M")
+
+
+def build_nocturnal_hr_curve(
+    hr_values: Any,
+    sleep_start_ts: Any,
+    sleep_end_ts: Any,
+    *,
+    tz_offset_minutes: int | None = None,
+    sleep_timestamps_are_local: bool = False,
+    bucket_minutes: int = 15,
+    min_sleep_samples: int = 30,
+) -> dict[str, Any] | None:
+    """Bin intraday HR inside sleep window into smooth median buckets for a mini overnight HR curve."""
+    if not isinstance(hr_values, list):
+        return None
+    start_s = _to_epoch_seconds(sleep_start_ts)
+    end_s = _to_epoch_seconds(sleep_end_ts)
+    if start_s is None or end_s is None or end_s <= start_s:
+        return None
+
+    shift_ms = (tz_offset_minutes * 60_000) if (sleep_timestamps_are_local and tz_offset_minutes is not None) else 0
+    sleep_start_ms = start_s * 1000.0 - shift_ms
+    sleep_end_ms = end_s * 1000.0 - shift_ms
+    sleep_span_ms = sleep_end_ms - sleep_start_ms
+    if sleep_span_ms <= 0:
+        return None
+
+    bucket_ms = max(5, int(bucket_minutes)) * 60_000.0
+    buckets: dict[int, list[float]] = {}
+    sample_count = 0
+    for entry in hr_values:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        ts_val = _as_float(entry[0])
+        bpm = _as_float(entry[1])
+        if ts_val is None or bpm is None or not (30.0 <= bpm <= 220.0):
+            continue
+        ts_ms = ts_val * 1000.0 if abs(ts_val) < 1e11 else ts_val
+        if sleep_start_ms <= ts_ms <= sleep_end_ms:
+            idx = int((ts_ms - sleep_start_ms) // bucket_ms)
+            buckets.setdefault(idx, []).append(bpm)
+            sample_count += 1
+
+    if sample_count < min_sleep_samples or len(buckets) < 3:
+        return None
+
+    points: list[dict[str, Any]] = []
+    min_bpm_val: float | None = None
+    min_point: dict[str, Any] | None = None
+    for idx in sorted(buckets.keys()):
+        center_ms = min(sleep_end_ms, sleep_start_ms + (idx + 0.5) * bucket_ms)
+        x = round(max(0.0, min(1.0, (center_ms - sleep_start_ms) / sleep_span_ms)), 3)
+        med = float(statistics.median(buckets[idx]))
+        pt = {"x": x, "bpm": int(round(med)), "time": _fmt_local_hhmm(center_ms, tz_offset_minutes)}
+        points.append(pt)
+        if min_bpm_val is None or med < min_bpm_val:
+            min_bpm_val = med
+            min_point = pt
+
+    assert min_point is not None
+    min_x = float(min_point["x"])
+    status = "early" if min_x < 0.45 else ("mid" if min_x <= 0.70 else "late")
+    bpms = [p["bpm"] for p in points]
+    return {
+        "points": points,
+        "min_bpm": int(min_point["bpm"]),
+        "min_x": min_x,
+        "min_time": str(min_point["time"]),
+        "bed_time": _fmt_local_hhmm(sleep_start_ms, tz_offset_minutes),
+        "wake_time": _fmt_local_hhmm(sleep_end_ms, tz_offset_minutes),
+        "status": status,
+        "min_axis_bpm": min(bpms),
+        "max_axis_bpm": max(bpms),
+    }
+
+
 def compute_health_signals(
     daily_rows: Sequence[Mapping[str, Any]],
     *,
@@ -1664,6 +1744,8 @@ def compute_sleep_intelligence(
         "verdict": verdict,
         "as_of_date": as_of_date,
         "is_stale_sleep": is_stale_sleep,
+        "sleep_start_ts": int(round(v)) if (v := _as_float(latest.get("sleep_start_ts"))) is not None else None,
+        "sleep_end_ts": int(round(v)) if (v := _as_float(latest.get("sleep_end_ts"))) is not None else None,
         "sleep_seconds": int(round(sleep_sec)) if sleep_sec is not None else None,
         "deep_pct": deep_pct,
         "rem_pct": rem_pct,
