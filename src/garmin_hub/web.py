@@ -28,13 +28,14 @@ from garmin_hub.analytics import (
     enrich_activity,
 )
 from garmin_hub.config import Settings
-from garmin_hub.db import connect_db, init_db, user_today
+from garmin_hub.db import connect_db, get_sync_state, init_db, user_today
 from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
     DAILY_SERIES_FIELDS,
     build_insights_bundle,
     build_snapshot,
+    build_system_status,
     load_hr_zone_bounds,
     refresh_snapshot_meta,
 )
@@ -137,18 +138,31 @@ def create_app(settings: Settings) -> FastAPI:
         db_exists = db_path.exists()
         stale = True
         last_sync_ok_at: str | None = None
+        overall_status = "warning"
+        api_key_warning = False
+        has_error = False
         if db_exists:
             conn = connect_db(db_path)
             try:
                 init_db(conn)
-                snap = build_snapshot(conn, api_key_expires_at=settings.garmin_api_key_expires_at)
-                stale = bool(snap["meta"]["stale"])
-                last_sync_ok_at = snap["meta"]["last_sync_ok_at"]
+                sys_status = build_system_status(
+                    conn,
+                    api_key_expires_at=settings.garmin_api_key_expires_at,
+                    event_limit=1,
+                )
+                stale = bool(sys_status["sync"]["stale"])
+                last_sync_ok_at = sys_status["sync"]["last_sync_ok_at"]
+                overall_status = str(sys_status["overall_status"])
+                api_key_warning = bool(sys_status["api_key"]["warning"])
+                has_error = overall_status == "error"
             finally:
                 conn.close()
         return {
             "status": "ok",
             "version": __version__,
+            "overall_status": overall_status,
+            "has_error": has_error,
+            "api_key_warning": api_key_warning,
             "db_exists": db_exists,
             "snapshot_exists": snapshot_path.exists(),
             "stale": stale,
@@ -159,8 +173,20 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/garmin.json")
     def get_snapshot() -> JSONResponse:
         if snapshot_path.exists():
+            cached = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            if db_path.exists():
+                conn = connect_db(db_path)
+                try:
+                    init_db(conn)
+                    state = get_sync_state(conn)
+                finally:
+                    conn.close()
+                meta = dict(cached.get("meta") or {})
+                meta["last_error"] = state.get("last_error") or None
+                meta["last_attempt_at"] = state.get("last_attempt_at") or meta.get("last_attempt_at")
+                cached = {**cached, "meta": meta}
             payload = refresh_snapshot_meta(
-                json.loads(snapshot_path.read_text(encoding="utf-8")),
+                cached,
                 api_key_expires_at=settings.garmin_api_key_expires_at,
             )
         else:

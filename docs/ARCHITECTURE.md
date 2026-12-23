@@ -15,7 +15,7 @@ flowchart LR
     end
 
     subgraph storage["Local Storage (./data)"]
-        db[("garmin.sqlite\n6 WAL tables")]
+        db[("garmin.sqlite\n7 WAL tables")]
         snap["garmin.json\nAtomic schema v1"]
     end
 
@@ -63,7 +63,7 @@ flowchart LR
 | `collector.py` | `sync_window`, `sync_recent` (4d), chunked `backfill` (28d); handles nested `daily_summaries` and sparse `vo2_max` | Calls injected client, writes SQLite |
 | `analytics.py` | Pure deterministic baselines (`7d/28d/90d`), `Readiness (est.)`, `ACWR`, activity enrichment, `Health Signals`, `Sleep Intelligence`, `Weight EMA/Goal`, `Fitness Age levers`, and `Cardio/Load Quality` | None (pure functions) |
 | `snapshot.py` | `build_snapshot()` (schema v1 + `insights`), `build_insights_bundle()`, and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
-| `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 8 bounded tools | Opens short-lived SQLite connection per tool call |
+| `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 9 bounded tools | Opens short-lived SQLite connection per tool call |
 | `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/` |
 | `static/` | Self-contained Apple Fitness × widget dashboard (`index.html`, `app.css`, `app.js`, vendored `chart.umd.min.js` & `alpine.min.js`, zero external CDNs) | Fetches local `/garmin.json`, `/api/*` |
 | `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot [--reparse]`, `backup`, `serve`, `worker`, `analyze`, `compare-llm` | Dispatches to modules above |
@@ -78,6 +78,7 @@ flowchart LR
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
 - `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date`, and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
+- `service_events(id PK, ts_utc, source, level, event, message, details_json)` — bounded operational event log (last 500 rows) recording `worker_start`, `sync_ok`/`sync_warning`/`sync_error`/`auth_error`, and `llm_ok`/`llm_error`.
 
 ### Snapshot (`data/garmin.json`, schema v1)
 - `schema_version`: `1`
@@ -96,7 +97,7 @@ flowchart LR
 - `GET /api/activities?days=90&activity_type=&limit=50` — recent workouts from SQLite.
 - `GET /api/briefs?limit=14` — recent successful AI briefs from `llm_runs`.
 - `POST /mcp` — Streamable HTTP (`stateless_http=True`, `json_response=True`). Protected by `BearerAuthMiddleware`: returns `503` if `MCP_API_KEY` is unset (fail closed), `401` with `WWW-Authenticate: Bearer` on invalid/missing token. Mounted last at `/` to avoid `307` redirects.
-  - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`.
+  - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`.
 
 ## Deployment & Security Boundary
 - **Docker Compose:** two containers from one `python:3.12-slim` image (`web` bound to `127.0.0.1:8080`, `worker` running `garmin-hub worker`), sharing `./data:/app/data`.

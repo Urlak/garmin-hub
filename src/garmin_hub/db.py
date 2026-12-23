@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 USER_TZ_OFFSET_KEY = "user_tz_offset_minutes"
+SERVICE_EVENTS_MAX_ROWS = 500
 
 DAILY_METRIC_COLUMNS = (
     "steps",
@@ -228,6 +229,18 @@ CREATE TABLE IF NOT EXISTS sync_state (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS service_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_utc TEXT NOT NULL,
+    source TEXT NOT NULL,
+    level TEXT NOT NULL,
+    event TEXT NOT NULL,
+    message TEXT NOT NULL,
+    details_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_service_events_ts ON service_events (id DESC);
 """
 
 
@@ -440,6 +453,89 @@ def user_now(conn: sqlite3.Connection, *, now: dt.datetime | None = None) -> dt.
 def user_today(conn: sqlite3.Connection, *, now: dt.datetime | None = None) -> dt.date:
     """Return current calendar date in the user's auto-detected Garmin timezone."""
     return user_now(conn, now=now).date()
+
+
+def insert_service_event(
+    conn: sqlite3.Connection,
+    *,
+    ts_utc: str,
+    source: str,
+    level: str,
+    event: str,
+    message: str,
+    details: Mapping[str, Any] | None = None,
+    max_rows: int = SERVICE_EVENTS_MAX_ROWS,
+) -> int:
+    """Append a bounded operational event log row and prune older entries beyond max_rows."""
+    safe_message = str(message)[:500]
+    details_json = json.dumps(dict(details), ensure_ascii=False, separators=(",", ":")) if details is not None else None
+    cursor = conn.execute(
+        """
+        INSERT INTO service_events (ts_utc, source, level, event, message, details_json)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (ts_utc, source, level, event, safe_message, details_json),
+    )
+    if max_rows > 0:
+        conn.execute(
+            """
+            DELETE FROM service_events
+            WHERE id < (SELECT id FROM service_events ORDER BY id DESC LIMIT 1 OFFSET ?)
+            """,
+            (max_rows - 1,),
+        )
+    return int(cursor.lastrowid)
+
+
+def list_service_events(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 20,
+    level: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return newest operational events with optional level filter."""
+    bounded_limit = max(1, min(100, int(limit)))
+    if level and level.strip():
+        rows = conn.execute(
+            """
+            SELECT id, ts_utc, source, level, event, message, details_json
+            FROM service_events
+            WHERE LOWER(level) = LOWER(?)
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (level.strip(), bounded_limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT id, ts_utc, source, level, event, message, details_json
+            FROM service_events
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (bounded_limit,),
+        ).fetchall()
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        parsed_details: Any = None
+        if row["details_json"]:
+            try:
+                parsed_details = json.loads(row["details_json"])
+            except (TypeError, json.JSONDecodeError):
+                parsed_details = None
+        results.append(
+            {
+                "id": int(row["id"]),
+                "ts_utc": str(row["ts_utc"]),
+                "source": str(row["source"]),
+                "level": str(row["level"]),
+                "event": str(row["event"]),
+                "message": str(row["message"]),
+                "details": parsed_details,
+            }
+        )
+    return results
 
 
 def backup_db(src_path: Path, dst_path: Path) -> Path:

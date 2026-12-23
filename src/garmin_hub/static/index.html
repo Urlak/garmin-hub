@@ -46,8 +46,12 @@
   </header>
 
   <main class="app-main" x-cloak>
-    <div class="banner-stack" x-show="meta.stale || meta.api_key_warning || loadError">
+    <div class="banner-stack" x-show="meta.stale || meta.last_error || meta.api_key_warning || loadError">
       <div class="banner banner-error" x-show="loadError" x-text="loadError"></div>
+      <div class="banner banner-error" x-show="!loadError && !meta.stale && meta.last_error">
+        <strong>Last sync error:</strong>
+        <span x-text="meta.last_error"></span>
+      </div>
       <div class="banner" x-show="!loadError && meta.stale">
         <strong>Sync stale:</strong>
         <span x-text="meta.stale_hours !== null ? 'Last successful sync was ' + meta.stale_hours + 'h ago.' : 'No successful sync yet.'"></span>

@@ -11,6 +11,7 @@ from typing import Any
 
 from garmin_personal_api.errors import HttpError
 
+from garmin_hub.cli import _run_sync_cycle
 from garmin_hub.collector import (
     backfill,
     reparse_all_from_raw,
@@ -18,6 +19,7 @@ from garmin_hub.collector import (
     sync_recent,
     sync_window,
 )
+from garmin_hub.config import Settings
 from garmin_hub.db import (
     USER_TZ_OFFSET_KEY,
     backup_db,
@@ -25,6 +27,8 @@ from garmin_hub.db import (
     get_sync_state,
     get_user_tz_offset_minutes,
     init_db,
+    insert_service_event,
+    list_service_events,
     upsert_raw_snapshot,
 )
 from garmin_hub.garmin_client import GarminClientWrapper
@@ -602,6 +606,62 @@ class TestDbAndCollector(unittest.TestCase):
                 self.assertIsNone(get_user_tz_offset_minutes(conn))
                 reparse_all_from_raw(conn)
                 self.assertEqual(get_user_tz_offset_minutes(conn), 120)
+            finally:
+                conn.close()
+
+    def test_service_events_pruning_filter_and_sync_cycle_auth_error(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                for idx in range(5):
+                    insert_service_event(
+                        conn,
+                        ts_utc=f"2026-12-23T00:0{idx}:00Z",
+                        source="worker",
+                        level="error" if idx % 2 == 1 else "info",
+                        event=f"ev_{idx}",
+                        message=f"msg {idx}",
+                        details={"i": idx},
+                        max_rows=3,
+                    )
+                conn.commit()
+                all_events = list_service_events(conn, limit=10)
+                self.assertEqual([e["event"] for e in all_events], ["ev_4", "ev_3", "ev_2"])
+                self.assertEqual(all_events[0]["details"], {"i": 4})
+                err_events = list_service_events(conn, limit=10, level="error")
+                self.assertEqual([e["event"] for e in err_events], ["ev_3"])
+            finally:
+                conn.close()
+
+            settings = Settings(
+                garmin_api_key="fake-key",
+                garmin_api_key_expires_at="2027-12-01",
+                mcp_api_key="",
+                data_dir=data_dir,
+                sync_interval_minutes=60,
+                llm_provider="none",
+                llm_model="",
+                llm_api_key="",
+                llm_base_url="",
+            )
+            fake_exc = HttpError(status_code=401, method="POST", url="/token", response_text="expired key")
+            with mock.patch("garmin_hub.cli.GarminClientWrapper") as patched_cls:
+                patched_cls.return_value.__enter__.side_effect = fake_exc
+                with self.assertRaises(HttpError):
+                    _run_sync_cycle(settings, "fake-key", days=4)
+
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                state = get_sync_state(conn)
+                self.assertIn("HttpError", state["last_error"])
+                self.assertTrue(state["last_attempt_at"])
+                latest = list_service_events(conn, limit=1, level="error")
+                self.assertEqual(len(latest), 1)
+                self.assertEqual(latest[0]["event"], "auth_error")
             finally:
                 conn.close()
 

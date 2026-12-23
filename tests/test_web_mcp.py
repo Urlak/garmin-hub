@@ -33,6 +33,7 @@ EXPECTED_MCP_TOOLS = {
     "garmin_list_activities",
     "garmin_get_trends",
     "garmin_get_llm_briefs",
+    "garmin_get_system_status",
 }
 
 
@@ -171,6 +172,9 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(health.status_code, 200)
                 hdata = health.json()
                 self.assertEqual(hdata["status"], "ok")
+                self.assertEqual(hdata["overall_status"], "ok")
+                self.assertFalse(hdata["has_error"])
+                self.assertFalse(hdata["api_key_warning"])
                 self.assertTrue(hdata["db_exists"])
                 self.assertTrue(hdata["snapshot_exists"])
                 self.assertFalse(hdata["stale"])
@@ -400,6 +404,26 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(tr["comparison"]["window_days"], 14)
                 self.assertEqual(tr["comparison"]["baseline_days"], 60)
                 self.assertEqual(tr["comparison"]["window_count"], 1)
+
+                status_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "garmin_get_system_status",
+                            "arguments": {"limit": 10},
+                        },
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(status_resp.status_code, 200)
+                st = _parse_tool_payload(status_resp.json())
+                self.assertEqual(st["overall_status"], "ok")
+                self.assertEqual(st["issues"], [])
+                self.assertIn("api_key", st)
+                self.assertIn("recent_events", st)
 
     def test_snapshot_route_recomputes_stale_and_trends_uses_acwr_lookback(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -26,8 +26,23 @@ from garmin_hub.analytics import (
     select_latest_vo2_max,
     select_latest_weight,
 )
-from garmin_hub.db import USER_TZ_OFFSET_KEY, connect_db, init_db, set_sync_state, upsert_daily_metric, upsert_vo2_max
-from garmin_hub.snapshot import SCHEMA_VERSION, build_snapshot, refresh_snapshot_meta, write_snapshot_atomic
+from garmin_hub.db import (
+    USER_TZ_OFFSET_KEY,
+    connect_db,
+    init_db,
+    insert_llm_run,
+    insert_service_event,
+    set_sync_state,
+    upsert_daily_metric,
+    upsert_vo2_max,
+)
+from garmin_hub.snapshot import (
+    SCHEMA_VERSION,
+    build_snapshot,
+    build_system_status,
+    refresh_snapshot_meta,
+    write_snapshot_atomic,
+)
 
 
 class TestAnalyticsAndSnapshot(unittest.TestCase):
@@ -488,6 +503,61 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 refreshed = refresh_snapshot_meta(snap, now=now_utc)
                 self.assertEqual(refreshed["meta"]["user_tz_offset_minutes"], -300)
                 self.assertEqual(refreshed["meta"]["api_key_days_left"], 30)
+            finally:
+                conn.close()
+
+    def test_build_system_status_reports_ok_and_issues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                now_utc = dt.datetime(2026, 12, 23, 12, 0, tzinfo=dt.UTC)
+                set_sync_state(conn, "last_sync_ok_at", "2026-12-23T11:30:00Z", "2026-12-23T11:30:00Z")
+                set_sync_state(conn, "last_attempt_at", "2026-12-23T11:30:00Z", "2026-12-23T11:30:00Z")
+                set_sync_state(conn, "last_error", "", "2026-12-23T11:30:00Z")
+                insert_service_event(
+                    conn,
+                    ts_utc="2026-12-23T11:30:00Z",
+                    source="worker",
+                    level="info",
+                    event="sync_ok",
+                    message="Synced OK",
+                )
+                conn.commit()
+
+                ok_status = build_system_status(conn, api_key_expires_at="2027-06-01", now=now_utc)
+                self.assertEqual(ok_status["overall_status"], "ok")
+                self.assertEqual(ok_status["issues"], [])
+                self.assertEqual(ok_status["counts"]["service_events"], 1)
+                self.assertEqual(len(ok_status["recent_events"]), 1)
+
+                # Trigger expired key, sync error, silent worker, and failed LLM run.
+                set_sync_state(conn, "last_attempt_at", "2026-12-23T06:00:00Z", "2026-12-23T06:00:00Z")
+                set_sync_state(conn, "last_error", "HttpError: 401", "2026-12-23T06:00:00Z")
+                insert_llm_run(
+                    conn,
+                    created_at="2026-12-23T07:00:00Z",
+                    window_days=14,
+                    provider="openrouter",
+                    model="deepseek/test",
+                    prompt_hash="abc",
+                    input_tokens=10,
+                    output_tokens=0,
+                    cost_usd=None,
+                    latency_ms=100,
+                    summary_json=None,
+                    status="error",
+                    error_text="HTTP 502",
+                )
+                conn.commit()
+
+                bad_status = build_system_status(conn, api_key_expires_at="2026-12-20", now=now_utc)
+                self.assertEqual(bad_status["overall_status"], "error")
+                codes = {item["code"] for item in bad_status["issues"]}
+                self.assertTrue(
+                    {"api_key_expired", "last_sync_failed", "worker_silent", "last_llm_failed"}.issubset(codes)
+                )
+                self.assertTrue(bad_status["api_key"]["expired"])
             finally:
                 conn.close()
 

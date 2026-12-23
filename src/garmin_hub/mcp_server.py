@@ -22,7 +22,13 @@ from garmin_hub.analytics import (
     select_latest_vo2_max,
 )
 from garmin_hub.db import connect_db, init_db, user_today
-from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_snapshot, load_hr_zone_bounds
+from garmin_hub.snapshot import (
+    ACTIVITY_SNAPSHOT_FIELDS,
+    DAILY_SERIES_FIELDS,
+    build_snapshot,
+    build_system_status,
+    load_hr_zone_bounds,
+)
 
 SLEEP_COLUMNS = (
     "date_iso",
@@ -365,6 +371,18 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
                 }
             )
         return {"count": len(briefs), "briefs": briefs}
+
+    @mcp.tool()
+    def garmin_get_system_status(limit: int = 20, level: str | None = None) -> dict[str, Any]:
+        """Return system health diagnosis, API key expiry, sync/LLM status, and recent service event logs."""
+        bounded_limit = _clamp(limit, 1, 100)
+        with _open_db() as conn:
+            return build_system_status(
+                conn,
+                api_key_expires_at=api_key_expires_at,
+                event_limit=bounded_limit,
+                event_level=level,
+            )
 
     return mcp
 

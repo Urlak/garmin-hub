@@ -28,7 +28,7 @@ from garmin_hub.analytics import (
     parse_hr_zone_bounds,
     select_latest_vo2_max,
 )
-from garmin_hub.db import get_sync_state, get_user_tz_offset_minutes, user_today
+from garmin_hub.db import get_sync_state, get_user_tz_offset_minutes, list_service_events, user_today
 
 SCHEMA_VERSION = 1
 KEY_WARNING_DAYS = 30
@@ -397,6 +397,169 @@ def build_snapshot(
         "recent_activities": recent_activities,
         "insights": insights,
         "llm_brief": _load_latest_llm_brief(conn),
+    }
+
+
+def build_system_status(
+    conn: sqlite3.Connection,
+    *,
+    api_key_expires_at: str = "",
+    stale_after_hours: float = 6.0,
+    worker_silent_after_hours: float = 3.0,
+    event_limit: int = 20,
+    event_level: str | None = None,
+    now: dt.datetime | None = None,
+    today: dt.date | None = None,
+) -> dict[str, Any]:
+    """Build operational health diagnosis, API key expiry check, and recent service events."""
+    current_dt = _utc_now(now)
+    tz_offset = get_user_tz_offset_minutes(conn)
+    if today is not None:
+        target_today = today
+    elif now is not None:
+        target_today = (
+            current_dt.astimezone(dt.timezone(dt.timedelta(minutes=tz_offset))).date()
+            if tz_offset is not None
+            else current_dt.date()
+        )
+    else:
+        target_today = user_today(conn)
+
+    state = get_sync_state(conn)
+    last_sync_ok_at = state.get("last_sync_ok_at") or None
+    last_attempt_at = state.get("last_attempt_at") or None
+    last_error = state.get("last_error") or None
+
+    last_sync_dt = _parse_iso_utc(last_sync_ok_at)
+    if last_sync_dt is None:
+        stale = True
+        stale_hours: float | None = None
+    else:
+        stale_hours = round(max(0.0, (current_dt - last_sync_dt).total_seconds() / 3600.0), 2)
+        stale = stale_hours > stale_after_hours
+
+    last_attempt_dt = _parse_iso_utc(last_attempt_at)
+    attempt_age_hours = (
+        round(max(0.0, (current_dt - last_attempt_dt).total_seconds() / 3600.0), 2)
+        if last_attempt_dt is not None
+        else None
+    )
+
+    expires_iso, days_left, key_warning = _compute_key_expiry(api_key_expires_at, target_today)
+    key_expired = days_left is not None and days_left <= 0
+
+    llm_row = conn.execute(
+        """
+        SELECT id, created_at, provider, model, status, cost_usd, latency_ms, error_text
+        FROM llm_runs
+        ORDER BY id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    latest_llm = (
+        {
+            "id": int(llm_row["id"]),
+            "created_at": llm_row["created_at"],
+            "provider": llm_row["provider"],
+            "model": llm_row["model"],
+            "status": llm_row["status"],
+            "cost_usd": llm_row["cost_usd"],
+            "latency_ms": llm_row["latency_ms"],
+            "error_text": llm_row["error_text"],
+        }
+        if llm_row is not None
+        else None
+    )
+
+    issues: list[dict[str, str]] = []
+    if key_expired:
+        issues.append(
+            {
+                "code": "api_key_expired",
+                "severity": "error",
+                "message": f"Garmin Personal API key expired on {expires_iso}.",
+            }
+        )
+    elif key_warning:
+        issues.append(
+            {
+                "code": "api_key_expiring_soon",
+                "severity": "warning",
+                "message": f"Garmin Personal API key expires in {days_left} days ({expires_iso}).",
+            }
+        )
+    if last_error:
+        issues.append(
+            {
+                "code": "last_sync_failed",
+                "severity": "error",
+                "message": last_error,
+            }
+        )
+    if stale:
+        issues.append(
+            {
+                "code": "sync_stale",
+                "severity": "error" if stale_hours is None or stale_hours >= 24 else "warning",
+                "message": (
+                    f"Last successful sync was {stale_hours}h ago."
+                    if stale_hours is not None
+                    else "No successful sync recorded yet."
+                ),
+            }
+        )
+    if attempt_age_hours is not None and attempt_age_hours > worker_silent_after_hours:
+        issues.append(
+            {
+                "code": "worker_silent",
+                "severity": "warning",
+                "message": f"No sync attempt for {attempt_age_hours}h; check if worker container is running.",
+            }
+        )
+    if latest_llm is not None and latest_llm["status"] != "ok":
+        issues.append(
+            {
+                "code": "last_llm_failed",
+                "severity": "warning",
+                "message": f"Last LLM brief failed ({latest_llm['provider']}:{latest_llm['model']}): {latest_llm['error_text'] or 'unknown error'}",
+            }
+        )
+
+    if any(item["severity"] == "error" for item in issues):
+        overall_status = "error"
+    elif issues:
+        overall_status = "warning"
+    else:
+        overall_status = "ok"
+
+    counts = {
+        "daily_metrics": int(conn.execute("SELECT COUNT(*) FROM daily_metrics").fetchone()[0]),
+        "activities": int(conn.execute("SELECT COUNT(*) FROM activities").fetchone()[0]),
+        "llm_runs": int(conn.execute("SELECT COUNT(*) FROM llm_runs").fetchone()[0]),
+        "service_events": int(conn.execute("SELECT COUNT(*) FROM service_events").fetchone()[0]),
+    }
+
+    return {
+        "checked_at": _to_iso_z(current_dt),
+        "overall_status": overall_status,
+        "issues": issues,
+        "sync": {
+            "last_sync_ok_at": last_sync_ok_at,
+            "last_attempt_at": last_attempt_at,
+            "stale": stale,
+            "stale_hours": stale_hours,
+            "last_error": last_error,
+            "user_tz_offset_minutes": tz_offset,
+        },
+        "api_key": {
+            "expires_at": expires_iso,
+            "days_left": days_left,
+            "warning": key_warning,
+            "expired": key_expired,
+        },
+        "llm": latest_llm,
+        "counts": counts,
+        "recent_events": list_service_events(conn, limit=event_limit, level=event_level),
     }
 
 

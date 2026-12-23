@@ -14,7 +14,15 @@ from typing import Any
 
 from garmin_hub.collector import backfill, reparse_all_from_raw, sync_recent
 from garmin_hub.config import Settings, load_settings, require_garmin_api_key
-from garmin_hub.db import backup_db, connect_db, get_sync_state, init_db, set_sync_state, user_now
+from garmin_hub.db import (
+    backup_db,
+    connect_db,
+    get_sync_state,
+    init_db,
+    insert_service_event,
+    set_sync_state,
+    user_now,
+)
 from garmin_hub.garmin_client import GarminClientWrapper
 from garmin_hub.llm import (
     LlmRunResult,
@@ -47,16 +55,71 @@ def _rebuild_snapshot(conn: Any, settings: Settings) -> Path:
     return write_snapshot_atomic(snapshot, _snapshot_path(settings))
 
 
+def _utc_now_iso() -> str:
+    return dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _safe_error_text(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"[:500]
+
+
 def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, Any]:
     conn = connect_db(_db_path(settings))
     try:
         init_db(conn)
-        with GarminClientWrapper(api_key, token_cache_file=_token_cache_path(settings)) as client:
-            stats = sync_recent(conn, client, days=days)
+        try:
+            with GarminClientWrapper(api_key, token_cache_file=_token_cache_path(settings)) as client:
+                stats = sync_recent(conn, client, days=days)
+        except Exception as exc:
+            err_ts = _utc_now_iso()
+            err_text = _safe_error_text(exc)
+            set_sync_state(conn, "last_attempt_at", err_ts, err_ts)
+            set_sync_state(conn, "last_error", err_text, err_ts)
+            status_code = getattr(exc, "status_code", None)
+            event_name = (
+                "auth_error"
+                if status_code in (401, 403) or "token" in err_text.lower() or "auth" in err_text.lower()
+                else "sync_error"
+            )
+            insert_service_event(
+                conn,
+                ts_utc=err_ts,
+                source="worker",
+                level="error",
+                event=event_name,
+                message=err_text,
+                details={"days": days},
+            )
+            conn.commit()
+            raise
+
+        ok_ts = _utc_now_iso()
+        level = "warning" if stats.warnings else "info"
+        event_name = "sync_warning" if stats.warnings else "sync_ok"
+        msg = f"Synced {stats.start_date}..{stats.end_date} (daily={stats.daily_rows}, activities={stats.activity_rows})"
+        if stats.warnings:
+            msg += f"; warnings={len(stats.warnings)}"
+        insert_service_event(
+            conn,
+            ts_utc=ok_ts,
+            source="worker",
+            level=level,
+            event=event_name,
+            message=msg,
+            details={
+                "start_date": stats.start_date,
+                "end_date": stats.end_date,
+                "daily_rows": stats.daily_rows,
+                "activity_rows": stats.activity_rows,
+                "warnings": stats.warnings,
+            },
+        )
+        conn.commit()
         snap_path = _rebuild_snapshot(conn, settings)
     finally:
         conn.close()
     return {
+        "ts_utc": ok_ts,
         "start_date": stats.start_date,
         "end_date": stats.end_date,
         "daily_rows": stats.daily_rows,
@@ -123,6 +186,21 @@ def _run_worker(settings: Settings, *, interval_minutes: int, days: int, once: b
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
 
+    start_conn = connect_db(_db_path(settings))
+    try:
+        init_db(start_conn)
+        insert_service_event(
+            start_conn,
+            ts_utc=_utc_now_iso(),
+            source="worker",
+            level="info",
+            event="worker_start",
+            message=f"Worker started (interval={interval_minutes}m, days={days})",
+        )
+        start_conn.commit()
+    finally:
+        start_conn.close()
+
     while not stop_event.is_set():
         try:
             summary = _run_sync_cycle(settings, api_key, days=days)
@@ -134,20 +212,57 @@ def _run_worker(settings: Settings, *, interval_minutes: int, days: int, once: b
                     if llm_result is not None:
                         summary["llm_brief_status"] = llm_result.status
                         if llm_result.status == "ok":
+                            insert_service_event(
+                                conn,
+                                ts_utc=_utc_now_iso(),
+                                source="llm",
+                                level="info",
+                                event="llm_ok",
+                                message=f"Daily brief generated ({llm_result.provider}:{llm_result.model})",
+                                details={
+                                    "provider": llm_result.provider,
+                                    "model": llm_result.model,
+                                    "cost_usd": llm_result.cost_usd,
+                                    "latency_ms": llm_result.latency_ms,
+                                },
+                            )
+                            conn.commit()
                             _rebuild_snapshot(conn, settings)
                         else:
+                            err_msg = str(llm_result.error_text or "LLM brief failed")[:500]
+                            insert_service_event(
+                                conn,
+                                ts_utc=_utc_now_iso(),
+                                source="llm",
+                                level="error",
+                                event="llm_error",
+                                message=err_msg,
+                                details={
+                                    "provider": llm_result.provider,
+                                    "model": llm_result.model,
+                                },
+                            )
+                            conn.commit()
                             print(
-                                f"worker llm error ({llm_result.provider}:{llm_result.model}): {llm_result.error_text}",
+                                f"[{_utc_now_iso()}] worker llm error ({llm_result.provider}:{llm_result.model}): {err_msg}",
                                 file=sys.stderr,
                                 flush=True,
                             )
                 finally:
                     conn.close()
             except Exception as exc:  # noqa: BLE001 — never fail sync cycle on LLM error
-                print(f"worker llm error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                print(
+                    f"[{_utc_now_iso()}] worker llm error: {_safe_error_text(exc)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             print(json.dumps(summary), flush=True)
         except Exception as exc:  # noqa: BLE001 — keep worker alive on transient failures
-            print(f"worker sync error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"[{_utc_now_iso()}] worker sync error: {_safe_error_text(exc)}",
+                file=sys.stderr,
+                flush=True,
+            )
             if once:
                 return 1
         if once:
