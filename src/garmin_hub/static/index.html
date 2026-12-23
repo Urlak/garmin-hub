@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=14" />
+  <link rel="stylesheet" href="/static/app.css?v=15" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=15" defer></script>
+  <script src="/static/app.js?v=16" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -617,9 +617,10 @@
           <div>
             <div class="meta-label">Tonight's Need</div>
             <div class="stat-val" x-text="fmtMinutesHM(insights.sleep_intelligence && insights.sleep_intelligence.next_sleep_need_min)"></div>
+            <div class="meta-label" style="font-size:12px;" x-show="sleepNeedDriverChips().length > 0" x-text="sleepNeedDriverChips().join(' · ')"></div>
           </div>
           <div>
-            <div class="meta-label">Time Asleep</div>
+            <div class="meta-label">Sleep Efficiency</div>
             <div class="stat-val" x-text="sleepEfficiencyTag()"></div>
           </div>
           <div>
@@ -629,14 +630,6 @@
         </div>
         <div class="stale-note" x-show="insights.sleep_intelligence && insights.sleep_intelligence.is_stale_sleep"
              x-text="'Showing last synced night · ' + (insights.sleep_intelligence.as_of_date || '')"></div>
-        <div class="driver-strip" x-show="sleepNeedDriverChips().length > 0">
-          <div class="brief-section-label">Why tonight's need changed</div>
-          <div class="chip-row">
-            <template x-for="chip in sleepNeedDriverChips()" :key="'snd-' + chip">
-              <span class="driver-chip" x-text="chip"></span>
-            </template>
-          </div>
-        </div>
         <div class="driver-strip" x-show="sleepWeakChips().length > 0">
           <div class="brief-section-label">What lowered sleep quality</div>
           <div class="chip-row">
@@ -650,22 +643,28 @@
             <span class="brief-section-label" style="margin:0;">Overnight HR curve</span>
             <span class="badge-chip" :style="overnightHrCurve() ? overnightHrCurve().badgeStyle : ''" x-text="overnightHrCurve() ? overnightHrCurve().statusLabel : ''"></span>
           </div>
-          <svg class="hr-curve-svg" viewBox="0 0 320 56" role="img" aria-label="Overnight heart rate curve">
-            <line :x1="overnightHrCurve() ? overnightHrCurve().midX : 160" y1="6" :x2="overnightHrCurve() ? overnightHrCurve().midX : 160" y2="52"
-                  stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"></line>
-            <path :d="overnightHrCurve() ? overnightHrCurve().areaPath : ''" fill="rgba(56, 189, 248, 0.12)"></path>
-            <polyline fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-                      :points="overnightHrCurve() ? overnightHrCurve().points : ''"></polyline>
-            <circle :cx="overnightHrCurve() ? overnightHrCurve().dotX : 0" :cy="overnightHrCurve() ? overnightHrCurve().dotY : 0"
-                    r="4" :fill="overnightHrCurve() ? overnightHrCurve().color : 'var(--primary)'" stroke="var(--card)" stroke-width="1.8"></circle>
-            <text :x="overnightHrCurve() ? overnightHrCurve().labelX : 0" :y="overnightHrCurve() ? overnightHrCurve().labelY : 12"
-                  :text-anchor="overnightHrCurve() ? overnightHrCurve().textAnchor : 'middle'"
-                  class="hr-curve-label" :fill="overnightHrCurve() ? overnightHrCurve().color : 'var(--text)'"
-                  x-text="overnightHrCurve() ? overnightHrCurve().minLabel : ''"></text>
-          </svg>
+          <div class="hr-curve-stage" role="img" aria-label="Overnight heart rate curve">
+            <svg class="hr-curve-svg" viewBox="0 0 1000 80" preserveAspectRatio="none" aria-hidden="true">
+              <rect x="0" y="0" width="500" height="80" fill="rgba(45, 212, 143, 0.08)"></rect>
+              <line x1="500" y1="0" x2="500" y2="80"
+                    stroke="currentColor" stroke-opacity="0.35" stroke-width="1.5" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"></line>
+              <path :d="overnightHrCurve() ? overnightHrCurve().areaPath : ''" fill="rgba(56, 189, 248, 0.14)"></path>
+              <polyline fill="none" stroke="var(--primary)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+                        vector-effect="non-scaling-stroke"
+                        :points="overnightHrCurve() ? overnightHrCurve().points : ''"></polyline>
+            </svg>
+            <div class="hr-curve-stem" aria-hidden="true"
+                 :style="overnightHrCurve() ? { left: overnightHrCurve().dotLeftPct + '%', height: 'calc((100% - 22px) * ' + overnightHrCurve().dotTopFrac + ' + 3px)', background: overnightHrCurve().color } : ''"></div>
+            <span class="hr-curve-pill tabular-nums"
+                  :class="overnightHrCurve() && overnightHrCurve().pillAlign === 'left' ? 'is-left' : (overnightHrCurve() && overnightHrCurve().pillAlign === 'right' ? 'is-right' : '')"
+                  :style="overnightHrCurve() ? { left: overnightHrCurve().dotLeftPct + '%', color: overnightHrCurve().color, borderColor: overnightHrCurve().color } : ''"
+                  x-text="overnightHrCurve() ? overnightHrCurve().minLabel : ''"></span>
+            <span class="hr-curve-dot" aria-hidden="true"
+                  :style="overnightHrCurve() ? { left: overnightHrCurve().dotLeftPct + '%', top: 'calc(22px + (100% - 22px) * ' + overnightHrCurve().dotTopFrac + ')', background: overnightHrCurve().color } : ''"></span>
+          </div>
           <div class="meter-ends meta-label tabular-nums">
             <span x-text="overnightHrCurve() ? overnightHrCurve().bedTime : ''"></span>
-            <span>Midpoint</span>
+            <span x-text="overnightHrCurve() ? overnightHrCurve().midLabel : 'Midpoint'"></span>
             <span x-text="overnightHrCurve() ? overnightHrCurve().wakeTime : ''"></span>
           </div>
         </div>

@@ -1623,18 +1623,63 @@ button {
   border-right: 1px dashed rgba(45, 212, 143, 0.65);
 }
 
-.hr-curve-svg {
+.hr-curve-stage {
+  position: relative;
   width: 100%;
-  height: auto;
-  max-height: 92px;
-  display: block;
-  overflow: visible;
+  height: 84px;
+  padding-top: 22px;
 }
 
-.hr-curve-label {
-  font-size: 10.5px;
+.hr-curve-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 6px;
+  overflow: hidden;
+  color: var(--text-muted);
+}
+
+.hr-curve-stem {
+  position: absolute;
+  top: 19px;
+  width: 1px;
+  opacity: 0.55;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.hr-curve-pill {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 11px;
   font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.hr-curve-pill.is-left {
+  transform: translateX(0);
+}
+
+.hr-curve-pill.is-right {
+  transform: translateX(-100%);
+}
+
+.hr-curve-dot {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 2px solid var(--card);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
 }
 
 .balance-marker {
@@ -1690,7 +1735,7 @@ button {
 
 .activity-bar-row {
   display: grid;
-  grid-template-columns: 58px 1fr auto;
+  grid-template-columns: 58px 1fr 84px;
   align-items: center;
   gap: 10px;
   padding: 7px 8px;
@@ -1734,6 +1779,7 @@ button {
   font-weight: 600;
   color: var(--text-muted);
   white-space: nowrap;
+  text-align: right;
 }
 
 .sparkline-cap {

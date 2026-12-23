@@ -66,11 +66,14 @@ const referenceOverlayPlugin = {
       const h = 15;
       const textW = ctx.measureText(pluginOptions.label).width;
       const boxY = Math.max(area.top + 1, Math.min(area.bottom - h - 1, y - h - 3 < area.top ? y + 3 : y - h - 3));
+      const boxX = pluginOptions.align === 'right'
+        ? Math.max(area.left + 6, area.right - textW - padX * 2 - 6)
+        : area.left + 6;
       ctx.fillStyle = pluginOptions.labelBg || 'rgba(22, 24, 34, 0.85)';
-      ctx.fillRect(area.left + 6, boxY, textW + padX * 2, h);
+      ctx.fillRect(boxX, boxY, textW + padX * 2, h);
       ctx.fillStyle = pluginOptions.labelColor || pluginOptions.color || '#f4f6fb';
       ctx.textBaseline = 'middle';
-      ctx.fillText(pluginOptions.label, area.left + 6 + padX, boxY + h / 2);
+      ctx.fillText(pluginOptions.label, boxX + padX, boxY + h / 2);
     }
     ctx.restore();
   },
@@ -991,33 +994,41 @@ function garminHub() {
       const si = this.insights && this.insights.sleep_intelligence;
       const c = si && si.hr_curve;
       if (!c || !Array.isArray(c.points) || c.points.length < 3) return null;
-      const W = 320;
-      const H = 56;
-      const padL = 8;
-      const padR = 8;
-      const padT = 16;
+      const W = 1000;
+      const H = 80;
+      const padT = 14;
       const padB = 6;
-      const innerW = W - padL - padR;
       const innerH = H - padT - padB;
       const minBpm = Number(c.min_axis_bpm);
       const maxBpm = Number(c.max_axis_bpm);
       const span = Math.max(4, maxBpm - minBpm);
 
-      const toX = (x) => padL + Math.max(0, Math.min(1, Number(x))) * innerW;
+      const toX = (x) => Math.max(0, Math.min(1, Number(x))) * W;
       const toY = (bpm) => padT + (1 - (Number(bpm) - minBpm) / span) * innerH;
 
       const coords = c.points.map((p) => [toX(p.x), toY(p.bpm)]);
       const pointsStr = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
       const firstX = coords[0][0].toFixed(1);
       const lastX = coords[coords.length - 1][0].toFixed(1);
-      const baseY = (H - padB).toFixed(1);
-      const areaPath = `M ${firstX},${baseY} L ` + coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' L ') + ` L ${lastX},${baseY} Z`;
+      const areaPath = `M ${firstX},${H} L ` + coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' L ') + ` L ${lastX},${H} Z`;
 
-      const dotX = toX(c.min_x);
+      const minX = Math.max(0, Math.min(1, Number(c.min_x)));
       const dotY = toY(c.min_bpm);
-      const anchor = dotX > 225 ? 'end' : (dotX < 95 ? 'start' : 'middle');
-      const labelX = dotX > 225 ? dotX + 2 : (dotX < 95 ? dotX - 2 : dotX);
-      const labelY = Math.max(10, dotY - 7);
+      const dotTopFrac = Math.max(0, Math.min(1, dotY / H));
+      const pillAlign = minX < 0.16 ? 'left' : (minX > 0.84 ? 'right' : 'center');
+
+      let midLabel = 'Midpoint';
+      const bedMatch = /^(\d{2}):(\d{2})$/.exec(String(c.bed_time || ''));
+      const wakeMatch = /^(\d{2}):(\d{2})$/.exec(String(c.wake_time || ''));
+      if (bedMatch && wakeMatch) {
+        const startMin = Number(bedMatch[1]) * 60 + Number(bedMatch[2]);
+        let endMin = Number(wakeMatch[1]) * 60 + Number(wakeMatch[2]);
+        if (endMin <= startMin) endMin += 1440;
+        const midMin = Math.round((startMin + endMin) / 2) % 1440;
+        const mh = String(Math.floor(midMin / 60)).padStart(2, '0');
+        const mm = String(midMin % 60).padStart(2, '0');
+        midLabel = `Midpoint · ${mh}:${mm}`;
+      }
 
       const statusMap = {
         early: { label: 'Early drop', color: 'var(--success)', bg: 'rgba(45,212,143,0.16)' },
@@ -1028,15 +1039,13 @@ function garminHub() {
       return {
         points: pointsStr,
         areaPath,
-        dotX: dotX.toFixed(1),
-        dotY: dotY.toFixed(1),
-        labelX: labelX.toFixed(1),
-        labelY: labelY.toFixed(1),
-        textAnchor: anchor,
+        dotLeftPct: (minX * 100).toFixed(2),
+        dotTopFrac: dotTopFrac.toFixed(4),
+        pillAlign,
         minLabel: `${c.min_bpm} bpm · ${c.min_time}`,
         bedTime: c.bed_time,
         wakeTime: c.wake_time,
-        midX: (padL + innerW * 0.5).toFixed(1),
+        midLabel,
         statusLabel: st.label,
         color: st.color,
         badgeStyle: `background:${st.bg};color:${st.color};`,
@@ -1331,7 +1340,11 @@ function garminHub() {
           id: 'vo2',
           label: 'VO2 max',
           value: vo2 && vo2.value !== null ? vo2.value.toFixed(1) : '—',
-          delta: vo2 && vo2.recorded_date ? `${vo2.days_ago}d ago${vo2.fitness_age ? ' · Fit age ' + Math.round(vo2.fitness_age) : ''}` : 'No readings',
+          delta: vo2 && vo2.recorded_date
+            ? (vo2.days_ago === 0 && vo2.fitness_age
+                ? `Fit age ${Math.round(vo2.fitness_age)}`
+                : `${vo2.days_ago}d ago${vo2.fitness_age ? ' · Fit age ' + Math.round(vo2.fitness_age) : ''}`)
+            : 'No readings',
           tone: 'var(--text-muted)',
           color: 'var(--c-vo2)',
           sparkline: this.buildSparklinePoints(vo2Hist.map((r) => r.value)),
@@ -1525,7 +1538,9 @@ function garminHub() {
           const avgReady = validVals.length > 0
             ? Math.round(validVals.reduce((acc, v) => acc + v, 0) / validVals.length)
             : null;
-          const factorDetail = (name) => {
+          const minVal = validVals.length > 0 ? Math.min(...validVals) : 40;
+          const yMin = Math.max(0, Math.min(40, Math.floor((minVal - 5) / 10) * 10));
+          const factorDetail = (name, score) => {
             if (name === 'Sleep score & duration' && t.sleep_seconds) {
               const base = med28.sleep_seconds ? ` (vs ${this.fmtDuration(med28.sleep_seconds)})` : '';
               return `Sleep · ${this.fmtDuration(t.sleep_seconds)}${base}`;
@@ -1540,9 +1555,14 @@ function garminHub() {
             }
             if (name === 'Body Battery & stress') {
               const parts = [];
-              if (t.body_battery_latest !== null && t.body_battery_latest !== undefined) parts.push(`BB ${Math.round(t.body_battery_latest)}`);
+              if (t.body_battery_latest !== null && t.body_battery_latest !== undefined) parts.push(`Body Battery ${Math.round(t.body_battery_latest)}`);
               if (t.stress_avg !== null && t.stress_avg !== undefined) parts.push(`stress ${Math.round(t.stress_avg)}`);
-              return parts.length ? `Body Battery & stress · ${parts.join(' / ')}` : name;
+              return parts.length ? parts.join(' · ') : name;
+            }
+            if (name === '3d training load' && score !== null && score !== undefined) {
+              const s = Number(score);
+              const loadWord = s >= 85 ? 'Light' : (s >= 60 ? 'Moderate' : 'Heavy');
+              return `3d training load · ${loadWord}`;
             }
             return name;
           };
@@ -1550,7 +1570,7 @@ function garminHub() {
             .sort((a, b) => Number(a.score) - Number(b.score))
             .map((f) => ({
               ...f,
-              displayName: factorDetail(f.name),
+              displayName: factorDetail(f.name, f.score),
               color: this.scoreColor(f.score),
             }));
           let readyNote = '';
@@ -1565,12 +1585,13 @@ function garminHub() {
             badgeColor: this.scoreColor(r.score),
             type: 'line',
             colorVar: '--c-ready',
+            yMin,
+            yMax: 100,
             targetBand: { min: 75, max: 100, label: 'Optimal 75–100' },
             goal: avgReady,
             goalLabel: avgReady !== null ? `Avg ${avgReady}` : '',
-            legend: avgReady !== null
-              ? `Green band: good to push (75–100) · Dashed line: ${this.range} avg (${avgReady})`
-              : 'Green band: good to push (75–100)',
+            goalAlign: 'right',
+            legend: '',
             labels,
             values,
             stats: [],
@@ -2105,6 +2126,7 @@ function garminHub() {
               referenceOverlay: {
                 value: cfg.goal !== undefined ? cfg.goal : null,
                 label: cfg.goalLabel || '',
+                align: cfg.goalAlign || 'left',
                 color: cfg.goalColor || hexToRgba(textMuted, 0.78),
                 labelColor: cfg.goalColor || textMuted,
                 labelBg: hexToRgba(cardBg, 0.88),
@@ -2133,8 +2155,10 @@ function garminHub() {
               y: {
                 position: 'right',
                 beginAtZero: cfg.type === 'bar',
-                suggestedMin,
-                suggestedMax,
+                min: cfg.yMin !== undefined ? cfg.yMin : undefined,
+                max: cfg.yMax !== undefined ? cfg.yMax : undefined,
+                suggestedMin: cfg.yMin !== undefined ? undefined : suggestedMin,
+                suggestedMax: cfg.yMax !== undefined ? undefined : suggestedMax,
                 grid: { color: borderCol, tickLength: 0 },
                 border: { display: false, dash: [3, 4] },
                 ticks: {
