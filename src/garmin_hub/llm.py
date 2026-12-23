@@ -24,6 +24,7 @@ from garmin_hub.analytics import (
     compute_readiness,
     compute_weight_analytics,
     enrich_activity,
+    format_minutes_hm,
     has_core_daily_metrics,
     select_latest_vo2_max,
 )
@@ -74,7 +75,6 @@ _TODAY_CONTEXT_FIELDS = (
     "resting_hr",
     "hrv_last_night",
     "hrv_status",
-    "sleep_seconds",
     "sleep_score",
     "body_battery_high",
     "body_battery_low",
@@ -93,7 +93,6 @@ _DAILY_CONTEXT_FIELDS = (
     "steps",
     "resting_hr",
     "hrv_last_night",
-    "sleep_seconds",
     "sleep_score",
     "body_battery_high",
     "body_battery_low",
@@ -104,6 +103,53 @@ _DAILY_CONTEXT_FIELDS = (
 
 _VALID_BADGES = frozenset({"green", "yellow", "red"})
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL | re.IGNORECASE)
+_LARGE_MINUTES_RE = re.compile(
+    r"(?<![A-Za-z0-9/])([+-−]?)\s*(\d{3,4})\s*(?:min(?:utes?|s)?)\b(?!\s*(?:/\s*(?:wk|week|d|day)|per\s+(?:wk|week|day)))",
+    re.IGNORECASE,
+)
+
+
+def _fmt_hm_from_seconds(seconds: Any) -> str | None:
+    if seconds is None or isinstance(seconds, bool):
+        return None
+    try:
+        return format_minutes_hm(float(seconds) / 60.0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fmt_sleep_debt_human(debt_min: Any) -> str | None:
+    if debt_min is None or isinstance(debt_min, bool):
+        return None
+    try:
+        val = int(round(float(debt_min)))
+    except (TypeError, ValueError):
+        return None
+    if val < 0:
+        hm = format_minutes_hm(abs(val))
+        nights = abs(val) / 480.0
+        if nights >= 0.3:
+            return f"-{hm} (~{nights:.1f} nights short)"
+        return f"-{hm} short"
+    if val == 0:
+        return "On track"
+    return f"+{format_minutes_hm(val)} surplus"
+
+
+def _humanize_large_sleep_minutes(text: str) -> str:
+    """Convert accidental large raw minute counts (>= 180 min) into human Xh Ym strings."""
+    if not text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        sign = match.group(1) or ""
+        count = int(match.group(2))
+        if count < 180:
+            return match.group(0)
+        hm = format_minutes_hm(count)
+        return f"{sign}{hm}" if hm else match.group(0)
+
+    return _LARGE_MINUTES_RE.sub(_replace, text)
 
 
 @dataclass(frozen=True)
@@ -275,6 +321,9 @@ def build_analysis_context(
     core_daily = [row for row in daily_dicts if has_core_daily_metrics(row)]
     latest_daily = core_daily[-1] if core_daily else (daily_dicts[-1] if daily_dicts else {})
     today_ctx = _compact_dict(latest_daily, _TODAY_CONTEXT_FIELDS)
+    sleep_dur = _fmt_hm_from_seconds(latest_daily.get("sleep_seconds"))
+    if sleep_dur is not None:
+        today_ctx["sleep_duration"] = sleep_dur
     if readiness.get("score") is not None:
         today_ctx["readiness"] = {"score": readiness["score"], "label": readiness.get("label")}
     if acwr:
@@ -297,16 +346,28 @@ def build_analysis_context(
         for s in hs.get("signals", [])
         if s.get("status") == "flagged"
     ]
+    sleep_ctx: dict[str, Any] = {}
+    if si.get("verdict") is not None:
+        sleep_ctx["verdict"] = si["verdict"]
+    debt_human = _fmt_sleep_debt_human(si.get("sleep_debt_7d_min"))
+    if debt_human is not None:
+        sleep_ctx["sleep_debt_7d"] = debt_human
+    next_need_human = format_minutes_hm(si.get("next_sleep_need_min"))
+    if next_need_human is not None:
+        sleep_ctx["next_sleep_need"] = next_need_human
+    if si.get("sleep_efficiency_pct") is not None:
+        sleep_ctx["sleep_efficiency_pct"] = si["sleep_efficiency_pct"]
+    jetlag_human = format_minutes_hm(si.get("social_jetlag_min"))
+    if jetlag_human is not None:
+        sleep_ctx["weekend_sleep_shift"] = jetlag_human
+
     compact_insights: dict[str, Any] = {
         "health_signals": {
             "status": hs.get("status"),
             "anomaly_count": hs.get("anomaly_count"),
             "flagged": flagged_signals,
         },
-        "sleep": _compact_dict(
-            si,
-            ("verdict", "sleep_debt_7d_min", "sleep_efficiency_pct", "social_jetlag_min", "next_sleep_need_min"),
-        ),
+        "sleep": sleep_ctx,
         "hrv_corridor": _compact_dict(
             latest_daily, ("hrv_baseline_low", "hrv_baseline_upper", "hrv_status")
         ),
@@ -323,11 +384,15 @@ def build_analysis_context(
     if cl.get("cardio_efficiency"):
         compact_insights["cardio_efficiency"] = cl["cardio_efficiency"]
 
-    recent_days = [
-        _compact_dict(row, _DAILY_CONTEXT_FIELDS)
-        for row in core_daily
-        if str(row.get("date_iso", "")) >= window_start
-    ]
+    recent_days: list[dict[str, Any]] = []
+    for row in core_daily:
+        if str(row.get("date_iso", "")) < window_start:
+            continue
+        day_item = _compact_dict(row, _DAILY_CONTEXT_FIELDS)
+        day_sleep = _fmt_hm_from_seconds(row.get("sleep_seconds"))
+        if day_sleep is not None:
+            day_item["sleep_duration"] = day_sleep
+        recent_days.append(day_item)
 
     recent_activities: list[dict[str, Any]] = []
     for row in act_rows:
@@ -338,7 +403,7 @@ def build_analysis_context(
             "date_iso": enriched.get("date_iso"),
             "activity_type": enriched.get("activity_type"),
             "effort_tag": enriched.get("effort_tag"),
-            "duration_min": round(float(dur_s) / 60.0, 1) if dur_s is not None else None,
+            "duration": _fmt_hm_from_seconds(dur_s),
             "distance_km": round(float(dist_m) / 1000.0, 2) if dist_m is not None else None,
             "avg_hr": enriched.get("avg_hr"),
             "training_load": enriched.get("training_load"),
@@ -346,20 +411,33 @@ def build_analysis_context(
         }
         recent_activities.append(_compact_dict(item))
 
+    def _humanize_medians(raw_med: Mapping[str, Any]) -> dict[str, Any]:
+        out = {k: v for k, v in raw_med.items() if k != "sleep_seconds" and v is not None}
+        med_sleep = _fmt_hm_from_seconds(raw_med.get("sleep_seconds"))
+        if med_sleep is not None:
+            out["sleep_duration"] = med_sleep
+        return out
+
+    sleep_delta_human = format_minutes_hm(baselines.get("sleep_delta_min"), signed=True)
+    bedtime_var_raw = format_minutes_hm(baselines.get("sleep_regularity_std_min"))
+    baselines_ctx: dict[str, Any] = {
+        "window_counts": baselines.get("window_counts"),
+        "medians_7d": _humanize_medians(baselines.get("medians_7d") or {}),
+        "medians_28d": _humanize_medians(baselines.get("medians_28d") or {}),
+        "rhr_delta": baselines.get("rhr_delta"),
+        "hrv_delta_pct": baselines.get("hrv_delta_pct"),
+        "steps_7d_avg": baselines.get("steps_7d_avg"),
+    }
+    if sleep_delta_human is not None:
+        baselines_ctx["sleep_delta_vs_28d"] = sleep_delta_human
+    if bedtime_var_raw is not None:
+        baselines_ctx["bedtime_variability"] = f"±{bedtime_var_raw}"
+
     return {
         "as_of_date": target_today.isoformat(),
         "window_days": bounded_window,
         "today": today_ctx,
-        "baselines": {
-            "window_counts": baselines.get("window_counts"),
-            "medians_7d": _compact_dict(baselines.get("medians_7d") or {}),
-            "medians_28d": _compact_dict(baselines.get("medians_28d") or {}),
-            "rhr_delta": baselines.get("rhr_delta"),
-            "hrv_delta_pct": baselines.get("hrv_delta_pct"),
-            "sleep_delta_min": baselines.get("sleep_delta_min"),
-            "steps_7d_avg": baselines.get("steps_7d_avg"),
-            "sleep_regularity_std_min": baselines.get("sleep_regularity_std_min"),
-        },
+        "baselines": baselines_ctx,
         "recent_days": recent_days,
         "recent_activities": recent_activities,
         "insights": compact_insights,
@@ -367,18 +445,26 @@ def build_analysis_context(
 
 
 def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[str, str]:
-    """Return compact (system_prompt, user_prompt) requesting strict structured JSON."""
+    """Return compact (system_prompt, user_prompt) requesting plain-English structured JSON."""
     lang_label = language.strip().lower() or "en"
     system_prompt = (
-        "You are a concise personal recovery and fitness analyst. "
-        "Analyze ONLY the numeric Garmin summary provided; never invent missing metrics or give medical diagnoses. "
+        "You are a clear, practical personal recovery coach explaining Garmin health data to an everyday person. "
+        "Analyze ONLY the summary provided; never invent missing metrics and never give medical diagnoses. "
+        "Use plain language without unexplained acronyms (e.g., say 'heart rate variability (HRV)' or 'resting heart rate' the first time). "
+        "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), "
+        "like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
+        "Connect related signals together to explain what is off, mention realistic everyday non-medical possibilities "
+        "(accumulated sleep deficit, late meal or alcohol, work/travel stress, dehydration, congestion, or coming down with something), "
+        "and give a concrete plan for today. "
         f"Write all user-facing strings in language '{lang_label}'. "
         "Return ONLY valid JSON with this exact schema:\n"
-        '{"headline": "short <= 90 char daily summary", '
+        '{"headline": "short <= 90 char plain-English takeaway", '
         '"status_badge": "green|yellow|red", '
-        '"deviations": ["up to 4 short factual deltas vs baseline"], '
-        '"recommendation": "1-2 actionable sentences for today", '
-        '"watch_outs": ["up to 3 short cautions, or empty array"]}'
+        '"whats_off": "1-2 plain sentences connecting what is off (or confirming solid recovery)", '
+        '"likely_causes": ["up to 3 short everyday non-medical possible causes, or empty array if all normal"], '
+        '"recommendation": "1-2 concrete actionable sentences for today", '
+        '"deviations": ["up to 4 short factual deltas vs baseline in human units"], '
+        '"watch_outs": ["up to 3 short cautions in human units, or empty array"]}'
     )
     user_prompt = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     return system_prompt, user_prompt
@@ -399,8 +485,8 @@ def parse_brief_json(raw_text: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("LLM brief JSON must be an object")
 
-    headline = str(parsed.get("headline") or "").strip()
-    recommendation = str(parsed.get("recommendation") or "").strip()
+    headline = _humanize_large_sleep_minutes(str(parsed.get("headline") or "").strip())
+    recommendation = _humanize_large_sleep_minutes(str(parsed.get("recommendation") or "").strip())
     if not headline:
         raise ValueError("LLM brief JSON missing non-empty 'headline'")
     if not recommendation:
@@ -409,15 +495,24 @@ def parse_brief_json(raw_text: str) -> dict[str, Any]:
     raw_badge = str(parsed.get("status_badge") or "").strip().lower()
     status_badge = raw_badge if raw_badge in _VALID_BADGES else "yellow"
 
+    whats_off = _humanize_large_sleep_minutes(str(parsed.get("whats_off") or "").strip())
+
+    raw_causes = parsed.get("likely_causes")
+    likely_causes = (
+        [_humanize_large_sleep_minutes(str(item).strip()) for item in raw_causes if str(item).strip()][:3]
+        if isinstance(raw_causes, list)
+        else []
+    )
+
     raw_devs = parsed.get("deviations")
     deviations = (
-        [str(item).strip() for item in raw_devs if str(item).strip()][:4]
+        [_humanize_large_sleep_minutes(str(item).strip()) for item in raw_devs if str(item).strip()][:4]
         if isinstance(raw_devs, list)
         else []
     )
     raw_watch = parsed.get("watch_outs")
     watch_outs = (
-        [str(item).strip() for item in raw_watch if str(item).strip()][:3]
+        [_humanize_large_sleep_minutes(str(item).strip()) for item in raw_watch if str(item).strip()][:3]
         if isinstance(raw_watch, list)
         else []
     )
@@ -425,6 +520,8 @@ def parse_brief_json(raw_text: str) -> dict[str, Any]:
     return {
         "headline": headline,
         "status_badge": status_badge,
+        "whats_off": whats_off,
+        "likely_causes": likely_causes,
         "deviations": deviations,
         "recommendation": recommendation,
         "watch_outs": watch_outs,

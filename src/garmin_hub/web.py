@@ -22,6 +22,7 @@ from garmin_hub.analytics import (
     compute_baselines,
     compute_daily_acwr_series,
     compute_daily_readiness_series,
+    compute_daily_weight_ema_series,
     compute_readiness,
     compute_weight_analytics,
     enrich_activity,
@@ -232,12 +233,14 @@ def create_app(settings: Settings) -> FastAPI:
         baselines = compute_baselines(baseline_dicts, today=today)
         readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)
         acwr_series = compute_daily_acwr_series(load_dicts, [str(r["date_iso"]) for r in daily_dicts])
+        weight_ema_series = compute_daily_weight_ema_series(baseline_dicts)
         enriched_daily = [
             {
                 **row,
                 "active_minutes": compute_active_minutes(row),
                 "readiness_est": readiness_series.get(str(row["date_iso"])),
                 "acwr": acwr_series.get(str(row["date_iso"])),
+                "weight_ema": weight_ema_series.get(str(row["date_iso"])),
             }
             for row in daily_dicts
         ]

@@ -2,8 +2,46 @@
 
 const _charts = { mobile: null, desktop: null };
 
-const goalLinePlugin = {
-  id: 'goalLine',
+const referenceOverlayPlugin = {
+  id: 'referenceOverlay',
+  beforeDatasetsDraw(chart, _args, pluginOptions) {
+    const band = pluginOptions && pluginOptions.targetBand;
+    if (!band || band.min === null || band.min === undefined || band.max === null || band.max === undefined) return;
+    const yScale = chart.scales.y;
+    const area = chart.chartArea;
+    if (!yScale || !area) return;
+    const yTop = Math.max(area.top, yScale.getPixelForValue(band.max));
+    const yBot = Math.min(area.bottom, yScale.getPixelForValue(band.min));
+    if (yBot <= yTop) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.fillStyle = band.color || 'rgba(45, 212, 143, 0.14)';
+    ctx.fillRect(area.left, yTop, area.right - area.left, yBot - yTop);
+    if (band.borderColor) {
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = band.borderColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(area.left, yTop);
+      ctx.lineTo(area.right, yTop);
+      ctx.moveTo(area.left, yBot);
+      ctx.lineTo(area.right, yBot);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (band.label) {
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const padX = 5;
+      const textW = ctx.measureText(band.label).width;
+      const boxY = Math.min(yBot - 15, yTop + 4);
+      ctx.fillStyle = band.labelBg || 'rgba(22, 24, 34, 0.72)';
+      ctx.fillRect(area.left + 6, boxY, textW + padX * 2, 15);
+      ctx.fillStyle = band.labelColor || '#2dd48f';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(band.label, area.left + 6 + padX, boxY + 7.5);
+    }
+    ctx.restore();
+  },
   afterDatasetsDraw(chart, _args, pluginOptions) {
     const goal = pluginOptions && pluginOptions.value;
     if (goal === null || goal === undefined) return;
@@ -11,23 +49,121 @@ const goalLinePlugin = {
     const area = chart.chartArea;
     if (!yScale || !area) return;
     const y = yScale.getPixelForValue(goal);
-    if (y < area.top || y > area.bottom) return;
+    if (y < area.top - 2 || y > area.bottom + 2) return;
     const ctx = chart.ctx;
     ctx.save();
     ctx.setLineDash([5, 5]);
-    ctx.strokeStyle = pluginOptions.color || 'rgba(182, 189, 208, 0.7)';
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = pluginOptions.color || 'rgba(182, 189, 208, 0.75)';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(area.left, y);
     ctx.lineTo(area.right, y);
     ctx.stroke();
+    ctx.setLineDash([]);
+    if (pluginOptions.label) {
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const padX = 5;
+      const h = 15;
+      const textW = ctx.measureText(pluginOptions.label).width;
+      const boxY = Math.max(area.top + 1, Math.min(area.bottom - h - 1, y - h - 3 < area.top ? y + 3 : y - h - 3));
+      ctx.fillStyle = pluginOptions.labelBg || 'rgba(22, 24, 34, 0.85)';
+      ctx.fillRect(area.left + 6, boxY, textW + padX * 2, h);
+      ctx.fillStyle = pluginOptions.labelColor || pluginOptions.color || '#f4f6fb';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pluginOptions.label, area.left + 6 + padX, boxY + h / 2);
+    }
     ctx.restore();
   },
 };
 
 if (window.Chart) {
-  window.Chart.register(goalLinePlugin);
+  window.Chart.register(referenceOverlayPlugin);
 }
+
+const METRIC_HELP = {
+  body_battery: {
+    what: 'Energy reserve from 5–100 combining heart rate variability (HRV), stress, sleep, and activity.',
+    healthy: 'Waking up 75–100 is great recovery; ending the day 15–30 is typical.',
+    why: 'Low morning recharge means your body didn’t fully reset overnight.',
+  },
+  steps: {
+    what: 'Daily step count vs Garmin’s adaptive daily Auto Goal.',
+    healthy: '7,000–10,000+ steps/day supports general health and recovery.',
+    why: 'Consistent light movement lowers stress and boosts cardio fitness.',
+  },
+  sleep: {
+    what: 'Total time asleep per night compared against your personal Sleep Need (dashed line).',
+    healthy: '7–9 hours most nights with steady bedtime (±30m).',
+    why: 'Sleep debt adds up across days and drags down HRV, mood, and focus.',
+  },
+  active: {
+    what: 'Garmin intensity minutes = moderate minutes + 2 × vigorous minutes.',
+    healthy: 'At least 150 min/week (roughly 22m/day) meets WHO guidelines.',
+    why: 'Vigorous minutes count double and strongly improve Fitness Age.',
+  },
+  floors: {
+    what: 'Floors climbed (each floor ≈ 3 m elevation gain) vs your daily goal.',
+    healthy: '10+ floors/day adds easy leg strength and daily activity.',
+    why: 'Tracks everyday uphill movement outside formal workouts.',
+  },
+  readiness: {
+    what: 'Local 0–100 estimate blending sleep, HRV, resting HR, Body Battery, stress, and 3-day load.',
+    healthy: '80+ push hard · 60–79 steady day · <60 prioritize recovery.',
+    why: 'A single quick check before deciding how hard to train today.',
+  },
+  rhr: {
+    what: 'Your lowest steady heart rate while resting/sleeping.',
+    healthy: 'Lower or steady vs your 28-day norm (dashed line) is good.',
+    why: 'A jump of +3 bpm or more often signals fatigue, dehydration, stress, or early illness.',
+  },
+  weight: {
+    what: 'Weigh-ins plotted with a smoothed trend line (EMA) so daily water swings don’t distract you.',
+    healthy: 'Steady 0.25–0.75 kg/wk toward your goal is sustainable.',
+    why: 'The dashed Goal line shows how close your true trend is to target.',
+  },
+  vo2: {
+    what: 'Estimated maximum oxygen uptake (ml/kg/min) during aerobic exercise.',
+    healthy: 'Higher is better for age; updates slowly after brisk walks or runs.',
+    why: 'One of the strongest markers of long-term cardiovascular health.',
+  },
+  hrv: {
+    what: 'Heart rate variability — tiny millisecond shifts between heartbeats overnight.',
+    healthy: 'Stay inside the green shaded personal corridor.',
+    why: 'Higher/balanced HRV means a rested nervous system; 2–3 nights below means ease off.',
+  },
+  load: {
+    what: 'Acute-to-Chronic Workload Ratio (ACWR): last 7 days of load divided by your 4-week weekly average.',
+    healthy: 'Green band 0.8–1.3 is the sweet spot for steady progress.',
+    why: 'Above 1.5 raises fatigue/injury risk; below 0.8 means fitness may slowly drift down.',
+  },
+};
+
+const SIGNAL_HELP = {
+  resting_hr: 'Lowest steady heart rate overnight. A rise of +3 bpm or more vs your 28-day norm often reflects fatigue, stress, late alcohol/meals, or coming down with something.',
+  hrv: 'Heart rate variability measures nervous-system recovery overnight. Below your personal green corridor means your body is under extra strain.',
+  respiration: 'Average breathing rate per minute during sleep. A jump of +1.5 breaths/min above normal can point to fatigue, dry air, congestion, or early illness.',
+  spo2_breathing: 'Lowest blood-oxygen reading overnight (Pulse Ox). Readings normally stay at or above 90%; occasional sensor dips happen, so watch if it repeats.',
+  sleep_stress: 'Physiological stress measured overnight (0–100). Below 25 is calm recovery; higher values mean your body stayed revved up from late meals, alcohol, illness, or stress.',
+};
+
+const INSIGHT_CARD_HELP = {
+  vitals: {
+    title: 'How to read Health Signals',
+    text: 'Compares 5 key overnight recovery markers against your own 28-day norm. Flags highlight what shifted — use them together as an early fatigue or stress check, not a medical diagnosis.',
+  },
+  sleep: {
+    title: 'How to read Sleep Intelligence',
+    text: '7d Sleep Balance adds up how far ahead or behind you are vs Garmin’s nightly Sleep Need (8h ≈ 1 night). Efficiency is % of time in bed actually asleep (85%+ is good). Weekend Shift shows how much your sleep midpoint drifts on weekends.',
+  },
+  fitness: {
+    title: 'How to read Fitness Age',
+    text: 'Estimates your cardiovascular age from activity, BMI, and resting heart rate. The top levers show which single habit change lowers your Fitness Age the most.',
+  },
+  cardio: {
+    title: 'How to read Cardio Mix',
+    text: 'Tracks how much of your last 30 days was easy aerobic base (Z1–Z2) vs harder effort (Z3–Z5). Roughly 80% easy / 20% hard builds fitness without burnout.',
+  },
+};
 
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -117,9 +253,13 @@ function garminHub() {
     ranges: ['7d', '30d', '90d'],
     aiExpanded: false,
     signalsExpanded: false,
+    spotlightHelpOpen: false,
+    insightHelpOpen: false,
+    openSignalHelp: {},
     insightSection: 'vitals',
     showAllVitals: false,
     briefDetailsOpen: false,
+    reasonsOpen: false,
     briefHistoryOpen: false,
     expandedBriefId: null,
     nowTick: Date.now(),
@@ -196,9 +336,7 @@ function garminHub() {
         this.signalsExpanded = Boolean(
           this.insights.health_signals && this.insights.health_signals.anomaly_count >= 2
         );
-        this.insightSection = (
-          this.insights.health_signals && this.insights.health_signals.anomaly_count > 0
-        ) ? 'vitals' : 'sleep';
+        this.insightSection = this._pickInitialInsightSection();
         this.nowTick = Date.now();
         this._lastRefreshAt = this.nowTick;
         await this.ensureTrends(7);
@@ -208,7 +346,7 @@ function garminHub() {
         this.loadError = `Failed to load dashboard data: ${err.message}`;
       } finally {
         this.loading = false;
-        this.$nextTick(() => this.drawSpotlight());
+        this.$nextTick(() => requestAnimationFrame(() => this.drawSpotlight()));
       }
     },
 
@@ -234,6 +372,8 @@ function garminHub() {
           this.$nextTick(() => this.drawSpotlight(false));
         } else if (this.tab === 'activities') {
           await this.loadActivities(true);
+        } else if (this.tab === 'insights') {
+          await this.loadBriefs();
         }
       } catch (_err) {
         // Ignore transient background refresh errors
@@ -255,13 +395,14 @@ function garminHub() {
       } else if (nextTab === 'insights' && this.briefs.length === 0) {
         await this.loadBriefs();
       } else if (nextTab === 'today') {
-        this.$nextTick(() => this.drawSpotlight(false));
+        this.$nextTick(() => requestAnimationFrame(() => this.drawSpotlight(false)));
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
 
     async selectMetric(id, scrollToChart) {
       this.metric = id;
+      this.spotlightHelpOpen = false;
       if ((id === 'weight' || id === 'vo2') && this.range === '7d') {
         const currentVals = this.buildMetricConfig().values || [];
         const hasIn7d = currentVals.some((v) => v !== null && v !== undefined);
@@ -458,13 +599,64 @@ function garminHub() {
 
     freshnessText() {
       if (this.meta.stale) {
-        return this.meta.stale_hours !== null ? `Stale · ${Math.round(this.meta.stale_hours)}h` : 'No sync';
+        return this.meta.stale_hours !== null ? `Sync stale · ${Math.round(this.meta.stale_hours)}h` : 'No sync yet';
       }
       if (!this.meta.last_sync_ok_at) return 'Ready';
       const mins = Math.max(0, Math.round((this.nowTick - Date.parse(this.meta.last_sync_ok_at)) / 60000));
-      if (mins < 1) return 'Just now';
-      if (mins < 60) return `${mins}m ago`;
-      return `${Math.round(mins / 60)}h ago`;
+      if (mins < 1) return 'Synced just now';
+      if (mins < 60) return `Last sync · ${mins}m ago`;
+      return `Last sync · ${Math.round(mins / 60)}h ago`;
+    },
+
+    fmtStepGoal(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n) || n <= 0) return '10k';
+      if (n >= 1000) {
+        const k = n / 1000;
+        const rounded = Math.round(k * 10) / 10;
+        return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}k`;
+      }
+      return String(Math.round(n));
+    },
+
+    buildSparklinePoints(values, width = 72, height = 20) {
+      const nums = (values || [])
+        .map((v) => (v === null || v === undefined ? null : Number(v)))
+        .filter((v) => v !== null && Number.isFinite(v));
+      if (nums.length < 2) return '';
+      const min = Math.min(...nums);
+      const max = Math.max(...nums);
+      const span = max - min || 1;
+      const pad = 2;
+      const innerW = width - pad * 2;
+      const innerH = height - pad * 2;
+      return nums
+        .map((v, idx) => {
+          const x = pad + (idx / (nums.length - 1)) * innerW;
+          const y = pad + (1 - (v - min) / span) * innerH;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(' ');
+    },
+
+    activityEasyHard(a) {
+      if (!a || !Array.isArray(a.hr_zones) || a.hr_zones.length === 0) return null;
+      let easy = 0;
+      let hard = 0;
+      for (const z of a.hr_zones) {
+        if (Number(z.zone) <= 2) easy += Number(z.pct || 0);
+        else hard += Number(z.pct || 0);
+      }
+      const total = easy + hard;
+      if (total <= 0) return null;
+      const easyPct = Math.round((easy / total) * 100);
+      const hardPct = 100 - easyPct;
+      return { easyPct, hardPct };
+    },
+
+    activityZonesText(a) {
+      if (!a || !Array.isArray(a.hr_zones) || a.hr_zones.length === 0) return '—';
+      return a.hr_zones.map((z) => `${z.label} ${z.pct}%`).join(' · ');
     },
 
     bodyBatteryPct() {
@@ -502,12 +694,16 @@ function garminHub() {
       const floors = t.floors_ascended;
       const ready = t.readiness || {};
       const rhr = t.resting_hr;
+      const rhrDelta = b.rhr_delta;
+      const last30 = (this.snapshot.series && Array.isArray(this.snapshot.series.last_30d))
+        ? this.snapshot.series.last_30d
+        : [];
 
       this.dailyRings = [
         {
           id: 'steps',
           label: 'Steps',
-          sub: `${this.fmtK(stepGoal)} goal`,
+          sub: `${this.fmtStepGoal(stepGoal)} auto`,
           center: t.steps !== null && t.steps !== undefined ? this.fmtK(steps) : '—',
           pct: stepGoal > 0 ? steps / stepGoal : 0,
           color: 'var(--c-steps)',
@@ -547,9 +743,13 @@ function garminHub() {
         {
           id: 'rhr',
           label: 'Rest HR',
-          sub: 'bpm',
+          noRing: true,
+          unit: 'bpm',
+          sub: rhrDelta !== null && rhrDelta !== undefined
+            ? (Math.abs(rhrDelta) < 0.2 ? 'At 28d norm' : `${rhrDelta > 0 ? '+' : ''}${Number(rhrDelta).toFixed(0)} vs 28d`)
+            : '28d norm',
           center: rhr !== null && rhr !== undefined ? String(rhr) : '—',
-          pct: rhr ? Math.max(0.2, Math.min(1, (90 - rhr) / 50)) : 0,
+          pct: 0,
           color: 'var(--c-rhr)',
         },
       ];
@@ -564,25 +764,39 @@ function garminHub() {
           id: 'weight',
           label: 'Weight',
           value: w ? `${w.value.toFixed(1)} kg` : '—',
-          delta: w && w.delta_30d !== null ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : (w ? `${w.days_ago}d ago` : 'No readings'),
-          tone: w && w.delta_30d !== null && w.delta_30d <= 0 ? 'var(--success)' : 'var(--text-muted)',
+          delta: w && w.to_goal_kg !== null && w.to_goal_kg !== undefined
+            ? (Math.abs(w.to_goal_kg) < 0.1 ? 'Goal reached' : `${Math.abs(w.to_goal_kg).toFixed(1)} kg to goal`)
+            : (w && w.delta_30d !== null ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : (w ? `${w.days_ago}d ago` : 'No readings')),
+          tone: w && ((w.to_goal_kg !== null && Math.abs(w.to_goal_kg) < 0.1) || (w.delta_30d !== null && w.delta_30d <= 0)) ? 'var(--success)' : 'var(--text-muted)',
           color: 'var(--c-weight)',
+          sparkline: this.buildSparklinePoints(last30.map((r) => r.weight_kg)),
+          progressPct: w && w.progress_pct !== null && w.progress_pct !== undefined ? w.progress_pct : null,
+          goalLabel: w && w.goal_kg ? `Goal ${w.goal_kg.toFixed(1)}` : '',
+          startLabel: w && w.start_kg ? `Start ${w.start_kg.toFixed(1)}` : '',
         },
         {
           id: 'vo2',
           label: 'VO2 max',
           value: vo2 && vo2.value !== null ? vo2.value.toFixed(1) : '—',
-          delta: vo2 && vo2.recorded_date ? `${vo2.days_ago}d ago${vo2.fitness_age ? ' · Age ' + Math.round(vo2.fitness_age) : ''}` : 'No readings',
+          delta: vo2 && vo2.recorded_date ? `${vo2.days_ago}d ago${vo2.fitness_age ? ' · Fit age ' + Math.round(vo2.fitness_age) : ''}` : 'No readings',
           tone: 'var(--text-muted)',
           color: 'var(--c-vo2)',
+          sparkline: '',
         },
         {
           id: 'hrv',
           label: 'HRV',
           value: t.hrv_last_night !== null && t.hrv_last_night !== undefined ? `${Math.round(t.hrv_last_night)} ms` : '—',
-          delta: hrvDelta !== null && hrvDelta !== undefined ? `${hrvDelta > 0 ? '+' : ''}${hrvDelta.toFixed(1)}% vs 28d` : (t.hrv_status || '—'),
-          tone: hrvDelta !== null && hrvDelta >= 0 ? 'var(--success)' : (hrvDelta !== null ? 'var(--warning)' : 'var(--text-muted)'),
+          delta: t.hrv_last_night !== null && t.hrv_baseline_low !== null && t.hrv_baseline_low !== undefined
+            ? (t.hrv_last_night < t.hrv_baseline_low
+                ? `Below normal${hrvDelta !== null && hrvDelta !== undefined ? ' (' + Math.round(hrvDelta) + '%)' : ''}`
+                : `In range${hrvDelta !== null && hrvDelta !== undefined ? ' (' + (hrvDelta > 0 ? '+' : '') + Math.round(hrvDelta) + '%)' : ''}`)
+            : (hrvDelta !== null && hrvDelta !== undefined ? `${hrvDelta > 0 ? '+' : ''}${hrvDelta.toFixed(1)}% vs 28d` : (t.hrv_status || '—')),
+          tone: t.hrv_last_night !== null && t.hrv_baseline_low !== null && t.hrv_baseline_low !== undefined
+            ? (t.hrv_last_night < t.hrv_baseline_low ? 'var(--warning)' : 'var(--success)')
+            : (hrvDelta !== null && hrvDelta >= 0 ? 'var(--success)' : (hrvDelta !== null ? 'var(--warning)' : 'var(--text-muted)')),
           color: 'var(--c-hrv)',
+          sparkline: this.buildSparklinePoints(last30.map((r) => r.hrv_last_night)),
         },
         {
           id: 'load',
@@ -591,6 +805,7 @@ function garminHub() {
           delta: this.formatAcwrStatus(acwr.status),
           tone: acwr.status === 'optimal' ? 'var(--success)' : (acwr.status === 'elevated' || acwr.status === 'high' ? 'var(--warning)' : 'var(--text-muted)'),
           color: 'var(--c-load)',
+          sparkline: this.buildSparklinePoints(last30.map((r) => r.acwr)),
         },
       ];
     },
@@ -614,13 +829,17 @@ function garminHub() {
       const makeSeries = (fn) => dateRange.map((d) => (byDate.has(d) ? fn(byDate.get(d)) : null));
 
       switch (this.metric) {
-        case 'body_battery':
+        case 'body_battery': {
+          const bbNorm = med28.body_battery_high !== null && med28.body_battery_high !== undefined ? Math.round(med28.body_battery_high) : null;
           return {
             title: 'Body battery',
             latest: this.fmtInt(t.body_battery_latest),
             badge: `Peak ${this.fmtInt(t.body_battery_high)} · low ${this.fmtInt(t.body_battery_low)}`,
             badgeColor: 'var(--c-bb)',
             type: 'line',
+            goal: bbNorm,
+            goalLabel: bbNorm !== null ? `28d peak ${bbNorm}` : '',
+            legend: bbNorm !== null ? `Dashed line: 28-day typical peak (${bbNorm})` : '',
             colorVar: '--c-bb',
             labels,
             values: makeSeries((r) => r.body_battery_high),
@@ -628,12 +847,13 @@ function garminHub() {
               { label: 'Charged', value: t.body_battery_charged !== null && t.body_battery_charged !== undefined ? `+${t.body_battery_charged}` : '—' },
               { label: 'Drained', value: t.body_battery_drained !== null && t.body_battery_drained !== undefined ? `−${Math.abs(t.body_battery_drained)}` : '—' },
               { label: 'Stress avg', value: this.fmtInt(t.stress_avg) },
-              { label: '28d peak', value: med28.body_battery_high !== null && med28.body_battery_high !== undefined ? String(Math.round(med28.body_battery_high)) : '—' },
+              { label: '28d peak', value: bbNorm !== null ? String(bbNorm) : '—' },
             ],
             stages: [],
             factors: [],
-            note: 'Daily peak Body Battery over the selected window.',
+            note: 'Daily morning peak Body Battery vs your 28-day norm (dashed line).',
           };
+        }
         case 'sleep': {
           const stageDefs = [
             ['Deep', t.deep_sleep_seconds || 0, 'var(--c-sleep)'],
@@ -650,24 +870,33 @@ function garminHub() {
                 color,
               }))
             : [];
+          const needMin = t.sleep_need_min || 450;
+          const needHours = Number((needMin / 60).toFixed(2));
+          const regMin = b.sleep_regularity_std_min;
+          const regLabel = regMin !== null && regMin !== undefined
+            ? `±${this.fmtMinutesHM(regMin)} (${regMin <= 30 ? 'Steady' : (regMin <= 60 ? 'Variable' : 'Irregular')})`
+            : '—';
           return {
             title: 'Sleep',
             latest: this.fmtDuration(t.sleep_seconds),
             badge: t.sleep_score !== null && t.sleep_score !== undefined ? `Score ${t.sleep_score}` : '',
             badgeColor: 'var(--c-sleep)',
             type: 'line',
+            goal: needHours,
+            goalLabel: t.sleep_need_min ? `Need ${this.fmtMinutesHM(t.sleep_need_min)}` : 'Target 7h 30m',
+            legend: t.sleep_need_min ? `Dashed line: personal Sleep Need (${this.fmtMinutesHM(t.sleep_need_min)})` : 'Dashed line: 7h 30m target',
             colorVar: '--c-sleep',
             labels,
             values: makeSeries((r) => (r.sleep_seconds !== null && r.sleep_seconds !== undefined ? Number((r.sleep_seconds / 3600).toFixed(2)) : null)),
             stats: [
               { label: 'Deep', value: this.fmtDuration(t.deep_sleep_seconds) },
               { label: 'REM', value: this.fmtDuration(t.rem_sleep_seconds) },
-              { label: 'Delta 28d', value: b.sleep_delta_min !== null && b.sleep_delta_min !== undefined ? `${b.sleep_delta_min > 0 ? '+' : ''}${b.sleep_delta_min}m` : '—' },
-              { label: 'Regularity', value: b.sleep_regularity_std_min !== null && b.sleep_regularity_std_min !== undefined ? `σ ${b.sleep_regularity_std_min}m` : '—' },
+              { label: 'vs 28d avg', value: this.fmtSignedMin(b.sleep_delta_min) },
+              { label: 'Bedtime shift', value: regLabel },
             ],
             stages,
             factors: [],
-            note: 'Hours slept per night plus 14-day bedtime regularity (σ around midnight).',
+            note: 'Hours slept per night vs your personal Sleep Need (dashed line).',
           };
         }
         case 'active': {
@@ -679,18 +908,21 @@ function garminHub() {
             badgeColor: 'var(--c-active)',
             type: 'bar',
             goal,
+            goalLabel: `Goal ${goal}m`,
+            legend: 'Dashed line: daily target · Outlined bar: today (in progress)',
+            dateRange,
             colorVar: '--c-active',
             labels,
             values: makeSeries((r) => r.active_minutes),
             stats: [
               { label: 'Moderate', value: t.intensity_moderate_min !== null && t.intensity_moderate_min !== undefined ? `${t.intensity_moderate_min}m` : '—' },
               { label: 'Vigorous', value: t.intensity_vigorous_min !== null && t.intensity_vigorous_min !== undefined ? `${t.intensity_vigorous_min}m (×2)` : '—' },
-              { label: 'Weekly goal', value: `${t.intensity_goal_min || 150}m` },
+              { label: 'Weekly goal', value: `${this.fmtMinutesHM(t.intensity_goal_min || 150)}` },
               { label: 'Active kcal', value: this.fmtInt(t.active_kcal) },
             ],
             stages: [],
             factors: [],
-            note: 'Garmin intensity minutes = moderate + 2 × vigorous. Run sync/backfill to populate history.',
+            note: 'Vigorous minutes count double toward Garmin’s weekly intensity goal.',
           };
         }
         case 'floors': {
@@ -702,6 +934,9 @@ function garminHub() {
             badgeColor: 'var(--c-floors)',
             type: 'bar',
             goal: flGoal,
+            goalLabel: `Goal ${flGoal}`,
+            legend: 'Dashed line: daily goal · Outlined bar: today (in progress)',
+            dateRange,
             colorVar: '--c-floors',
             labels,
             values: makeSeries((r) => r.floors_ascended),
@@ -738,51 +973,64 @@ function garminHub() {
             ],
             stages: [],
             factors: (r.factors || []).map((f, idx) => ({ ...f, color: fColors[idx % fColors.length] })),
-            note: 'Transparent local estimate (not official Garmin Training Readiness); weights re-normalize when fields are missing.',
+            note: 'Local estimate blending sleep, HRV, resting HR, Body Battery, stress, and 3d load.',
           };
         }
-        case 'rhr':
+        case 'rhr': {
+          const rhrBase = med28.resting_hr !== null && med28.resting_hr !== undefined ? Number(med28.resting_hr) : null;
           return {
             title: 'Resting HR',
             latest: t.resting_hr !== null && t.resting_hr !== undefined ? `${t.resting_hr} bpm` : '—',
             badge: b.rhr_delta !== null && b.rhr_delta !== undefined ? `${b.rhr_delta > 0 ? '+' : ''}${b.rhr_delta} vs 28d` : '',
             badgeColor: b.rhr_delta !== null && b.rhr_delta <= 0 ? 'var(--success)' : 'var(--warning)',
             type: 'line',
+            goal: rhrBase,
+            goalLabel: rhrBase !== null ? `28d norm ${Math.round(rhrBase)} bpm` : '',
+            legend: rhrBase !== null ? `Dashed line: 28-day norm (${Math.round(rhrBase)} bpm)` : '',
             colorVar: '--c-rhr',
             labels,
             values: makeSeries((r) => r.resting_hr),
             stats: [
-              { label: '28d median', value: med28.resting_hr ? `${med28.resting_hr} bpm` : '—' },
+              { label: '28d norm', value: rhrBase !== null ? `${rhrBase} bpm` : '—' },
               { label: 'Min today', value: t.min_hr ? `${t.min_hr} bpm` : '—' },
               { label: 'Max today', value: t.max_hr ? `${t.max_hr} bpm` : '—' },
               { label: 'SpO2 avg', value: t.spo2_avg ? `${Number(t.spo2_avg).toFixed(1)}%` : '—' },
             ],
             stages: [],
             factors: [],
-            note: 'Lower resting heart rate vs your 28-day median generally reflects better recovery.',
+            note: 'Lower or steady resting heart rate vs your 28-day norm (dashed line) reflects better recovery.',
           };
+        }
         case 'weight': {
           const w = t.weight || {};
+          const goalKg = w.goal_kg || null;
+          const emaValues = weightRows.map((r) => (r.weight_ema !== undefined && r.weight_ema !== null ? r.weight_ema : null));
+          const hasEma = emaValues.some((v) => v !== null && v !== undefined);
           return {
             title: 'Weight',
             latest: t.weight ? `${w.value.toFixed(1)} kg` : '—',
-            badge: w.goal_kg ? `Goal ${w.goal_kg.toFixed(1)} kg` : (w.delta_30d !== null && w.delta_30d !== undefined ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : ''),
+            badge: goalKg ? `Goal ${goalKg.toFixed(1)} kg` : (w.delta_30d !== null && w.delta_30d !== undefined ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : ''),
             badgeColor: 'var(--c-weight)',
             type: 'line',
-            goal: w.goal_kg || null,
+            goal: goalKg,
+            goalLabel: goalKg ? `Goal ${goalKg.toFixed(1)} kg` : '',
+            goalColor: cssVar('--success') || '#2dd48f',
+            trendSeries: hasEma ? emaValues : null,
+            trendLabel: 'Trend (smoothed)',
+            legend: goalKg ? `Dots: weigh-ins · Solid line: smoothed trend · Dashed: goal (${goalKg.toFixed(1)} kg)` : 'Dots: weigh-ins · Solid line: smoothed trend',
             colorVar: '--c-weight',
             sparse: true,
             labels: weightRows.map((r) => (r.date_iso || '').slice(5)),
             values: weightRows.map((r) => r.weight_kg),
             stats: [
-              { label: 'EMA trend', value: w.ema_kg !== null && w.ema_kg !== undefined ? `${w.ema_kg.toFixed(1)} kg` : '—' },
-              { label: 'Pace', value: w.weekly_rate_kg !== null && w.weekly_rate_kg !== undefined ? `${w.weekly_rate_kg > 0 ? '+' : ''}${w.weekly_rate_kg.toFixed(2)} kg/wk` : '—' },
-              { label: 'To goal', value: w.to_goal_kg !== null && w.to_goal_kg !== undefined ? `${w.to_goal_kg > 0 ? '+' : ''}${w.to_goal_kg.toFixed(1)} kg` : '—' },
-              { label: '30d delta', value: w.delta_30d !== null && w.delta_30d !== undefined ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(2)} kg` : '—' },
+              { label: 'Smoothed trend', value: w.ema_kg !== null && w.ema_kg !== undefined ? `${w.ema_kg.toFixed(1)} kg` : '—' },
+              { label: 'Weekly pace', value: w.weekly_rate_kg !== null && w.weekly_rate_kg !== undefined ? `${w.weekly_rate_kg > 0 ? '+' : ''}${w.weekly_rate_kg.toFixed(2)} kg/wk` : '—' },
+              { label: 'To goal', value: w.to_goal_kg !== null && w.to_goal_kg !== undefined ? (Math.abs(w.to_goal_kg) < 0.1 ? 'Reached' : `${Math.abs(w.to_goal_kg).toFixed(1)} kg`) : '—' },
+              { label: '30d change', value: w.delta_30d !== null && w.delta_30d !== undefined ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(2)} kg` : '—' },
             ],
             stages: [],
             factors: [],
-            note: 'Sparse weight readings with smoothed EMA trend and Garmin target goal line (when set).',
+            note: 'Dots show weigh-ins, solid line shows your smoothed trend, dashed line marks your target goal.',
           };
         }
         case 'vo2': {
@@ -830,6 +1078,7 @@ function garminHub() {
             values: makeSeries((r) => r.hrv_last_night),
             bandLow: hasBand ? blLow : null,
             bandHigh: hasBand ? blHigh : null,
+            legend: hasBand ? 'Green band: your personal balanced HRV range' : '',
             stats: [
               { label: 'Corridor', value: hrvLow && hrvHigh ? `${Math.round(hrvLow)}–${Math.round(hrvHigh)} ms` : '—' },
               { label: '7d weekly', value: t.hrv_weekly_avg ? `${Number(t.hrv_weekly_avg).toFixed(1)} ms` : '—' },
@@ -851,18 +1100,20 @@ function garminHub() {
             badgeColor: acwr.status === 'optimal' ? 'var(--success)' : 'var(--c-load)',
             type: 'line',
             colorVar: '--c-load',
+            targetBand: { min: 0.8, max: 1.3, label: 'Optimal 0.8–1.3' },
+            legend: 'Green band: optimal training load ratio (0.8–1.3)',
             labels,
             values: makeSeries((r) => r.acwr),
-            emptyMessage: insufficient ? 'Needs at least 14 days of activity history to calculate Load Ratio (ACWR).' : '',
+            emptyMessage: insufficient ? 'Needs at least 14 days of activity history to calculate Load Ratio.' : '',
             stats: [
-              { label: 'Acute (7d)', value: acwr.acute_7d !== undefined ? String(acwr.acute_7d) : '—' },
-              { label: 'Chronic (wk)', value: insufficient ? '—' : (acwr.chronic_28d_weekly !== undefined ? String(acwr.chronic_28d_weekly) : '—') },
-              { label: 'Target zone', value: '0.8 – 1.3' },
-              { label: 'Source', value: 'TrainingLoad' },
+              { label: 'Last 7d load', value: acwr.acute_7d !== undefined ? String(acwr.acute_7d) : '—' },
+              { label: 'Weekly avg (28d)', value: insufficient ? '—' : (acwr.chronic_28d_weekly !== undefined ? String(acwr.chronic_28d_weekly) : '—') },
+              { label: 'Safe zone', value: '0.8 – 1.3' },
+              { label: 'Status', value: insufficient ? 'Building' : (acwr.status ? acwr.status.charAt(0).toUpperCase() + acwr.status.slice(1) : '—') },
             ],
             stages: [],
             factors: [],
-            note: 'Proxy ratio from activityTrainingLoad: 7d acute load divided by 28d weekly average.',
+            note: 'Green shaded band (0.8–1.3) is the sweet spot: enough load to build fitness without overloading.',
           };
         }
         default: {
@@ -888,19 +1139,22 @@ function garminHub() {
             badgeColor: 'var(--c-steps)',
             type: 'bar',
             goal: hasGoalSeries ? null : (t.step_goal || 10000),
+            goalLabel: hasGoalSeries ? '' : `Auto Goal ${this.fmtStepGoal(t.step_goal || 10000)}`,
             goalSeries: hasGoalSeries ? goalSeries : null,
+            legend: 'Dashed line: Garmin adaptive Auto Goal · Outlined bar: today (in progress)',
+            dateRange,
             colorVar: '--c-steps',
             labels,
             values,
             stats: [
-              { label: 'Goal', value: this.fmtInt(t.step_goal || 10000) },
+              { label: 'Auto Goal', value: this.fmtInt(t.step_goal || 10000) },
               { label: 'Distance', value: this.fmtDistance(t.distance_m) },
               { label: 'Goal hit', value: goalTotal > 0 ? `${goalHits}/${goalTotal}d` : '—' },
               { label: `${this.range} avg`, value: rangeAvg !== null && rangeAvg !== undefined ? Math.round(rangeAvg).toLocaleString() : '—' },
             ],
             stages: [],
             factors: [],
-            note: 'Bright bar highlights the latest day; dashed line tracks Garmin daily Auto Goal.',
+            note: 'Garmin Auto Goal adjusts daily based on your recent step history.',
           };
         }
       }
@@ -918,7 +1172,7 @@ function garminHub() {
       };
     },
 
-    drawSpotlight(animate = true) {
+    drawSpotlight(animate = true, retried = false) {
       if (this.tab !== 'today' || !window.Chart) return;
       if (!this.spotlight.hasData) {
         for (const key of ['mobile', 'desktop']) {
@@ -939,12 +1193,19 @@ function garminHub() {
         ['desktop', this.$refs.canvasDesktop],
       ];
 
+      let needsRetry = false;
       for (const [key, canvas] of targets) {
-        if (!canvas || canvas.offsetParent === null) {
+        const box = canvas ? canvas.closest('.spotlight') : null;
+        const isHidden = !canvas || !box || getComputedStyle(box).display === 'none';
+        if (isHidden) {
           if (_charts[key]) {
             _charts[key].destroy();
             _charts[key] = null;
           }
+          continue;
+        }
+        if (canvas.getBoundingClientRect().width === 0) {
+          needsRetry = true;
           continue;
         }
         if (_charts[key]) {
@@ -955,6 +1216,11 @@ function garminHub() {
         const values = cfg.values;
         const labels = cfg.labels;
         const lastNonNullIdx = values.reduce((acc, v, i) => (v !== null && v !== undefined ? i : acc), -1);
+        const todayIso = localTodayIso();
+        const isLastPartialToday = cfg.type === 'bar'
+          && Array.isArray(cfg.dateRange)
+          && lastNonNullIdx >= 0
+          && cfg.dateRange[lastNonNullIdx] === todayIso;
         const baseRadius = values.length > 35 ? 2 : 3.5;
 
         const dataset = cfg.type === 'bar'
@@ -965,14 +1231,17 @@ function garminHub() {
               borderRadius: 6,
               borderSkipped: false,
               maxBarThickness: 34,
+              borderWidth: values.map((_v, i) => (isLastPartialToday && i === lastNonNullIdx ? 2 : 0)),
+              borderColor: values.map((_v, i) => (isLastPartialToday && i === lastNonNullIdx ? accent : 'transparent')),
               backgroundColor(context) {
                 const { chart, dataIndex } = context;
                 const area = chart.chartArea;
                 if (!area) return hexToRgba(accent, 0.7);
                 const isLast = dataIndex === lastNonNullIdx;
+                const isPartial = isLastPartialToday && isLast;
                 const grad = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
-                grad.addColorStop(0, hexToRgba(accent, isLast ? 1.0 : 0.58));
-                grad.addColorStop(1, hexToRgba(accent, isLast ? 0.65 : 0.16));
+                grad.addColorStop(0, hexToRgba(accent, isPartial ? 0.42 : (isLast ? 1.0 : 0.58)));
+                grad.addColorStop(1, hexToRgba(accent, isPartial ? 0.14 : (isLast ? 0.65 : 0.16)));
                 return grad;
               },
             }
@@ -980,9 +1249,9 @@ function garminHub() {
               label: cfg.title,
               order: 1,
               data: values,
-              borderColor: accent,
-              borderWidth: 2.5,
-              borderDash: cfg.sparse ? [5, 5] : [],
+              borderColor: cfg.trendSeries ? hexToRgba(accent, 0.55) : accent,
+              borderWidth: cfg.trendSeries ? 1.5 : 2.5,
+              borderDash: cfg.sparse ? [4, 4] : [],
               backgroundColor: cfg.sparse ? 'transparent' : hexToRgba(accent, 0.16),
               fill: !cfg.sparse,
               tension: 0.3,
@@ -993,6 +1262,42 @@ function garminHub() {
             };
 
         const datasets = [dataset];
+        if (Array.isArray(cfg.trendSeries) && cfg.trendSeries.some((v) => v !== null && v !== undefined)) {
+          datasets.push({
+            type: 'line',
+            label: cfg.trendLabel || 'Trend',
+            order: 0,
+            data: cfg.trendSeries,
+            borderColor: accent,
+            borderWidth: 2.5,
+            fill: false,
+            tension: 0.35,
+            spanGaps: true,
+            pointRadius: 0,
+            pointHoverRadius: 3.5,
+            pointBackgroundColor: accent,
+          });
+        }
+        const cardBg = cssVar('--card') || '#161822';
+        const successCol = cssVar('--success') || '#2dd48f';
+        const numericRefs = values.filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v))).map(Number);
+        if (cfg.goal !== null && cfg.goal !== undefined && Number.isFinite(Number(cfg.goal))) {
+          numericRefs.push(Number(cfg.goal));
+        }
+        if (cfg.targetBand) {
+          numericRefs.push(Number(cfg.targetBand.min), Number(cfg.targetBand.max));
+        }
+        let suggestedMin;
+        let suggestedMax;
+        if (cfg.type !== 'bar' && numericRefs.length > 0 && (cfg.goal !== null && cfg.goal !== undefined || cfg.targetBand)) {
+          const minRef = Math.min(...numericRefs);
+          const maxRef = Math.max(...numericRefs);
+          const span = maxRef - minRef;
+          const pad = Math.max(cfg.targetBand ? 0.12 : 0.5, span * 0.1);
+          suggestedMin = minRef - pad;
+          suggestedMax = maxRef + pad;
+          if (cfg.targetBand && suggestedMin < 0) suggestedMin = 0;
+        }
         if (Array.isArray(cfg.bandLow) && Array.isArray(cfg.bandHigh)) {
           const greenBand = cssVar('--success') || '#2dd48f';
           datasets.push({
@@ -1060,8 +1365,31 @@ function garminHub() {
                 cornerRadius: 8,
                 titleFont: { size: 12, weight: '600' },
                 bodyFont: { size: 13, weight: '700' },
+                callbacks: {
+                  title(items) {
+                    if (!items || !items.length) return '';
+                    const idx = items[0].dataIndex;
+                    const base = items[0].label || '';
+                    return (isLastPartialToday && idx === lastNonNullIdx) ? `${base} (today · in progress)` : base;
+                  },
+                },
               },
-              goalLine: cfg.goal ? { value: cfg.goal, color: hexToRgba(textMuted, 0.7) } : { value: null },
+              referenceOverlay: {
+                value: cfg.goal !== undefined ? cfg.goal : null,
+                label: cfg.goalLabel || '',
+                color: cfg.goalColor || hexToRgba(textMuted, 0.78),
+                labelColor: cfg.goalColor || textMuted,
+                labelBg: hexToRgba(cardBg, 0.88),
+                targetBand: cfg.targetBand
+                  ? {
+                      ...cfg.targetBand,
+                      color: hexToRgba(successCol, 0.14),
+                      borderColor: hexToRgba(successCol, 0.42),
+                      labelColor: successCol,
+                      labelBg: hexToRgba(cardBg, 0.85),
+                    }
+                  : null,
+              },
             },
             scales: {
               x: {
@@ -1077,6 +1405,8 @@ function garminHub() {
               y: {
                 position: 'right',
                 beginAtZero: cfg.type === 'bar',
+                suggestedMin,
+                suggestedMax,
                 grid: { color: borderCol, tickLength: 0 },
                 border: { display: false, dash: [3, 4] },
                 ticks: {
@@ -1091,6 +1421,38 @@ function garminHub() {
           },
         });
       }
+      if (needsRetry && !retried) {
+        requestAnimationFrame(() => this.drawSpotlight(animate, true));
+      }
+    },
+
+    setInsightSection(section) {
+      this.insightSection = section;
+      this.insightHelpOpen = false;
+    },
+
+    _pickInitialInsightSection() {
+      const hs = this.insights.health_signals;
+      if (hs && hs.anomaly_count > 0) return 'vitals';
+      const si = this.insights.sleep_intelligence;
+      if (si && (si.verdict === 'Short / Debt' || si.verdict === 'Restless')) return 'sleep';
+      return si ? 'sleep' : 'vitals';
+    },
+
+    metricHelp(id) {
+      return METRIC_HELP[id] || null;
+    },
+
+    insightCardHelp(section) {
+      return INSIGHT_CARD_HELP[section] || null;
+    },
+
+    signalHelpText(key) {
+      return SIGNAL_HELP[key] || '';
+    },
+
+    toggleSignalHelp(key) {
+      this.openSignalHelp = { ...this.openSignalHelp, [key]: !this.openSignalHelp[key] };
     },
 
     briefBadgeLabel(brief) {
@@ -1122,33 +1484,121 @@ function garminHub() {
       const abs = Math.abs(n);
       const h = Math.floor(abs / 60);
       const m = abs % 60;
-      return h > 0 ? `${sign}${h}h ${m}m` : `${sign}${m}m`;
+      if (h > 0 && m > 0) return `${sign}${h}h ${m}m`;
+      if (h > 0) return `${sign}${h}h`;
+      return `${sign}${m}m`;
     },
 
     fmtMinutesHM(val) {
       if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
       const total = Math.round(Number(val));
-      const h = Math.floor(total / 60);
-      const m = total % 60;
-      return h > 0 ? `${h}h ${m}m` : `${m}m`;
+      const abs = Math.abs(total);
+      const h = Math.floor(abs / 60);
+      const m = abs % 60;
+      if (h > 0 && m > 0) return `${h}h ${m}m`;
+      if (h > 0) return `${h}h`;
+      return `${m}m`;
+    },
+
+    fmtSleepBalanceMain() {
+      const si = this.insights.sleep_intelligence;
+      if (!si || si.sleep_debt_7d_min === null || si.sleep_debt_7d_min === undefined) return '—';
+      const val = Math.round(Number(si.sleep_debt_7d_min));
+      if (val < 0) return `${this.fmtMinutesHM(Math.abs(val))} short`;
+      if (val === 0) return 'On track';
+      return `+${this.fmtMinutesHM(val)} ahead`;
+    },
+
+    fmtSleepBalanceSub() {
+      const si = this.insights.sleep_intelligence;
+      if (!si || si.sleep_debt_7d_min === null || si.sleep_debt_7d_min === undefined) return '';
+      const val = Number(si.sleep_debt_7d_min);
+      if (val <= -120) {
+        const nights = Math.abs(val) / 480;
+        return `~${nights.toFixed(1)} nights behind over 7d`;
+      }
+      if (val < 0) return 'Slightly under target over 7d';
+      return 'Meeting weekly Sleep Need';
+    },
+
+    sleepEfficiencyTag() {
+      const eff = this.insights.sleep_intelligence && this.insights.sleep_intelligence.sleep_efficiency_pct;
+      if (eff === null || eff === undefined) return '—';
+      const tag = eff >= 85 ? 'Good' : (eff >= 80 ? 'Fair' : 'Low');
+      return `${Math.round(eff)}% (${tag})`;
+    },
+
+    weekendShiftLabel() {
+      const mins = this.insights.sleep_intelligence && this.insights.sleep_intelligence.social_jetlag_min;
+      if (mins === null || mins === undefined) return '—';
+      const tag = mins <= 30 ? 'Steady' : (mins <= 60 ? 'Mild' : 'Shifted');
+      return `${this.fmtMinutesHM(mins)} (${tag})`;
     },
 
     sleepIntelNote() {
       const si = this.insights.sleep_intelligence;
       if (!si) return '';
       const parts = [];
-      if (si.sleep_avg_hr) parts.push(`Sleep HR ${Math.round(si.sleep_avg_hr)} bpm`);
-      if (si.sleep_avg_stress !== null && si.sleep_avg_stress !== undefined) parts.push(`Sleep stress ${Math.round(si.sleep_avg_stress)}`);
-      if (si.awake_count !== null && si.awake_count !== undefined) parts.push(`${si.awake_count} awakenings`);
-      if (si.nap_min > 0) parts.push(`Nap ${si.nap_min}m`);
-      return parts.length ? parts.join(' · ') : '7d debt compares slept hours against Garmin sleepNeed.';
+      if (si.sleep_avg_hr) parts.push(`Avg sleep HR ${Math.round(si.sleep_avg_hr)} bpm`);
+      if (si.sleep_avg_stress !== null && si.sleep_avg_stress !== undefined) parts.push(`Overnight stress ${Math.round(si.sleep_avg_stress)}`);
+      if (si.awake_count !== null && si.awake_count !== undefined) parts.push(`${si.awake_count} brief awakenings`);
+      if (si.nap_min > 0) parts.push(`Nap ${this.fmtMinutesHM(si.nap_min)}`);
+      return parts.length ? parts.join(' · ') : 'Compares last 7 nights against your personal Sleep Need.';
+    },
+
+    signalDisplayTitle(sig) {
+      if (!sig) return '';
+      const map = {
+        resting_hr: 'Resting Heart Rate',
+        hrv: 'Recovery (HRV)',
+        respiration: 'Breathing Rate',
+        spo2_breathing: 'Overnight Oxygen (SpO2)',
+        sleep_stress: 'Overnight Stress',
+      };
+      return map[sig.key] || sig.label || sig.key;
+    },
+
+    signalBadgeLabel(sig) {
+      if (!sig || sig.status !== 'flagged') return 'Normal';
+      if (sig.key === 'hrv') return 'Below normal';
+      if (sig.key === 'spo2_breathing') return 'Low dip';
+      return 'Elevated';
+    },
+
+    signalBadgeStyle(sig) {
+      if (!sig || sig.status !== 'flagged') return 'background:rgba(45,212,143,0.16);color:var(--success);';
+      if (sig.key === 'spo2_breathing') return 'background:rgba(244,91,105,0.16);color:var(--error);';
+      return 'background:rgba(245,185,66,0.16);color:var(--warning);';
+    },
+
+    cardioHeadline() {
+      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
+      if (!zm) return '—';
+      return `${Math.round(zm.easy_pct)}% Easy · ${Math.round(zm.hard_pct)}% Hard`;
+    },
+
+    cardioSubline() {
+      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
+      if (!zm) return '';
+      return `${this.fmtMinutesHM(zm.total_min)} logged in 30 days · Target: ~80% easy / 20% hard`;
     },
 
     fitnessAgeGap() {
       const fa = this.insights.fitness_age;
       if (!fa || fa.chronological_age === null || fa.chronological_age === undefined) return '—';
       const diff = fa.fitness_age - fa.chronological_age;
-      return `${diff > 0 ? '+' : ''}${diff.toFixed(1)} yrs`;
+      if (Math.abs(diff) < 0.1) return 'Matches age';
+      const abs = Math.abs(diff).toFixed(1);
+      return diff < 0 ? `${abs} yr younger` : `${abs} yr older`;
+    },
+
+    fitnessAgeGapColor() {
+      const fa = this.insights.fitness_age;
+      if (!fa || fa.chronological_age === null || fa.chronological_age === undefined) return 'var(--text)';
+      const diff = fa.fitness_age - fa.chronological_age;
+      if (diff <= -0.1) return 'var(--success)';
+      if (diff >= 0.1) return 'var(--warning)';
+      return 'var(--text)';
     },
 
     fmtLeverValue(lv) {
@@ -1162,7 +1612,15 @@ function garminHub() {
     zoneMixSummary() {
       const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
       if (!zm) return 'No zone data in 30d';
-      return `${Math.round(zm.easy_pct)}% easy / ${Math.round(zm.hard_pct)}% hard · ${zm.total_min}m`;
+      return `${Math.round(zm.easy_pct)}% easy / ${Math.round(zm.hard_pct)}% hard · ${this.fmtMinutesHM(zm.total_min)}`;
+    },
+
+    cardioBalanceHint() {
+      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
+      if (!zm) return '';
+      if (zm.easy_pct >= 88) return 'Mostly easy — room for 1 harder session/week';
+      if (zm.easy_pct >= 72) return 'Well balanced (close to 80/20 sweet spot)';
+      return 'Intensity-heavy — add more easy recovery time';
     },
 
     cardioEffText() {
@@ -1207,6 +1665,45 @@ function garminHub() {
       return parts.filter(Boolean).join(' · ');
     },
 
+    briefFactPills() {
+      const t = this.today || {};
+      const pills = [];
+      if (t.sleep_seconds !== null && t.sleep_seconds !== undefined) {
+        pills.push({ label: "Last night's sleep", value: this.fmtDuration(t.sleep_seconds) });
+      }
+      if (t.hrv_last_night !== null && t.hrv_last_night !== undefined) {
+        pills.push({ label: 'HRV', value: `${Math.round(t.hrv_last_night)} ms` });
+      }
+      if (t.body_battery_latest !== null && t.body_battery_latest !== undefined) {
+        pills.push({ label: 'Body Battery', value: `${this.fmtInt(t.body_battery_latest)} now` });
+      }
+      return pills;
+    },
+
+    cardioTotalLabel() {
+      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
+      if (!zm) return 'No zone data in 30d';
+      return `${this.fmtMinutesHM(zm.total_min)} · 30d`;
+    },
+
+    cardioEasyHardBreakdown() {
+      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
+      if (!zm) return null;
+      const total = Number(zm.total_min || 0);
+      const easyPct = Math.round(Number(zm.easy_pct || 0));
+      const hardPct = 100 - easyPct;
+      const easyMin = Math.round(total * (easyPct / 100));
+      const hardMin = Math.max(0, total - easyMin);
+      return {
+        easyPct,
+        hardPct,
+        easyHM: this.fmtMinutesHM(easyMin),
+        hardHM: this.fmtMinutesHM(hardMin),
+        totalHM: this.fmtMinutesHM(total),
+        verdict: this.cardioBalanceHint(),
+      };
+    },
+
     insightTiles() {
       const hs = this.insights.health_signals;
       const si = this.insights.sleep_intelligence;
@@ -1215,33 +1712,97 @@ function garminHub() {
       const zm = cl && cl.zone_mix_30d;
       const ce = cl && cl.cardio_efficiency;
 
+      const shortName = {
+        resting_hr: 'RHR',
+        hrv: 'HRV',
+        respiration: 'Breathing',
+        spo2_breathing: 'SpO2',
+        sleep_stress: 'Stress',
+      };
+      const flaggedNames = hs && Array.isArray(hs.signals)
+        ? hs.signals.filter((s) => s.status === 'flagged').map((s) => shortName[s.key] || s.label)
+        : [];
       const anomalyCount = hs ? hs.anomaly_count : 0;
       const vitalsVal = !hs ? '—' : (anomalyCount >= 3 ? 'Check' : (anomalyCount === 2 ? 'Watch' : 'Normal'));
-      const vitalsSub = !hs ? 'No data' : (anomalyCount > 0 ? `${anomalyCount} flag${anomalyCount === 1 ? '' : 's'}` : '5/5 ok');
+      let vitalsSub = '5/5 normal';
+      if (!hs) {
+        vitalsSub = 'No data';
+      } else if (flaggedNames.length > 0) {
+        vitalsSub = flaggedNames.length <= 3
+          ? flaggedNames.join(' · ')
+          : `${flaggedNames.slice(0, 2).join(' · ')} +${flaggedNames.length - 2}`;
+      }
       const vitalsTone = anomalyCount >= 3 ? 'var(--error)' : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)');
 
-      const sleepVal = si ? si.verdict : '—';
-      const sleepSub = si && si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min !== undefined
-        ? `${this.fmtSignedMin(si.sleep_debt_7d_min)} debt`
-        : (si && si.next_sleep_need_min ? `Need ${this.fmtMinutesHM(si.next_sleep_need_min)}` : '—');
-      const sleepTone = si && (si.verdict === 'Short / Debt' || si.verdict === 'Restless')
+      const sleepSec = this.today && this.today.sleep_seconds;
+      const sleepVal = sleepSec ? this.fmtDuration(sleepSec) : (si ? si.verdict : '—');
+      let sleepSub = '—';
+      if (si && si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min !== undefined) {
+        const dMin = Math.round(Number(si.sleep_debt_7d_min));
+        if (dMin < 0) {
+          sleepSub = `7d debt: −${this.fmtMinutesHM(Math.abs(dMin))}`;
+        } else if (dMin === 0) {
+          sleepSub = '7d: On track';
+        } else {
+          sleepSub = `7d: +${this.fmtMinutesHM(dMin)} ahead`;
+        }
+      } else if (si && si.next_sleep_need_min) {
+        sleepSub = `Need ${this.fmtMinutesHM(si.next_sleep_need_min)}`;
+      }
+      const sleepFlagged = Boolean(si && (si.verdict === 'Short / Debt' || si.verdict === 'Restless'));
+      const sleepTone = sleepFlagged
         ? 'var(--warning)'
         : (si && si.verdict === 'Restorative' ? 'var(--success)' : 'var(--text-muted)');
 
-      const faVal = fa && fa.fitness_age !== null ? fa.fitness_age.toFixed(1) : '—';
-      const faSub = fa && fa.achievable_fitness_age !== null ? `Target ${fa.achievable_fitness_age.toFixed(1)}` : '—';
+      const faVal = fa && fa.fitness_age !== null ? `${fa.fitness_age.toFixed(1)} yrs` : '—';
+      const faSubParts = [];
+      if (fa && fa.chronological_age !== null && fa.chronological_age !== undefined) {
+        faSubParts.push(this.fitnessAgeGap());
+      }
+      if (fa && fa.achievable_fitness_age !== null && fa.achievable_fitness_age !== undefined) {
+        faSubParts.push(`Best ${fa.achievable_fitness_age.toFixed(1)}`);
+      }
+      const faSub = faSubParts.length ? faSubParts.join(' · ') : '—';
 
       const cardioVal = zm ? `${Math.round(zm.easy_pct)}% easy` : '—';
       const cardioSub = ce && ce.delta_pct !== null && ce.delta_pct !== undefined
-        ? `${ce.delta_pct > 0 ? '+' : ''}${ce.delta_pct}% aerobic`
-        : (zm ? `${zm.total_min}m · 30d` : '30d zones');
+        ? `${ce.delta_pct > 0 ? '+' : ''}${ce.delta_pct}% aerobic · 30d`
+        : (zm ? `${this.fmtMinutesHM(zm.total_min)} · 30d` : '30d zones');
       const cardioTone = ce && ce.delta_pct !== null && ce.delta_pct >= 0 ? 'var(--success)' : 'var(--text-muted)';
 
       return [
-        { id: 'vitals', label: 'Vitals', value: vitalsVal, sub: vitalsSub, tone: vitalsTone, accent: vitalsTone },
-        { id: 'sleep', label: 'Sleep', value: sleepVal, sub: sleepSub, tone: sleepTone, accent: 'var(--c-sleep)' },
-        { id: 'fitness', label: 'Fitness Age', value: faVal, sub: faSub, tone: 'var(--text-muted)', accent: 'var(--c-vo2)' },
-        { id: 'cardio', label: 'Cardio Mix', value: cardioVal, sub: cardioSub, tone: cardioTone, accent: 'var(--c-steps)' },
+        {
+          id: 'vitals',
+          label: 'Vitals',
+          value: vitalsVal,
+          sub: vitalsSub,
+          tone: vitalsTone,
+          dotColor: anomalyCount >= 3 ? 'var(--error)' : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)'),
+        },
+        {
+          id: 'sleep',
+          label: 'Sleep · last night',
+          value: sleepVal,
+          sub: sleepSub,
+          tone: sleepTone,
+          dotColor: sleepFlagged ? 'var(--warning)' : (si && si.verdict === 'Restorative' ? 'var(--success)' : ''),
+        },
+        {
+          id: 'fitness',
+          label: 'Fitness Age',
+          value: faVal,
+          sub: faSub,
+          tone: 'var(--text-muted)',
+          dotColor: '',
+        },
+        {
+          id: 'cardio',
+          label: 'Cardio Mix',
+          value: cardioVal,
+          sub: cardioSub,
+          tone: cardioTone,
+          dotColor: '',
+        },
       ];
     },
 
@@ -1278,8 +1839,13 @@ function garminHub() {
     highStressLabel() {
       const sb = this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
       if (!sb || sb.high_pct === null || sb.high_pct === undefined) return '—';
-      const restPart = sb.rest_pct !== null && sb.rest_pct !== undefined ? ` (rest ${Math.round(sb.rest_pct)}%)` : '';
-      return `${Math.round(sb.high_pct)}%${restPart}`;
+      return `${Math.round(sb.high_pct)}% of day`;
+    },
+
+    restStressSubline() {
+      const sb = this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
+      if (!sb || sb.rest_pct === null || sb.rest_pct === undefined) return '';
+      return `Rest: ${Math.round(sb.rest_pct)}% of day`;
     },
 
     weeklyOrStreakTitle() {
@@ -1295,7 +1861,7 @@ function garminHub() {
       }
       const wi = cl.weekly_intensity;
       if (!wi || wi.minutes === null || wi.minutes === undefined) return '—';
-      return `${wi.minutes} / ${wi.goal_min}m`;
+      return `${this.fmtMinutesHM(wi.minutes)} / ${this.fmtMinutesHM(wi.goal_min)}`;
     },
 
     streakText() {
@@ -1327,7 +1893,12 @@ function garminHub() {
 
     formatDate(iso) {
       if (!iso) return '';
-      return String(iso).slice(0, 16).replace('T', ' ');
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) {
+        return String(iso).slice(0, 16).replace('T', ' ');
+      }
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     },
 
     fmtInt(val) {

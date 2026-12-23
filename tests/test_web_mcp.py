@@ -73,6 +73,7 @@ def _seed_db(data_dir: Path) -> None:
                 "body_battery_latest": 61,
                 "stress_avg": 22,
                 "active_kcal": 410.0,
+                "weight_kg": 77.5,
             },
             now_iso,
         )
@@ -192,6 +193,7 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("acwr", tdata)
                 self.assertIn("weight", tdata)
                 self.assertIn("insights", tdata)
+                self.assertEqual(tdata["daily"][0]["weight_ema"], 77.5)
 
                 acts_resp = client.get("/api/activities?days=30")
                 self.assertEqual(acts_resp.status_code, 200)

@@ -7,7 +7,7 @@
   --border: #262938;
   --text: #f4f6fb;
   --text-muted: #b6bdd0;
-  --text-dim: #9aa2b7;
+  --text-dim: #adb5c9;
   --primary: #38bdf8;
   --primary-fg: #0b1220;
   --success: #2dd48f;
@@ -647,6 +647,336 @@ button {
   font-weight: 600;
 }
 
+.trend-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.trend-card.tile-warn,
+.trend-card.tile-alert {
+  border-color: var(--border);
+}
+
+.tile-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tile-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.goal-mini {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.goal-mini-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.goal-mini-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--c-weight);
+}
+
+.goal-mini-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Inline '?' explainer buttons & drawer */
+.title-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.help-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.help-btn:hover,
+.help-btn.is-active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.help-box {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--card-elev);
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.help-box strong {
+  color: var(--text);
+}
+
+.ring-numeric {
+  width: 52px;
+  height: 52px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: var(--card-elev);
+}
+
+.ring-numeric-val {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--text);
+}
+
+.ring-numeric-unit {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  line-height: 1.1;
+}
+
+.chart-legend {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.3;
+  margin-top: -4px;
+}
+
+.trend-sparkline {
+  width: 100%;
+  height: 20px;
+  margin-top: 6px;
+  display: block;
+}
+
+.trend-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* Brief callouts */
+.brief-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.brief-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.brief-fact-card {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.brief-fact-val {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.reasons-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 2px 0;
+  align-self: flex-start;
+}
+
+.reasons-toggle-btn:hover {
+  text-decoration: underline;
+}
+
+/* Clean 2-segment Easy / Hard bar (Insights Cardio Mix + Activities) */
+.cardio-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cardio-bar {
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--border);
+}
+
+.cardio-bar-easy {
+  background: rgba(56, 189, 248, 0.85);
+}
+
+.cardio-bar-hard {
+  background: rgba(245, 185, 66, 0.9);
+}
+
+.cardio-bar-labels {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.cardio-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.brief-plan-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.08);
+  align-self: stretch;
+}
+
+.brief-body-text {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text);
+  margin: 0;
+  max-width: 66ch;
+}
+
+.brief-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.brief-left {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cause-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  max-width: 66ch;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Compact status cards grid in Insights */
+.insight-card-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.lever-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.cardio-summary-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.signal-card-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.signal-card-row.is-flagged {
+  border-color: rgba(245, 185, 66, 0.55);
+  background: rgba(245, 185, 66, 0.06);
+}
+
+.signal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.signal-value-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.signal-value {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
 /* AI Strip */
 .ai-strip {
   overflow: hidden;
@@ -685,9 +1015,11 @@ button {
 .ai-headline {
   font-size: 13px;
   font-weight: 600;
-  white-space: nowrap;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .ai-body {
@@ -908,7 +1240,7 @@ button {
 }
 
 .activity-name {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
   margin-top: 4px;
 }
@@ -1011,10 +1343,10 @@ button {
 }
 
 .brief-card {
-  padding: 14px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 .brief-head {
@@ -1071,6 +1403,11 @@ button {
     grid-template-columns: repeat(4, 1fr);
   }
 
+  .insight-card-grid,
+  .lever-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .activity-card {
     flex-direction: row;
     align-items: center;
@@ -1092,6 +1429,18 @@ button {
     padding-top: 0;
     border-top: none;
     flex-shrink: 0;
+  }
+}
+
+@media (min-width: 900px) {
+  .brief-grid {
+    grid-template-columns: 1.35fr 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+
+  .insight-card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

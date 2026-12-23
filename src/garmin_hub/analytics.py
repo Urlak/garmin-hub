@@ -41,6 +41,29 @@ def _clamp_score(value: float) -> int:
     return int(round(max(0.0, min(100.0, value))))
 
 
+def format_minutes_hm(minutes: float | int | None, *, signed: bool = False) -> str | None:
+    """Format minute counts in human units (e.g. '11h 36m', '-1h 05m', '45m')."""
+    val = _as_float(minutes)
+    if val is None:
+        return None
+    total = int(round(val))
+    prefix = ""
+    if signed:
+        if total > 0:
+            prefix = "+"
+        elif total < 0:
+            prefix = "-"
+    elif total < 0:
+        prefix = "-"
+    abs_min = abs(total)
+    hours, rem = divmod(abs_min, 60)
+    if hours > 0 and rem > 0:
+        return f"{prefix}{hours}h {rem}m"
+    if hours > 0:
+        return f"{prefix}{hours}h"
+    return f"{prefix}{rem}m"
+
+
 def _parse_date(value: Any) -> dt.date | None:
     if not isinstance(value, str) or len(value) < 10:
         return None
@@ -762,10 +785,14 @@ def compute_health_signals(
             "status": "flagged" if rhr_flag else "ok",
             "value": f"{int(round(rhr))} bpm" if rhr is not None else "—",
             "baseline": f"{rhr_base:.1f} bpm" if rhr_base is not None else "—",
+            "numeric_value": round(rhr, 1) if rhr is not None else None,
+            "baseline_value": rhr_base,
+            "baseline_low": None,
+            "baseline_high": round(rhr_base + 3.0, 1) if rhr_base is not None else None,
             "note": (
-                f"+{rhr - rhr_base:.1f} bpm vs 28d"
+                f"{rhr - rhr_base:+.1f} bpm above your normal — body working harder at rest"
                 if (rhr_flag and rhr is not None and rhr_base is not None)
-                else "Within normal range"
+                else "Within your normal resting range"
             ),
         }
     )
@@ -809,6 +836,10 @@ def compute_health_signals(
             "status": "flagged" if hrv_flag else "ok",
             "value": f"{int(round(hrv))} ms" if hrv is not None else "—",
             "baseline": hrv_bl_str,
+            "numeric_value": round(hrv, 1) if hrv is not None else None,
+            "baseline_value": hrv_base,
+            "baseline_low": round(hrv_low, 1) if hrv_low is not None else None,
+            "baseline_high": round(hrv_high, 1) if hrv_high is not None else None,
             "note": hrv_note,
             "below_streak": below_streak,
         }
@@ -825,8 +856,12 @@ def compute_health_signals(
             "status": "flagged" if resp_flag else "ok",
             "value": f"{resp:.1f} brpm" if resp is not None else "—",
             "baseline": f"{resp_base:.1f} brpm" if resp_base is not None else "—",
+            "numeric_value": round(resp, 1) if resp is not None else None,
+            "baseline_value": resp_base,
+            "baseline_low": None,
+            "baseline_high": round(resp_base + 1.5, 1) if resp_base is not None else None,
             "note": (
-                f"+{resp - resp_base:.1f} brpm vs 28d"
+                f"{resp - resp_base:+.1f} breaths/min above normal — mild strain or congestion"
                 if (resp_flag and resp is not None and resp_base is not None)
                 else "Steady breathing rate"
             ),
@@ -843,7 +878,7 @@ def compute_health_signals(
     spo2_note = (
         f"Breathing disruption: {disruption.capitalize()}"
         if disruption_flag
-        else ("Low overnight SpO2 dip" if spo2_flag else "Normal overnight oxygen")
+        else ("Dipped below 90% overnight (watch if it repeats)" if spo2_flag else "Normal overnight oxygen")
     )
     signals.append(
         {
@@ -852,6 +887,10 @@ def compute_health_signals(
             "status": "flagged" if spo2_flag else "ok",
             "value": spo2_val,
             "baseline": ">= 90% min",
+            "numeric_value": round(spo2_min, 1) if spo2_min is not None else (round(spo2_avg, 1) if spo2_avg is not None else None),
+            "baseline_value": 90.0,
+            "baseline_low": 90.0,
+            "baseline_high": 100.0,
             "note": spo2_note,
         }
     )
@@ -870,7 +909,15 @@ def compute_health_signals(
             "status": "flagged" if stress_flag else "ok",
             "value": f"{int(round(sl_stress))}" if sl_stress is not None else "—",
             "baseline": f"{sl_stress_base:.1f}" if sl_stress_base is not None else "<= 25",
-            "note": "Elevated overnight physiological stress" if stress_flag else "Calm overnight recovery",
+            "numeric_value": round(sl_stress, 1) if sl_stress is not None else None,
+            "baseline_value": sl_stress_base if sl_stress_base is not None else 25.0,
+            "baseline_low": 0.0,
+            "baseline_high": 25.0,
+            "note": (
+                "Higher overnight stress than usual — less restorative sleep"
+                if stress_flag
+                else "Calm overnight recovery"
+            ),
         }
     )
 
@@ -969,9 +1016,12 @@ def compute_sleep_intelligence(
     else:
         verdict = "Solid"
 
+    sleep_debt_nights = round(sleep_debt_7d_min / 480.0, 1) if sleep_debt_7d_min is not None else None
+
     return {
         "verdict": verdict,
         "sleep_debt_7d_min": sleep_debt_7d_min,
+        "sleep_debt_nights": sleep_debt_nights,
         "nights_counted_7d": len(debt_deltas),
         "sleep_efficiency_pct": eff_latest,
         "sleep_efficiency_7d_pct": eff_7d,
@@ -985,6 +1035,30 @@ def compute_sleep_intelligence(
     }
 
 
+def compute_daily_weight_ema_series(
+    daily_rows: Sequence[Mapping[str, Any]],
+    *,
+    alpha: float = 0.25,
+) -> dict[str, float]:
+    """Compute smoothed EMA weight per date_iso for rows with positive weight_kg."""
+    readings: list[tuple[dt.date, str, float]] = []
+    for row in daily_rows:
+        raw_date = row.get("date_iso")
+        day = _parse_date(raw_date)
+        w = _as_float(row.get("weight_kg"))
+        if isinstance(raw_date, str) and day is not None and w is not None and w > 0:
+            readings.append((day, raw_date, w))
+    if not readings:
+        return {}
+    readings.sort(key=lambda item: item[0])
+    ema = readings[0][2]
+    out: dict[str, float] = {}
+    for _, raw_date, w in readings:
+        ema = alpha * w + (1.0 - alpha) * ema
+        out[raw_date] = round(ema, 2)
+    return out
+
+
 def compute_weight_analytics(
     daily_rows: Sequence[Mapping[str, Any]],
     *,
@@ -992,7 +1066,7 @@ def compute_weight_analytics(
     goal_kg: float | None = None,
     alpha: float = 0.25,
 ) -> dict[str, Any] | None:
-    """Extend latest weight with optional target goal, EMA smoothing, and weekly rate (kg/wk)."""
+    """Extend latest weight with optional target goal, EMA smoothing, progress %, and weekly rate (kg/wk)."""
     base = select_latest_weight(daily_rows, today=today)
     if base is None:
         return None
@@ -1019,12 +1093,20 @@ def compute_weight_analytics(
         if span_days >= 3:
             weekly_rate_kg = round(((latest_ema - ref_ema) / span_days) * 7.0, 2)
 
+    start_day, start_kg_raw = readings[0]
+    start_kg = round(start_kg_raw, 2)
     clean_goal = round(float(goal_kg), 2) if (goal_kg is not None and goal_kg > 0) else None
     to_goal_kg = round(base["value"] - clean_goal, 2) if clean_goal is not None else None
+    progress_pct: float | None = None
+    if clean_goal is not None and abs(start_kg - clean_goal) >= 0.1:
+        progress_pct = round(max(0.0, min(100.0, ((start_kg - base["value"]) / (start_kg - clean_goal)) * 100.0)), 1)
     return {
         **base,
         "goal_kg": clean_goal,
         "to_goal_kg": to_goal_kg,
+        "start_kg": start_kg,
+        "start_date": start_day.isoformat(),
+        "progress_pct": progress_pct,
         "ema_kg": round(latest_ema, 2),
         "weekly_rate_kg": weekly_rate_kg,
     }

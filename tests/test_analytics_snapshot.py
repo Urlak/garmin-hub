@@ -13,12 +13,14 @@ from garmin_hub.analytics import (
     compute_acwr,
     compute_baselines,
     compute_cardio_and_load,
+    compute_daily_weight_ema_series,
     compute_health_signals,
     compute_readiness,
     compute_sleep_intelligence,
     compute_weight_analytics,
     compute_window_comparison,
     enrich_activity,
+    format_minutes_hm,
     parse_fitness_age_levers,
     parse_hr_zone_bounds,
     select_latest_vo2_max,
@@ -373,10 +375,21 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         hs = compute_health_signals(rows, today=today)
         self.assertEqual(hs["status"], "alert")
         self.assertEqual(hs["anomaly_count"], 5)
+        for sig in hs["signals"]:
+            self.assertIn("numeric_value", sig)
+            self.assertIn("baseline_value", sig)
+            self.assertIsNotNone(sig["numeric_value"])
+
+        self.assertEqual(format_minutes_hm(696), "11h 36m")
+        self.assertEqual(format_minutes_hm(-65, signed=True), "-1h 5m")
+        self.assertEqual(format_minutes_hm(120), "2h")
+        self.assertEqual(format_minutes_hm(45), "45m")
 
         si = compute_sleep_intelligence(rows, today=today)
         self.assertIsNotNone(si["sleep_debt_7d_min"])
         self.assertLess(si["sleep_debt_7d_min"], 0)
+        self.assertIsNotNone(si["sleep_debt_nights"])
+        self.assertLess(si["sleep_debt_nights"], 0)
         self.assertEqual(si["next_sleep_need_min"], 510)
         self.assertEqual(si["nap_min"], 30)
         self.assertGreater(si["social_jetlag_min"], 60)
@@ -385,8 +398,15 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         assert w is not None
         self.assertEqual(w["goal_kg"], 76.0)
         self.assertAlmostEqual(w["to_goal_kg"], 3.0, places=1)
+        self.assertIsNotNone(w["start_kg"])
+        self.assertIsNotNone(w["progress_pct"])
+        self.assertGreaterEqual(w["progress_pct"], 0.0)
+        self.assertLessEqual(w["progress_pct"], 100.0)
         self.assertIsNotNone(w["ema_kg"])
         self.assertIsNotNone(w["weekly_rate_kg"])
+        ema_series = compute_daily_weight_ema_series(rows)
+        self.assertEqual(len(ema_series), len(rows))
+        self.assertIn(today.isoformat(), ema_series)
 
         fa = parse_fitness_age_levers(
             {

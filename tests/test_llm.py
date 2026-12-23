@@ -136,13 +136,38 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertIn("health_signals", ctx["insights"])
         self.assertIn("sleep", ctx["insights"])
         self.assertIn("streaks", ctx["insights"])
+        self.assertEqual(ctx["today"]["sleep_duration"], "7h 20m")
+        self.assertNotIn("sleep_seconds", serialized)
+        self.assertNotIn("sleep_debt_7d_min", serialized)
+        self.assertNotIn("next_sleep_need_min", serialized)
 
     def test_parse_brief_json_strips_fences_and_validates(self) -> None:
-        fenced = f"```json\n{_valid_brief_json(status_badge='RED', deviations=['a', 'b', 'c', 'd', 'e'])}\n```"
+        fenced = (
+            "```json\n"
+            + _valid_brief_json(
+                status_badge="RED",
+                whats_off="Short sleep with 696 min debt and 530 minutes needed tonight.",
+                likely_causes=["Accumulated sleep deficit", "Late stress", "Mild dehydration", "Extra trimmed"],
+                deviations=["a", "b", "c", "d", "e"],
+                watch_outs=["Goal 150 min/week stays intact; debt 600 min -> human"],
+            )
+            + "\n```"
+        )
         parsed = parse_brief_json(fenced)
         self.assertEqual(parsed["status_badge"], "red")
         self.assertEqual(len(parsed["deviations"]), 4)
-        self.assertEqual(parsed["watch_outs"], ["Monitor evening stress"])
+        self.assertEqual(len(parsed["likely_causes"]), 3)
+        self.assertIn("11h 36m", parsed["whats_off"])
+        self.assertIn("8h 50m", parsed["whats_off"])
+        self.assertNotIn("696 min", parsed["whats_off"])
+        self.assertIn("150 min/week", parsed["watch_outs"][0])
+        self.assertIn("10h", parsed["watch_outs"][0])
+
+        # Legacy brief JSON without new fields remains valid.
+        legacy = parse_brief_json(_valid_brief_json())
+        self.assertEqual(legacy["whats_off"], "")
+        self.assertEqual(legacy["likely_causes"], [])
+        self.assertEqual(legacy["watch_outs"], ["Monitor evening stress"])
 
         with self.assertRaises(ValueError):
             parse_brief_json("not json")
