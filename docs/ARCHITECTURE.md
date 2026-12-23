@@ -73,7 +73,7 @@ flowchart LR
 
 ### SQLite Schema (`data/garmin.sqlite`, WAL mode)
 - `raw_snapshots(endpoint, date_iso, fetched_at, payload_json)` — immutable raw Personal API responses keyed by `(endpoint, date_iso)`.
-- `daily_metrics(date_iso PK, ...)` — daily steps, calories (`active_kcal`), HR (`resting_hr`, `min_hr`, `max_hr`), Body Battery (`high`, `low`, `latest`, `charged`, `drained`), `stress_avg`, sleep stages/score/timestamps, HRV (`last_night`, `weekly_avg`, `status`), `spo2_avg`, `updated_at`. Merged via `COALESCE(excluded.col, existing.col)`.
+- `daily_metrics(date_iso PK, ...)` — daily steps, calories (`active_kcal`, `resting_kcal`, `total_kcal`), `wear_hours` (clamped `0..24`), HR (`resting_hr`, `min_hr`, `max_hr`, `hr_dip_pct`, `hr_nadir_ts`, `hr_nadir_offset_pct`), Body Battery (`high`, `low`, `latest`, `charged`, `drained`, `bb_events_json`), `stress_avg`, sleep stages/score/timestamps/`sleep_need_factors_json`/`sleep_score_qualifiers_json`, HRV (`last_night`, `weekly_avg`, `status`, baseline corridor), `spo2_avg`/`spo2_min`, `respiration_avg`, `updated_at`. Merged via `COALESCE(excluded.col, existing.col)`.
 - `vo2_max_records(date_iso PK, ...)` — sparse `vo2_max_running`, `vo2_max_cycling`, `vo2_max_generic`, `fitness_age`, `achievable_fitness_age`, `source_endpoint`, `updated_at`. Merged via `COALESCE`.
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).

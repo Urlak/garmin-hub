@@ -393,6 +393,18 @@ class TestDbAndCollector(unittest.TestCase):
                 self.assertIn("hrv_baseline_low", cols)
                 self.assertIn("floors_goal", cols)
                 self.assertIn("stress_rest_pct", cols)
+                for new_col in (
+                    "total_kcal",
+                    "resting_kcal",
+                    "wear_hours",
+                    "sleep_need_factors_json",
+                    "sleep_score_qualifiers_json",
+                    "bb_events_json",
+                    "hr_dip_pct",
+                    "hr_nadir_ts",
+                    "hr_nadir_offset_pct",
+                ):
+                    self.assertIn(new_col, cols)
                 self.assertEqual(conn.execute("SELECT steps FROM daily_metrics").fetchone()[0], 5000)
             finally:
                 conn.close()
@@ -494,6 +506,127 @@ class TestDbAndCollector(unittest.TestCase):
                 self.assertEqual(row["hrv_baseline_low"], 54.0)
                 self.assertEqual(row["hrv_baseline_upper"], 72.0)
                 self.assertEqual(row["hrv_5min_high"], 88.0)
+            finally:
+                conn.close()
+
+    def test_phase1_tdee_wear_sleep_factors_and_bb_events_reparse(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_summaries",
+                    "2026-12-21..2026-12-21",
+                    {
+                        "data": [
+                            {
+                                "calendarDate": "2026-12-21",
+                                "calories": {"burnedActive": 520, "burnedResting": 1800, "burnedTotal": 2320},
+                                "wellnessChronology": {"totalDurationInMillis": 32 * 3600000},
+                            }
+                        ]
+                    },
+                    "2026-12-21T15:00:00Z",
+                )
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_sleep_summaries",
+                    "2026-12-21..2026-12-21",
+                    [
+                        {
+                            "calendarDate": "2026-12-21",
+                            "sleepNeed": {
+                                "actual": 510,
+                                "baseline": 480,
+                                "feedback": "INCREASED",
+                                "hrvAdjustment": "INCREASING",
+                                "sleepHistoryAdjustment": "INCREASING_LOW_QUALITY",
+                                "trainingFeedback": "NO_CHANGE",
+                                "napAdjustment": "NO_CHANGE",
+                            },
+                            "sleepScores": {
+                                "deepPercentage": {"qualifierKey": "FAIR"},
+                                "remPercentage": {"qualifierKey": "POOR"},
+                                "stress": {"qualifierKey": "GOOD"},
+                                "awakeCount": {"qualifierKey": "EXCELLENT"},
+                                "totalDuration": {"qualifierKey": "EXCELLENT"},
+                            },
+                        }
+                    ],
+                    "2026-12-21T15:00:00Z",
+                )
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_body_battery",
+                    "2026-12-21..2026-12-21",
+                    [
+                        {
+                            "date": "2026-12-21",
+                            "charged": 55,
+                            "drained": 42,
+                            "bodyBatteryActivityEvent": [
+                                {
+                                    "eventType": "SLEEP",
+                                    "bodyBatteryImpact": 48,
+                                    "durationInMilliseconds": 25200000,
+                                    "shortFeedback": "NONE",
+                                    "deviceId": 123456789,
+                                },
+                                {
+                                    "eventType": "ACTIVITY",
+                                    "bodyBatteryImpact": -12,
+                                    "durationInMilliseconds": 3600000,
+                                    "shortFeedback": "EASY_AEROBIC_BASE",
+                                    "deviceId": 123456789,
+                                },
+                            ],
+                        }
+                    ],
+                    "2026-12-21T15:00:00Z",
+                )
+                conn.commit()
+
+                counts = reparse_all_from_raw(conn)
+                self.assertEqual(counts["daily_body_battery"], 1)
+                # Idempotent second pass preserves everything.
+                reparse_all_from_raw(conn)
+
+                # Partial later summary must not clobber existing total_kcal / wear_hours.
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_summaries",
+                    "2026-12-21..2026-12-21-partial",
+                    {"data": [{"calendarDate": "2026-12-21", "calories": {"burnedActive": 530}}]},
+                    "2026-12-21T16:00:00Z",
+                )
+                conn.commit()
+                reparse_all_from_raw(conn)
+
+                row = conn.execute("SELECT * FROM daily_metrics WHERE date_iso = '2026-12-21'").fetchone()
+                self.assertEqual(row["total_kcal"], 2320.0)
+                self.assertEqual(row["resting_kcal"], 1800.0)
+                self.assertEqual(row["wear_hours"], 24.0)  # clamped from 32h
+                self.assertEqual(row["active_kcal"], 530.0)
+
+                need_factors = json.loads(row["sleep_need_factors_json"])
+                self.assertEqual(need_factors["baseline_min"], 480)
+                self.assertEqual(need_factors["hrv_adjustment"], "INCREASING")
+                self.assertEqual(need_factors["sleep_history_adjustment"], "INCREASING_LOW_QUALITY")
+
+                qualifiers = json.loads(row["sleep_score_qualifiers_json"])
+                self.assertEqual(qualifiers["rem"], "POOR")
+                self.assertEqual(qualifiers["deep"], "FAIR")
+                self.assertEqual(qualifiers["stress"], "GOOD")
+
+                self.assertNotIn("deviceId", row["bb_events_json"])
+                bb_events = json.loads(row["bb_events_json"])
+                self.assertEqual(len(bb_events), 2)
+                self.assertEqual(bb_events[0], {"type": "SLEEP", "impact": 48, "duration_min": 420, "feedback": "NONE"})
+                self.assertEqual(bb_events[1]["impact"], -12)
+                self.assertEqual(bb_events[1]["duration_min"], 60)
             finally:
                 conn.close()
 

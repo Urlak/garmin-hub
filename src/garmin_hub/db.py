@@ -61,6 +61,15 @@ DAILY_METRIC_COLUMNS = (
     "hrv_baseline_low",
     "hrv_baseline_upper",
     "hrv_5min_high",
+    "total_kcal",
+    "resting_kcal",
+    "wear_hours",
+    "sleep_need_factors_json",
+    "sleep_score_qualifiers_json",
+    "bb_events_json",
+    "hr_dip_pct",
+    "hr_nadir_ts",
+    "hr_nadir_offset_pct",
 )
 
 DAILY_METRIC_MIGRATIONS = (
@@ -85,6 +94,15 @@ DAILY_METRIC_MIGRATIONS = (
     ("hrv_baseline_low", "REAL"),
     ("hrv_baseline_upper", "REAL"),
     ("hrv_5min_high", "REAL"),
+    ("total_kcal", "REAL"),
+    ("resting_kcal", "REAL"),
+    ("wear_hours", "REAL"),
+    ("sleep_need_factors_json", "TEXT"),
+    ("sleep_score_qualifiers_json", "TEXT"),
+    ("bb_events_json", "TEXT"),
+    ("hr_dip_pct", "REAL"),
+    ("hr_nadir_ts", "INTEGER"),
+    ("hr_nadir_offset_pct", "REAL"),
 )
 
 VO2_MAX_COLUMNS = (
@@ -172,6 +190,15 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
     hrv_baseline_low REAL,
     hrv_baseline_upper REAL,
     hrv_5min_high REAL,
+    total_kcal REAL,
+    resting_kcal REAL,
+    wear_hours REAL,
+    sleep_need_factors_json TEXT,
+    sleep_score_qualifiers_json TEXT,
+    bb_events_json TEXT,
+    hr_dip_pct REAL,
+    hr_nadir_ts INTEGER,
+    hr_nadir_offset_pct REAL,
     updated_at TEXT NOT NULL
 );
 

@@ -324,6 +324,98 @@ def _extract_weight_goal_kg(payload: Any) -> float | None:
     return None
 
 
+_SLEEP_NEED_FACTOR_MAP = (
+    ("baseline", "baseline_min"),
+    ("feedback", "feedback"),
+    ("hrvAdjustment", "hrv_adjustment"),
+    ("sleepHistoryAdjustment", "sleep_history_adjustment"),
+    ("trainingFeedback", "training_feedback"),
+    ("napAdjustment", "nap_adjustment"),
+)
+
+_SLEEP_SCORE_QUALIFIER_MAP = (
+    ("deepPercentage", "deep"),
+    ("remPercentage", "rem"),
+    ("lightPercentage", "light"),
+    ("stress", "stress"),
+    ("restlessness", "restlessness"),
+    ("awakeCount", "awake_count"),
+    ("totalDuration", "duration"),
+)
+
+
+def _compact_json(obj: Any) -> str | None:
+    if not obj:
+        return None
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _parse_sleep_need_factors(item: Mapping[str, Any]) -> str | None:
+    raw_need = item.get("sleepNeed")
+    if not isinstance(raw_need, Mapping):
+        return None
+    out: dict[str, Any] = {}
+    for src_key, dst_key in _SLEEP_NEED_FACTOR_MAP:
+        val = raw_need.get(src_key)
+        if dst_key == "baseline_min":
+            parsed = _as_int(val)
+            if parsed is not None:
+                out[dst_key] = parsed
+        elif isinstance(val, str) and val.strip():
+            out[dst_key] = val.strip().upper()
+    return _compact_json(out)
+
+
+def _parse_sleep_score_qualifiers(item: Mapping[str, Any]) -> str | None:
+    scores = item.get("sleepScores")
+    if not isinstance(scores, Mapping):
+        return None
+    out: dict[str, str] = {}
+    for src_key, dst_key in _SLEEP_SCORE_QUALIFIER_MAP:
+        block = scores.get(src_key)
+        if not isinstance(block, Mapping):
+            continue
+        qual = block.get("qualifierKey")
+        if isinstance(qual, str) and qual.strip():
+            out[dst_key] = qual.strip().upper()
+    return _compact_json(out)
+
+
+def _parse_body_battery_events(item: Mapping[str, Any]) -> str | None:
+    raw_events = item.get("bodyBatteryActivityEvent")
+    if not isinstance(raw_events, list):
+        raw_events = _nested_get(item, "bodyBattery", "activityEvents")
+    if not isinstance(raw_events, list):
+        return None
+    events: list[dict[str, Any]] = []
+    for ev in raw_events:
+        if not isinstance(ev, Mapping):
+            continue
+        ev_type = ev.get("eventType")
+        impact = _as_int(ev.get("bodyBatteryImpact"))
+        dur_ms = _as_float(_first_not_none(ev.get("durationInMilliseconds"), ev.get("durationInMillis")))
+        feedback = ev.get("shortFeedback")
+        if not isinstance(ev_type, str) or not ev_type.strip():
+            continue
+        entry: dict[str, Any] = {"type": ev_type.strip().upper()}
+        if impact is not None:
+            entry["impact"] = impact
+        if dur_ms is not None and dur_ms >= 0:
+            entry["duration_min"] = int(round(dur_ms / 60000.0))
+        if isinstance(feedback, str) and feedback.strip():
+            entry["feedback"] = feedback.strip().upper()
+        events.append(entry)
+    return _compact_json(events)
+
+
+def _parse_wear_hours(item: Mapping[str, Any]) -> float | None:
+    raw_ms = _as_float(_nested_get(item, "wellnessChronology", "totalDurationInMillis"))
+    if raw_ms is None or raw_ms <= 0:
+        return None
+    hours = max(0.0, min(24.0, raw_ms / 3_600_000.0))
+    return round(hours, 2)
+
+
 def _parse_sleep_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
     sleep_score = _as_int(_nested_get(item, "sleepScores", "overall", "value"))
     if sleep_score is None:
@@ -348,6 +440,8 @@ def _parse_sleep_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
         "sleep_awake_count": _as_int(item.get("awakeCount")),
         "sleep_nap_seconds": _as_int(item.get("napTimeSeconds")),
         "breathing_disruption": disruption.strip() if isinstance(disruption, str) and disruption.strip() else None,
+        "sleep_need_factors_json": _parse_sleep_need_factors(item),
+        "sleep_score_qualifiers_json": _parse_sleep_score_qualifiers(item),
     }
 
 
@@ -391,6 +485,9 @@ def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
         "active_kcal": _as_float(
             _first_not_none(_nested_get(item, "calories", "burnedActive"), item.get("activeKilocalories"))
         ),
+        "total_kcal": _as_float(_nested_get(item, "calories", "burnedTotal")),
+        "resting_kcal": _as_float(_nested_get(item, "calories", "burnedResting")),
+        "wear_hours": _parse_wear_hours(item),
         "resting_hr": _as_int(
             _first_not_none(_nested_get(item, "heartRate", "restingValue"), item.get("restingHeartRate"))
         ),
@@ -435,6 +532,7 @@ def _parse_daily_summary_fields(item: Mapping[str, Any]) -> dict[str, Any]:
         "intensity_moderate_min": _as_int(_nested_get(item, "intensityMinutes", "moderate")),
         "intensity_vigorous_min": _as_int(_nested_get(item, "intensityMinutes", "vigorous")),
         "intensity_goal_min": _as_int(_nested_get(item, "intensityMinutes", "goal")),
+        "bb_events_json": _parse_body_battery_events(item),
     }
 
 
@@ -460,19 +558,25 @@ def reparse_daily_summaries_from_raw(conn: sqlite3.Connection) -> int:
 
 
 def reparse_all_from_raw(conn: sqlite3.Connection) -> dict[str, int]:
-    """Re-apply daily, sleep, and HRV summary normalization over stored raw_snapshots offline."""
-    counts = {"daily_summaries": 0, "daily_sleep_summaries": 0, "daily_hrv_summaries": 0}
+    """Re-apply daily, body battery, sleep, and HRV summary normalization over stored raw_snapshots offline."""
+    counts = {
+        "daily_summaries": 0,
+        "daily_body_battery": 0,
+        "daily_sleep_summaries": 0,
+        "daily_hrv_summaries": 0,
+    }
     rows = conn.execute(
         """
         SELECT endpoint, fetched_at, payload_json
         FROM raw_snapshots
-        WHERE endpoint IN ('daily_summaries', 'daily_sleep_summaries', 'daily_hrv_summaries')
+        WHERE endpoint IN ('daily_summaries', 'daily_body_battery', 'daily_sleep_summaries', 'daily_hrv_summaries')
         ORDER BY fetched_at ASC,
             CASE endpoint
                 WHEN 'daily_summaries' THEN 1
-                WHEN 'daily_sleep_summaries' THEN 2
-                WHEN 'daily_hrv_summaries' THEN 3
-                ELSE 4
+                WHEN 'daily_body_battery' THEN 2
+                WHEN 'daily_sleep_summaries' THEN 3
+                WHEN 'daily_hrv_summaries' THEN 4
+                ELSE 5
             END ASC
         """
     ).fetchall()
@@ -490,6 +594,26 @@ def reparse_all_from_raw(conn: sqlite3.Connection) -> dict[str, int]:
                     continue
                 upsert_daily_metric(conn, day, _parse_daily_summary_fields(item), fetched_at)
                 counts["daily_summaries"] += 1
+        elif endpoint == "daily_body_battery":
+            for item in _extract_list(payload, "data"):
+                day = item.get("date") or item.get("calendarDate")
+                if not isinstance(day, str):
+                    continue
+                bb_high, bb_low, bb_latest = _extract_body_battery_levels(item)
+                upsert_daily_metric(
+                    conn,
+                    day,
+                    {
+                        "body_battery_high": bb_high,
+                        "body_battery_low": bb_low,
+                        "body_battery_latest": bb_latest,
+                        "body_battery_charged": _as_int(item.get("charged")),
+                        "body_battery_drained": _as_int(item.get("drained")),
+                        "bb_events_json": _parse_body_battery_events(item),
+                    },
+                    fetched_at,
+                )
+                counts["daily_body_battery"] += 1
         elif endpoint == "daily_sleep_summaries":
             for item in _extract_list(payload, "data"):
                 day = item.get("calendarDate")
@@ -642,6 +766,7 @@ def sync_window(
                     "body_battery_latest": bb_latest,
                     "body_battery_charged": _as_int(item.get("charged")),
                     "body_battery_drained": _as_int(item.get("drained")),
+                    "bb_events_json": _parse_body_battery_events(item),
                 },
                 fetched_at,
             )
