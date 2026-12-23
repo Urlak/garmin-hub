@@ -1350,19 +1350,113 @@ def _row_sleep_efficiency(row: Mapping[str, Any]) -> float | None:
     return round(max(0.0, min(100.0, (sleep_sec / in_bed) * 100.0)), 1)
 
 
+def _parse_json_field(value: Any) -> Any | None:
+    if value is None:
+        return None
+    if isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return json.loads(value)
+        except (TypeError, json.JSONDecodeError):
+            return None
+    return None
+
+
+def _extract_sleep_need_drivers(raw_factors: Any) -> tuple[list[str], str | None]:
+    parsed = _parse_json_field(raw_factors)
+    if not isinstance(parsed, Mapping):
+        return [], None
+    feedback = parsed.get("feedback")
+    feedback_str = str(feedback).strip().upper() if isinstance(feedback, str) and feedback.strip() else None
+    drivers: list[str] = []
+    hrv_adj = str(parsed.get("hrv_adjustment") or "").upper()
+    if hrv_adj in {"INCREASING", "INCREASED"}:
+        drivers.append("hrv_dip")
+    hist_adj = str(parsed.get("sleep_history_adjustment") or "").upper()
+    if hist_adj == "INCREASING_LOW_QUALITY":
+        drivers.append("sleep_low_quality")
+    elif hist_adj in {"INCREASING", "INCREASED"}:
+        drivers.append("sleep_history_debt")
+    train_adj = str(parsed.get("training_feedback") or "").upper()
+    if train_adj and train_adj not in {"NO_CHANGE", "NO_DATA", "NONE"}:
+        drivers.append("training_load")
+    nap_adj = str(parsed.get("nap_adjustment") or "").upper()
+    if nap_adj in {"DECREASING", "DECREASED"}:
+        drivers.append("nap_credit")
+    return drivers, feedback_str
+
+
+def _extract_sleep_qualifiers(raw_qualifiers: Any) -> tuple[dict[str, str], list[str]]:
+    parsed = _parse_json_field(raw_qualifiers)
+    if not isinstance(parsed, Mapping):
+        return {}, []
+    qualifiers: dict[str, str] = {}
+    for key, val in parsed.items():
+        if isinstance(val, str) and val.strip():
+            qualifiers[str(key)] = val.strip().upper()
+    poor = [k for k, v in qualifiers.items() if v == "POOR"]
+    fair = [k for k, v in qualifiers.items() if v == "FAIR"]
+    return qualifiers, poor + fair
+
+
+def _compute_bb_drivers_7d(rows_7d: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    by_type: dict[str, dict[str, Any]] = {}
+    days_counted = 0
+    for row in rows_7d:
+        events = _parse_json_field(row.get("bb_events_json"))
+        if not isinstance(events, list) or not events:
+            continue
+        days_counted += 1
+        for ev in events:
+            if not isinstance(ev, Mapping):
+                continue
+            ev_type = str(ev.get("type") or "").strip().upper()
+            impact = _as_float(ev.get("impact"))
+            if not ev_type or impact is None:
+                continue
+            bucket = by_type.setdefault(ev_type, {"count": 0, "total_impact": 0.0})
+            bucket["count"] += 1
+            bucket["total_impact"] += impact
+    if not by_type:
+        return None
+    summary: dict[str, dict[str, Any]] = {}
+    for ev_type, stats in sorted(by_type.items(), key=lambda kv: abs(kv[1]["total_impact"]), reverse=True):
+        cnt = int(stats["count"])
+        total = int(round(stats["total_impact"]))
+        summary[ev_type] = {
+            "count": cnt,
+            "total_impact": total,
+            "avg_impact": round(stats["total_impact"] / cnt, 1),
+        }
+    return {"by_type": summary, "days_counted": days_counted}
+
+
 def compute_sleep_intelligence(
     daily_rows: Sequence[Mapping[str, Any]],
     *,
     today: dt.date,
 ) -> dict[str, Any]:
-    """Derive 7d sleep debt vs Garmin sleepNeed, efficiency, social jetlag, and verdict."""
+    """Derive 7d sleep debt vs Garmin sleepNeed, efficiency, social jetlag, drivers, and late-sync fallback."""
     core_rows = sorted(
         (r for r in daily_rows if has_core_daily_metrics(r) and _parse_date(r.get("date_iso")) is not None),
         key=lambda r: str(r["date_iso"]),
     )
     rows_7d = _filter_window(core_rows, today=today, days=7)
     rows_28d = _filter_window(core_rows, today=today, days=28)
-    latest = core_rows[-1] if core_rows else {}
+
+    # Graceful fallback on late sync: if latest day has no sleep yet, use the newest row with sleep.
+    latest_core = core_rows[-1] if core_rows else {}
+    rows_with_sleep = [r for r in core_rows if r.get("sleep_seconds") is not None]
+    if latest_core.get("sleep_seconds") is not None:
+        latest = latest_core
+    elif rows_with_sleep:
+        latest = rows_with_sleep[-1]
+    else:
+        latest = latest_core
+
+    as_of_date = str(latest["date_iso"]) if latest.get("date_iso") else None
+    is_stale_sleep = bool(rows_with_sleep and as_of_date is not None and as_of_date != today.isoformat())
 
     debt_deltas: list[float] = []
     for row in rows_7d:
@@ -1412,9 +1506,13 @@ def compute_sleep_intelligence(
         verdict = "Solid"
 
     sleep_debt_nights = round(sleep_debt_7d_min / 480.0, 1) if sleep_debt_7d_min is not None else None
+    sleep_need_drivers, sleep_need_feedback = _extract_sleep_need_drivers(latest.get("sleep_need_factors_json"))
+    qualifiers, weak_components = _extract_sleep_qualifiers(latest.get("sleep_score_qualifiers_json"))
 
     return {
         "verdict": verdict,
+        "as_of_date": as_of_date,
+        "is_stale_sleep": is_stale_sleep,
         "sleep_debt_7d_min": sleep_debt_7d_min,
         "sleep_debt_nights": sleep_debt_nights,
         "nights_counted_7d": len(debt_deltas),
@@ -1423,6 +1521,10 @@ def compute_sleep_intelligence(
         "social_jetlag_min": social_jetlag_min,
         "sleep_need_min": int(round(v)) if (v := _as_float(latest.get("sleep_need_min"))) is not None else None,
         "next_sleep_need_min": int(round(v)) if (v := _as_float(latest.get("next_sleep_need_min"))) is not None else None,
+        "sleep_need_feedback": sleep_need_feedback,
+        "sleep_need_drivers": sleep_need_drivers,
+        "qualifiers": qualifiers,
+        "weak_components": weak_components,
         "nap_min": int(round(nap_sec / 60.0)) if (nap_sec is not None and nap_sec > 0) else 0,
         "awake_count": int(round(awake_cnt)) if awake_cnt is not None else None,
         "sleep_avg_hr": _as_float(latest.get("sleep_avg_hr")),
@@ -1461,7 +1563,7 @@ def compute_weight_analytics(
     goal_kg: float | None = None,
     alpha: float = 0.25,
 ) -> dict[str, Any] | None:
-    """Extend latest weight with optional target goal, EMA smoothing, progress %, and weekly rate (kg/wk)."""
+    """Extend latest weight with goal, EMA, weekly rate, completed-day TDEE, implied kcal delta, and ETA."""
     base = select_latest_weight(daily_rows, today=today)
     if base is None:
         return None
@@ -1481,12 +1583,40 @@ def compute_weight_analytics(
     latest_day, latest_ema = ema_series[-1]
 
     weekly_rate_kg: float | None = None
+    span_days = 0
     if len(ema_series) >= 2:
         ref_candidates = [(d, e) for d, e in ema_series[:-1] if 7 <= (latest_day - d).days <= 35]
         ref_day, ref_ema = ref_candidates[0] if ref_candidates else ema_series[0]
         span_days = (latest_day - ref_day).days
         if span_days >= 3:
             weekly_rate_kg = round(((latest_ema - ref_ema) / span_days) * 7.0, 2)
+
+    # Completed days only (exclude incomplete `today`, low-kcal partial syncs, and <16h wear days).
+    start_7d = today - dt.timedelta(days=7)
+    start_28d = today - dt.timedelta(days=28)
+    tdee_7d_vals: list[float] = []
+    tdee_28d_vals: list[float] = []
+    for row in daily_rows:
+        day = _parse_date(row.get("date_iso"))
+        if day is None or day >= today:
+            continue
+        kcal = _as_float(row.get("total_kcal"))
+        wear = _as_float(row.get("wear_hours"))
+        if kcal is None or kcal < 1000.0:
+            continue
+        if wear is not None and wear < 16.0:
+            continue
+        if day >= start_28d:
+            tdee_28d_vals.append(kcal)
+        if day >= start_7d:
+            tdee_7d_vals.append(kcal)
+
+    tdee_7d_median = int(round(statistics.median(tdee_7d_vals))) if tdee_7d_vals else None
+    tdee_28d_median = int(round(statistics.median(tdee_28d_vals))) if tdee_28d_vals else None
+
+    implied_daily_kcal_delta: int | None = None
+    if weekly_rate_kg is not None and len(readings) >= 3 and span_days >= 7:
+        implied_daily_kcal_delta = int(round((weekly_rate_kg * 7700.0) / 7.0))
 
     start_day, start_kg_raw = readings[0]
     start_kg = round(start_kg_raw, 2)
@@ -1495,6 +1625,30 @@ def compute_weight_analytics(
     progress_pct: float | None = None
     if clean_goal is not None and abs(start_kg - clean_goal) >= 0.1:
         progress_pct = round(max(0.0, min(100.0, ((start_kg - base["value"]) / (start_kg - clean_goal)) * 100.0)), 1)
+
+    eta_days: int | None = None
+    eta_date: str | None = None
+    eta_status: str | None = None
+    if clean_goal is not None and to_goal_kg is not None:
+        if abs(to_goal_kg) <= 0.2:
+            eta_status = "reached"
+            eta_days = 0
+            eta_date = today.isoformat()
+        elif weekly_rate_kg is None or len(readings) < 3:
+            eta_status = "insufficient_data"
+        elif abs(weekly_rate_kg) < 0.05:
+            eta_status = "stalled"
+        elif (to_goal_kg > 0 and weekly_rate_kg > 0) or (to_goal_kg < 0 and weekly_rate_kg < 0):
+            eta_status = "moving_away"
+        else:
+            raw_eta_days = int(round((abs(to_goal_kg) / abs(weekly_rate_kg)) * 7.0))
+            if raw_eta_days <= 1825:
+                eta_days = raw_eta_days
+                eta_date = (today + dt.timedelta(days=raw_eta_days)).isoformat()
+                eta_status = "on_track"
+            else:
+                eta_status = "stalled"
+
     return {
         **base,
         "goal_kg": clean_goal,
@@ -1504,6 +1658,13 @@ def compute_weight_analytics(
         "progress_pct": progress_pct,
         "ema_kg": round(latest_ema, 2),
         "weekly_rate_kg": weekly_rate_kg,
+        "tdee_7d_median": tdee_7d_median,
+        "tdee_28d_median": tdee_28d_median,
+        "tdee_days_7d": len(tdee_7d_vals),
+        "implied_daily_kcal_delta": implied_daily_kcal_delta,
+        "eta_days": eta_days,
+        "eta_date": eta_date,
+        "eta_status": eta_status,
     }
 
 
@@ -1742,6 +1903,11 @@ def compute_cardio_and_load(
         elif sl_s is not None:
             break
 
+    completed_rows_7d = [
+        r for r in rows_7d if (d := _parse_date(r.get("date_iso"))) is not None and d < today
+    ]
+    bb_drivers_7d = _compute_bb_drivers_7d(completed_rows_7d or rows_7d)
+
     return {
         "cardio_efficiency": cardio_eff,
         "zone_mix_30d": zone_mix_30d,
@@ -1750,4 +1916,5 @@ def compute_cardio_and_load(
         "weekly_intensity": weekly_intensity,
         "streaks": {"step_goal_days": step_streak, "sleep_goal_days": sleep_streak},
         "stress_balance_7d": stress_balance_7d,
+        "bb_drivers_7d": bb_drivers_7d,
     }

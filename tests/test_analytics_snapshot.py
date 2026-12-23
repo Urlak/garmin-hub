@@ -777,6 +777,96 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
             },
         )
 
+    def test_phase3_tdee_weight_eta_sleep_fallback_and_bb_drivers(self) -> None:
+        today = dt.date(2026, 12, 23)
+
+        # Partial `today` (wear_hours=6, total_kcal=800) must be excluded from TDEE median.
+        rows = []
+        for off in range(14, -1, -1):
+            day = today - dt.timedelta(days=off)
+            is_today = off == 0
+            rows.append(
+                {
+                    "date_iso": day.isoformat(),
+                    "steps": 8000,
+                    "weight_kg": 80.0 - (14 - off) * 0.08 if off % 3 == 0 else None,
+                    "total_kcal": 800.0 if is_today else 2400.0,
+                    "wear_hours": 6.0 if is_today else 22.0,
+                    "sleep_seconds": None if is_today else 25200,
+                    "sleep_score": None if is_today else 72,
+                    "sleep_need_min": None if is_today else 480,
+                    "sleep_need_factors_json": None
+                    if is_today
+                    else json.dumps(
+                        {
+                            "feedback": "INCREASED",
+                            "hrv_adjustment": "INCREASING",
+                            "sleep_history_adjustment": "INCREASING_LOW_QUALITY",
+                            "training_feedback": "NO_CHANGE",
+                            "nap_adjustment": "NO_CHANGE",
+                        }
+                    ),
+                    "sleep_score_qualifiers_json": None
+                    if is_today
+                    else json.dumps({"rem": "POOR", "deep": "FAIR", "stress": "EXCELLENT"}),
+                    "bb_events_json": json.dumps(
+                        [
+                            {"type": "SLEEP", "impact": 50, "duration_min": 420, "feedback": "NONE"},
+                            {"type": "ACTIVITY", "impact": -15, "duration_min": 45, "feedback": "EASY_AEROBIC_BASE"},
+                        ]
+                    ),
+                }
+            )
+
+        w_on_track = compute_weight_analytics(rows, today=today, goal_kg=75.0)
+        assert w_on_track is not None
+        self.assertEqual(w_on_track["tdee_7d_median"], 2400)
+        self.assertEqual(w_on_track["tdee_days_7d"], 7)
+        self.assertIsNotNone(w_on_track["implied_daily_kcal_delta"])
+        self.assertLess(w_on_track["implied_daily_kcal_delta"], 0)
+        self.assertEqual(w_on_track["eta_status"], "on_track")
+        self.assertGreater(w_on_track["eta_days"], 0)
+        self.assertIsNotNone(w_on_track["eta_date"])
+
+        # Reached, stalled, moving_away, and insufficient_data ETA states
+        w_reached = compute_weight_analytics(rows, today=today, goal_kg=w_on_track["value"])
+        assert w_reached is not None
+        self.assertEqual(w_reached["eta_status"], "reached")
+        self.assertEqual(w_reached["eta_days"], 0)
+
+        w_away = compute_weight_analytics(rows, today=today, goal_kg=85.0)
+        assert w_away is not None
+        self.assertEqual(w_away["eta_status"], "moving_away")
+        self.assertIsNone(w_away["eta_days"])
+
+        flat_rows = [
+            {"date_iso": (today - dt.timedelta(days=off)).isoformat(), "weight_kg": 80.0}
+            for off in (14, 7, 0)
+        ]
+        w_stalled = compute_weight_analytics(flat_rows, today=today, goal_kg=75.0)
+        assert w_stalled is not None
+        self.assertEqual(w_stalled["eta_status"], "stalled")
+
+        w_insuff = compute_weight_analytics(flat_rows[:2], today=today, goal_kg=75.0)
+        assert w_insuff is not None
+        self.assertEqual(w_insuff["eta_status"], "insufficient_data")
+
+        # Late-sync sleep fallback: today has no sleep -> falls back to yesterday with is_stale_sleep=True
+        si = compute_sleep_intelligence(rows, today=today)
+        self.assertTrue(si["is_stale_sleep"])
+        self.assertEqual(si["as_of_date"], (today - dt.timedelta(days=1)).isoformat())
+        self.assertEqual(si["sleep_need_feedback"], "INCREASED")
+        self.assertEqual(si["sleep_need_drivers"], ["hrv_dip", "sleep_low_quality"])
+        self.assertEqual(si["weak_components"], ["rem", "deep"])
+
+        # Body battery drivers summary across 7 completed days (today excluded)
+        cl = compute_cardio_and_load(rows, [], today=today)
+        bb = cl["bb_drivers_7d"]
+        self.assertIsNotNone(bb)
+        self.assertEqual(bb["days_counted"], 6)
+        self.assertEqual(bb["by_type"]["SLEEP"]["total_impact"], 300)
+        self.assertEqual(bb["by_type"]["ACTIVITY"]["total_impact"], -90)
+
 
 if __name__ == "__main__":
     unittest.main()
