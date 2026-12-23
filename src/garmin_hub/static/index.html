@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=15" />
+  <link rel="stylesheet" href="/static/app.css?v=16" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=16" defer></script>
+  <script src="/static/app.js?v=17" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -583,7 +583,7 @@
               </div>
               <div class="signal-value-row tabular-nums">
                 <span class="signal-value" x-text="sig.value"></span>
-                <span class="meta-label" x-text="'Normal: ' + sig.baseline"></span>
+                <span class="meta-label" x-text="signalBaselinePrefix(sig) + sig.baseline"></span>
               </div>
               <div class="meta-label" x-text="sig.note"></div>
               <div class="help-box" x-show="openSignalHelp[sig.key]" x-text="signalHelpText(sig.key)"></div>
@@ -592,7 +592,7 @@
         </div>
         <div class="vitals-stress-row tabular-nums" x-show="highStressLabel() !== '—'">
           <span class="meta-label">Daytime stress balance (7d)</span>
-          <span class="stat-val" x-text="'High stress ' + highStressLabel() + (restStressSubline() ? ' · ' + restStressSubline() : '')"></span>
+          <span class="stat-val" x-text="'High stress: ' + highStressLabel() + (restStressSubline() ? ' · ' + restStressSubline() : '')"></span>
         </div>
       </article>
 
@@ -688,7 +688,9 @@
             <div class="fit-age-track" aria-hidden="true">
               <div class="fit-age-fill" :style="{ width: (fitnessAgeScale() ? fitnessAgeScale().markerPct : 0) + '%' }"></div>
               <div class="fit-age-marker" :style="{ left: (fitnessAgeScale() ? fitnessAgeScale().markerPct : 0) + '%' }">
-                <span class="fit-age-marker-label" :style="{ color: fitnessAgeScale() ? fitnessAgeScale().deltaColor : 'var(--text)' }"
+                <span class="fit-age-marker-label"
+                      :class="fitnessAgeScale() && fitnessAgeScale().markerPct < 18 ? 'is-left' : (fitnessAgeScale() && fitnessAgeScale().markerPct > 82 ? 'is-right' : '')"
+                      :style="{ color: fitnessAgeScale() ? fitnessAgeScale().deltaColor : 'var(--text)' }"
                       x-text="fitnessAgeScale() ? (fitnessAgeScale().currentAge + ' (' + fitnessAgeScale().deltaLabel + ')') : ''"></span>
               </div>
             </div>
@@ -713,12 +715,28 @@
                       <span class="meta-label" x-text="bar.label"></span>
                       <strong x-text="bar.text"></strong>
                     </div>
-                    <div class="lever-progress-track">
-                      <div class="lever-progress-fill" :style="{ width: bar.pct + '%' }"></div>
-                    </div>
+                    <template x-if="bar.kind === 'range'">
+                      <div>
+                        <div class="bmi-range-track" role="img" :aria-label="'BMI ' + bar.text">
+                          <div class="bmi-range-target" :style="{ left: bar.targetPct + '%' }" title="Garmin target"></div>
+                          <div class="bmi-range-dot" :style="{ left: bar.currentPct + '%' }" title="Current BMI"></div>
+                        </div>
+                        <div class="meter-ends meta-label tabular-nums" style="margin-top:4px;">
+                          <span x-text="bar.rangeMin"></span>
+                          <span style="color:var(--success);">target</span>
+                          <span x-text="bar.rangeMax"></span>
+                        </div>
+                      </div>
+                    </template>
+                    <template x-if="bar.kind !== 'range'">
+                      <div class="lever-progress-track">
+                        <div class="lever-progress-fill" :style="{ width: bar.pct + '%' }"></div>
+                      </div>
+                    </template>
                   </div>
                 </template>
               </div>
+              <div class="meta-label" style="font-size:11.5px;margin-top:auto;" x-show="card.note" x-text="card.note"></div>
             </div>
           </template>
         </div>
@@ -770,7 +788,7 @@
           <div>
             <div class="meta-label">Intensity min (7d)</div>
             <div class="stat-val" x-text="weeklyIntensityLabel()"></div>
-            <div class="meta-label" style="font-size:11.5px;">all movement · vig ×2</div>
+            <div class="meta-label" style="font-size:11.5px;">all movement · vigorous ×2</div>
           </div>
         </div>
       </article>

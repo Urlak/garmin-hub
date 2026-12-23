@@ -1340,12 +1340,18 @@ function garminHub() {
           id: 'vo2',
           label: 'VO2 max',
           value: vo2 && vo2.value !== null ? vo2.value.toFixed(1) : '—',
-          delta: vo2 && vo2.recorded_date
-            ? (vo2.days_ago === 0 && vo2.fitness_age
-                ? `Fit age ${Math.round(vo2.fitness_age)}`
-                : `${vo2.days_ago}d ago${vo2.fitness_age ? ' · Fit age ' + Math.round(vo2.fitness_age) : ''}`)
-            : 'No readings',
-          tone: 'var(--text-muted)',
+          delta: (() => {
+            if (!vo2 || !vo2.recorded_date) return 'No readings';
+            const parts = [];
+            if (vo2.category) parts.push(vo2.category);
+            if (vo2.days_ago > 0 || (!vo2.category && !vo2.fitness_age)) parts.push(`${vo2.days_ago}d ago`);
+            if (vo2.fitness_age && !vo2.category) parts.push(`Fit age ${Math.round(vo2.fitness_age)}`);
+            else if (vo2.fitness_age && vo2.days_ago === 0) parts.push(`Fit age ${Math.round(vo2.fitness_age)}`);
+            return parts.join(' · ') || 'No readings';
+          })(),
+          tone: vo2 && vo2.category && (vo2.category === 'Good' || vo2.category === 'Excellent' || vo2.category === 'Superior')
+            ? 'var(--success)'
+            : 'var(--text-muted)',
           color: 'var(--c-vo2)',
           sparkline: this.buildSparklinePoints(vo2Hist.map((r) => r.value)),
           sparklineCaption: vo2Hist.length >= 2 ? 'Recent trend' : '',
@@ -1685,7 +1691,9 @@ function garminHub() {
           return {
             title: 'VO2 max',
             latest: vo2 && vo2.value !== null ? vo2.value.toFixed(1) : '—',
-            badge: vo2 && vo2.recorded_date ? `Updated ${vo2.days_ago}d ago` : 'Sparse readings',
+            badge: vo2 && vo2.category
+              ? vo2.category
+              : (vo2 && vo2.recorded_date ? `Updated ${vo2.days_ago}d ago` : 'Sparse readings'),
             badgeColor: 'var(--c-vo2)',
             type: 'line',
             colorVar: '--c-vo2',
@@ -2339,9 +2347,13 @@ function garminHub() {
         respiration: 'Breathing Rate',
         spo2_breathing: 'Overnight Oxygen (SpO2)',
         sleep_stress: 'Overnight Stress',
-        hr_dip: 'Overnight HR Drop',
+        hr_dip: 'Sleep HR Dip (vs day)',
       };
       return map[sig.key] || sig.label || sig.key;
+    },
+
+    signalBaselinePrefix(sig) {
+      return sig && sig.baseline_kind === 'avg' ? '28d avg: ' : 'Normal: ';
     },
 
     signalBadgeLabel(sig) {
@@ -2443,25 +2455,44 @@ function garminHub() {
         usedKeys.add('bmi');
         const curBmi = bmi.value !== null && bmi.value !== undefined ? Number(bmi.value) : null;
         const tgtBmi = Number(bmi.target_value);
-        const pct = curBmi && curBmi > tgtBmi
-          ? Math.max(6, Math.min(100, Math.round((tgtBmi / curBmi) * 100)))
-          : 100;
+        const rangeMin = 18;
+        const rangeMax = Math.max(30, curBmi !== null ? Math.ceil(curBmi + 2) : 30);
+        const rangeSpan = Math.max(1, rangeMax - rangeMin);
+        const currentPct = curBmi !== null
+          ? Math.max(0, Math.min(100, Math.round(((curBmi - rangeMin) / rangeSpan) * 100)))
+          : 0;
+        const targetPct = Math.max(0, Math.min(100, Math.round(((tgtBmi - rangeMin) / rangeSpan) * 100)));
         const curWeight = this.today && this.today.weight && this.today.weight.value
           ? Number(this.today.weight.value)
           : null;
-        const targetKg = curWeight && curBmi && curBmi > 0
-          ? Math.round(curWeight * (tgtBmi / curBmi) * 10) / 10
-          : null;
+        const profile = this.insights && this.insights.user_profile;
+        const heightCm = profile && profile.height_cm ? Number(profile.height_cm) : null;
+        const targetKg = heightCm && heightCm > 0
+          ? Math.round(tgtBmi * Math.pow(heightCm / 100, 2) * 10) / 10
+          : (curWeight && curBmi && curBmi > 0
+              ? Math.round(curWeight * (tgtBmi / curBmi) * 10) / 10
+              : null);
+        let sub = 'Garmin BMI model';
+        if (curWeight && targetKg) {
+          sub = `${curWeight.toFixed(1)} → ${targetKg.toFixed(1)} kg (Garmin BMI model)`;
+        } else if (targetKg) {
+          sub = `Target ~${targetKg.toFixed(1)} kg (Garmin BMI model)`;
+        }
         cards.push({
           key: 'bmi',
           title: 'Body composition (BMI)',
           badge: gainLabel(bmi.potential_age),
-          sub: targetKg ? `Garmin model target: ~${targetKg.toFixed(1)} kg` : 'Garmin model target',
+          sub,
+          note: 'BMI ignores muscle mass; Garmin uses body fat % if logged.',
           bars: [
             {
+              kind: 'range',
               label: 'BMI',
               text: `${curBmi !== null ? curBmi.toFixed(1) : '—'} → ${tgtBmi.toFixed(1)}`,
-              pct,
+              rangeMin,
+              rangeMax,
+              currentPct,
+              targetPct,
             },
           ],
         });
@@ -2737,7 +2768,9 @@ function garminHub() {
             ? flaggedNames.join(' · ')
             : `${flaggedNames.slice(0, 2).join(' · ')} +${flaggedNames.length - 2}`;
         }
-        vitalsTone = anomalyCount >= 3 ? 'var(--error)' : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)');
+        vitalsTone = (hs.status === 'alert' || anomalyCount >= 3)
+          ? 'var(--error)'
+          : (anomalyCount >= 1 ? 'var(--warning)' : 'var(--success)');
         vitalsDot = vitalsTone;
       }
 

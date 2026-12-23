@@ -854,7 +854,7 @@ button {
 
 .cardio-bar-shell {
   position: relative;
-  padding-top: 16px;
+  padding-top: 20px;
 }
 
 .cardio-target-label {
@@ -870,7 +870,7 @@ button {
 .cardio-target-line {
   position: absolute;
   left: 80%;
-  top: 14px;
+  top: 18px;
   bottom: -2px;
   width: 0;
   border-left: 1.5px dashed var(--text);
@@ -1162,7 +1162,8 @@ button {
 }
 
 .insight-card {
-  overflow: hidden;
+  overflow-x: clip;
+  min-width: 0;
 }
 
 .insight-pad {
@@ -1846,6 +1847,47 @@ button {
   white-space: nowrap;
 }
 
+.fit-age-marker-label.is-left {
+  left: 0;
+  transform: translateX(-10%);
+}
+
+.fit-age-marker-label.is-right {
+  left: auto;
+  right: 0;
+  transform: translateX(10%);
+}
+
+.bmi-range-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  margin-top: 2px;
+}
+
+.bmi-range-target {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--success);
+  transform: translateX(-50%);
+}
+
+.bmi-range-dot {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--primary);
+  border: 2px solid var(--card);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
 .gain-badge {
   background: rgba(45, 212, 143, 0.16);
   color: var(--success);
@@ -1883,7 +1925,16 @@ button {
 }
 
 .history-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
   font-size: 15px;
+  line-height: 1;
   flex-shrink: 0;
 }
 

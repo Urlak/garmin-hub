@@ -1317,6 +1317,10 @@ def compute_health_signals(
     def _med(field: str) -> float | None:
         return _median_or_none(_numeric_values(rows_28d, field))
 
+    def _fmt_clean_num(val: float) -> str:
+        rounded = round(val, 1)
+        return str(int(rounded)) if rounded == int(rounded) else f"{rounded:.1f}"
+
     signals: list[dict[str, Any]] = []
 
     # 1. Resting HR
@@ -1339,7 +1343,8 @@ def compute_health_signals(
             "label": "Resting HR",
             "status": rhr_status,
             "value": f"{int(round(rhr))} bpm" if rhr is not None else "—",
-            "baseline": f"{rhr_base:.1f} bpm" if rhr_base is not None else "—",
+            "baseline": f"{_fmt_clean_num(rhr_base)} bpm" if rhr_base is not None else "—",
+            "baseline_kind": "avg" if rhr_base is not None else "range",
             "numeric_value": round(rhr, 1) if rhr is not None else None,
             "baseline_value": rhr_base,
             "baseline_low": None,
@@ -1367,10 +1372,13 @@ def compute_health_signals(
     )
     if hrv_low is not None and hrv_high is not None:
         hrv_bl_str = f"{int(round(hrv_low))}–{int(round(hrv_high))} ms"
+        hrv_bl_kind = "range"
     elif hrv_base is not None:
-        hrv_bl_str = f"{hrv_base:.1f} ms"
+        hrv_bl_str = f"{_fmt_clean_num(hrv_base)} ms"
+        hrv_bl_kind = "avg"
     else:
         hrv_bl_str = "—"
+        hrv_bl_kind = "range"
     hrv_status = "no_data" if hrv is None else ("flagged" if hrv_flag else "ok")
     hrv_note = "Balanced — normal load"
     if hrv is None:
@@ -1388,6 +1396,7 @@ def compute_health_signals(
             "status": hrv_status,
             "value": f"{int(round(hrv))} ms" if hrv is not None else "—",
             "baseline": hrv_bl_str,
+            "baseline_kind": hrv_bl_kind,
             "numeric_value": round(hrv, 1) if hrv is not None else None,
             "baseline_value": hrv_base,
             "baseline_low": round(hrv_low, 1) if hrv_low is not None else None,
@@ -1417,7 +1426,8 @@ def compute_health_signals(
             "label": "Respiration",
             "status": resp_status,
             "value": f"{resp:.1f} brpm" if resp is not None else "—",
-            "baseline": f"{resp_base:.1f} brpm" if resp_base is not None else "—",
+            "baseline": f"{_fmt_clean_num(resp_base)} brpm" if resp_base is not None else "—",
+            "baseline_kind": "avg" if resp_base is not None else "range",
             "numeric_value": round(resp, 1) if resp is not None else None,
             "baseline_value": resp_base,
             "baseline_low": None,
@@ -1466,6 +1476,7 @@ def compute_health_signals(
             "status": spo2_status,
             "value": spo2_val,
             "baseline": ">= 90% min",
+            "baseline_kind": "range",
             "numeric_value": round(spo2_min, 1) if spo2_min is not None else (round(spo2_avg, 1) if spo2_avg is not None else None),
             "avg_value": round(spo2_avg, 1) if spo2_avg is not None else None,
             "dips_7d": spo2_dips_7d,
@@ -1500,7 +1511,8 @@ def compute_health_signals(
             "label": "Sleep Stress",
             "status": sl_stress_status,
             "value": f"{int(round(sl_stress))}" if sl_stress is not None else "—",
-            "baseline": f"{sl_stress_base:.1f}" if sl_stress_base is not None else "<= 25",
+            "baseline": _fmt_clean_num(sl_stress_base) if sl_stress_base is not None else "<= 25",
+            "baseline_kind": "avg" if sl_stress_base is not None else "range",
             "numeric_value": round(sl_stress, 1) if sl_stress is not None else None,
             "baseline_value": sl_stress_base if sl_stress_base is not None else 25.0,
             "baseline_low": 0.0,
@@ -1539,7 +1551,8 @@ def compute_health_signals(
             "label": "Nocturnal HR Dip",
             "status": hr_dip_status,
             "value": f"{hr_dip:.1f}%" if hr_dip is not None else "—",
-            "baseline": f"{hr_dip_base:.1f}%" if hr_dip_base is not None else ">= 10%",
+            "baseline": f"{_fmt_clean_num(hr_dip_base)}%" if hr_dip_base is not None else ">= 10%",
+            "baseline_kind": "avg" if hr_dip_base is not None else "range",
             "numeric_value": round(hr_dip, 1) if hr_dip is not None else None,
             "baseline_value": hr_dip_base if hr_dip_base is not None else 10.0,
             "baseline_low": 10.0,
@@ -1548,6 +1561,16 @@ def compute_health_signals(
         }
     )
 
+    has_severe_flag = any(
+        s["key"] == "spo2_breathing"
+        and s["status"] == "flagged"
+        and (
+            int(s.get("dips_7d") or 0) >= 2
+            or (s.get("numeric_value") is not None and float(s["numeric_value"]) < 80.0)
+            or str(s.get("note") or "").startswith("Breathing disruption:")
+        )
+        for s in signals
+    )
     anomaly_count = sum(1 for s in signals if s["status"] == "flagged")
     available_count = sum(1 for s in signals if s["status"] != "no_data")
     total_count = len(signals)
@@ -1559,7 +1582,8 @@ def compute_health_signals(
         status = "watch"
         label = "Watch recovery" if anomaly_count >= 2 else f"{anomaly_count}/{available_count} flagged"
     elif anomaly_count == 1:
-        status, label = "watch", f"1 flag · {available_count - 1} normal"
+        status = "alert" if has_severe_flag else "watch"
+        label = f"1 flag · {available_count - 1} normal"
     else:
         status = "ok"
         label = "All vitals normal" if available_count == total_count else f"{available_count}/{total_count} vitals normal"
@@ -2040,6 +2064,87 @@ def parse_hr_profile(raw_payload: Any) -> dict[str, Any]:
 def parse_hr_zone_bounds(raw_payload: Any) -> dict[int, dict[str, int]]:
     """Extract {1..5: {min, max}} bpm zone bounds defensively from Garmin heartRateZones payload."""
     return parse_hr_profile(raw_payload)["zones"]
+
+
+def parse_user_profile(raw_payload: Any, *, today: dt.date | None = None) -> dict[str, Any] | None:
+    """Extract non-PII physiological fields (gender, height_cm, age_years) from Garmin user profile."""
+    if not isinstance(raw_payload, Mapping):
+        return None
+    data = raw_payload.get("userData") if isinstance(raw_payload.get("userData"), Mapping) else raw_payload
+    gender_raw = data.get("gender")
+    gender: str | None = None
+    if isinstance(gender_raw, str):
+        g_norm = gender_raw.strip().lower()
+        if g_norm in {"male", "m"}:
+            gender = "male"
+        elif g_norm in {"female", "f"}:
+            gender = "female"
+
+    height_raw = _as_float(data.get("height"))
+    height_cm: float | None = None
+    if height_raw is not None and height_raw > 0:
+        height_cm = round(height_raw * 100.0 if height_raw < 3.0 else height_raw, 1)
+
+    age_years: int | None = None
+    birth_raw = data.get("birthDate")
+    if isinstance(birth_raw, str):
+        birth_date = _parse_date(birth_raw[:10])
+        ref_today = today or dt.date.today()
+        if birth_date is not None and birth_date < ref_today:
+            age_years = ref_today.year - birth_date.year - (
+                (ref_today.month, ref_today.day) < (birth_date.month, birth_date.day)
+            )
+
+    if gender is None and height_cm is None and age_years is None:
+        return None
+    return {
+        "gender": gender,
+        "height_cm": height_cm,
+        "age_years": age_years,
+    }
+
+
+_VO2_MAX_THRESHOLDS: dict[str, tuple[tuple[int, tuple[float, float, float, float]], ...]] = {
+    "male": (
+        (29, (39.0, 44.0, 51.0, 56.0)),
+        (39, (38.0, 43.0, 49.0, 54.0)),
+        (49, (36.0, 41.0, 46.0, 52.0)),
+        (59, (34.0, 38.0, 43.0, 49.0)),
+        (200, (30.0, 35.0, 40.0, 45.0)),
+    ),
+    "female": (
+        (29, (33.0, 37.0, 42.0, 49.0)),
+        (39, (31.0, 35.0, 40.0, 45.0)),
+        (49, (29.0, 33.0, 37.0, 43.0)),
+        (59, (27.0, 31.0, 35.0, 40.0)),
+        (200, (24.0, 28.0, 32.0, 37.0)),
+    ),
+}
+
+
+def classify_vo2_max(
+    vo2_value: float | None,
+    *,
+    gender: str | None,
+    age_years: float | None,
+) -> str | None:
+    """Classify VO2 max into Poor/Fair/Good/Excellent/Superior using sex and age decade."""
+    if vo2_value is None or gender not in _VO2_MAX_THRESHOLDS or age_years is None:
+        return None
+    v = float(vo2_value)
+    age = float(age_years)
+    for max_age, (fair, good, excellent, superior) in _VO2_MAX_THRESHOLDS[gender]:
+        if age <= max_age:
+            if v >= superior:
+                return "Superior"
+            if v >= excellent:
+                return "Excellent"
+            if v >= good:
+                return "Good"
+            if v >= fair:
+                return "Fair"
+            return "Poor"
+    return None
 
 
 def compute_cardio_and_load(

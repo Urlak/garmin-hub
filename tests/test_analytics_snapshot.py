@@ -12,6 +12,7 @@ from garmin_hub.analytics import (
     build_nocturnal_hr_curve,
     compute_active_minutes,
     compute_activity_load,
+    classify_vo2_max,
     compute_acwr,
     compute_baselines,
     compute_cardio_and_load,
@@ -30,6 +31,7 @@ from garmin_hub.analytics import (
     parse_fitness_age_levers,
     parse_hr_profile,
     parse_hr_zone_bounds,
+    parse_user_profile,
     select_latest_vo2_max,
     select_latest_weight,
 )
@@ -421,9 +423,31 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(hs_single["anomaly_count"], 1)
         self.assertEqual(hs_single["status"], "watch")
         self.assertEqual(hs_single["label"], "1 flag · 5 normal")
-        sf_spo2 = {s["key"]: s for s in hs_single["signals"]}["spo2_breathing"]
+        sf_signals = {s["key"]: s for s in hs_single["signals"]}
+        sf_spo2 = sf_signals["spo2_breathing"]
         self.assertEqual(sf_spo2["value"], "avg 96% · min 86%")
         self.assertIn("1st dip <90% in 7d", sf_spo2["note"])
+        self.assertEqual(sf_signals["resting_hr"]["baseline_kind"], "avg")
+        self.assertEqual(sf_signals["resting_hr"]["baseline"], "50 bpm")
+
+        # Repeated SpO2 dips (2+ nights) bubble status="alert" so tile/badge/card match red.
+        repeated_rows = [dict(r) for r in single_flag_rows]
+        for r in repeated_rows:
+            if r["date_iso"] == (today - dt.timedelta(days=1)).isoformat():
+                r["spo2_min"] = 87
+        hs_repeat = compute_health_signals(repeated_rows, today=today)
+        self.assertEqual(hs_repeat["status"], "alert")
+        self.assertEqual(hs_repeat["label"], "1 flag · 5 normal")
+
+        # User profile parsing (zero PII) & VO2 max classification.
+        prof = parse_user_profile(
+            {"userData": {"gender": "MALE", "height": 178.0, "birthDate": "1983-06-01", "displayName": "Redacted"}},
+            today=dt.date(2026, 12, 23),
+        )
+        self.assertEqual(prof, {"gender": "male", "height_cm": 178.0, "age_years": 43})
+        self.assertEqual(classify_vo2_max(42.7, gender="male", age_years=43), "Good")
+        self.assertEqual(classify_vo2_max(53.0, gender="male", age_years=43), "Superior")
+        self.assertIsNone(classify_vo2_max(42.7, gender=None, age_years=43))
 
         self.assertEqual(format_minutes_hm(696), "11h 36m")
         self.assertEqual(format_minutes_hm(-65, signed=True), "-1h 5m")

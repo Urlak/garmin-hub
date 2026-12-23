@@ -13,6 +13,7 @@ from typing import Any
 
 from garmin_hub.analytics import (
     build_nocturnal_hr_curve,
+    classify_vo2_max,
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
@@ -32,6 +33,7 @@ from garmin_hub.analytics import (
     parse_fitness_age_levers,
     parse_hr_profile,
     parse_hr_zone_bounds,
+    parse_user_profile,
     select_latest_vo2_max,
 )
 from garmin_hub.db import get_sync_state, get_user_tz_offset_minutes, list_service_events, user_today
@@ -264,6 +266,7 @@ def build_insights_bundle(
     hr_bounds = hr_profile["zones"]
     weight_goal_kg = load_weight_goal_kg(conn, state=state)
     fitness_age = parse_fitness_age_levers(_load_latest_raw_json(conn, "fitness_age"))
+    user_profile = parse_user_profile(_load_latest_raw_json(conn, "user_profile"), today=today)
     activity_dicts = [dict(r) for r in activity_rows]
     if vo2_rows is None:
         fetched_vo2 = conn.execute(
@@ -287,6 +290,7 @@ def build_insights_bundle(
         "pmc": compute_pmc(activity_dicts, today=today),
         "hr_zones_profile": hr_bounds,
         "hr_profile": hr_profile,
+        "user_profile": user_profile,
     }
     return insights, weight_goal_kg, hr_bounds
 
@@ -422,6 +426,14 @@ def build_snapshot(
         state=state,
         vo2_rows=[dict(row) for row in vo2_rows],
     )
+    if vo2_latest is not None:
+        prof = insights.get("user_profile") or {}
+        fa_age = (insights.get("fitness_age") or {}).get("chronological_age")
+        vo2_latest["category"] = classify_vo2_max(
+            vo2_latest.get("value"),
+            gender=prof.get("gender"),
+            age_years=prof.get("age_years") if prof.get("age_years") is not None else fa_age,
+        )
     recent_activities = [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in activity_rows]
 
     baselines = compute_baselines(daily_dicts, today=target_today)

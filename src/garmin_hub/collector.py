@@ -985,6 +985,14 @@ def sync_window(
                 lambda fn=hr_zones_fn: fn(),
             )
 
+        profile_fn = getattr(client, "get_user_profile_settings", None)
+        if callable(profile_fn):
+            _run_endpoint(
+                "user_profile",
+                end_iso,
+                lambda fn=profile_fn: fn(),
+            )
+
         activities_payload = _run_endpoint(
             "search_activities",
             range_key,

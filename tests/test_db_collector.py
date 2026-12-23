@@ -417,6 +417,7 @@ class TestDbAndCollector(unittest.TestCase):
                 client = _FakeClient()
                 client.get_effective_weight_goals = lambda s, e: {"userGoals": [{"goalValue": 76500}]}  # type: ignore[attr-defined]
                 client.get_heart_rate_zones = lambda: [{"trainingMethod": "HR_MAX", "zone1Floor": 95, "zone2Floor": 115, "zone3Floor": 135, "zone4Floor": 155, "zone5Floor": 172, "maxHeartRateUsed": 190}]  # type: ignore[attr-defined]
+                client.get_user_profile_settings = lambda: {"userData": {"gender": "MALE", "height": 178.0, "birthDate": "1983-06-01"}}  # type: ignore[attr-defined]
                 sync_recent(
                     conn,
                     client,
@@ -430,6 +431,10 @@ class TestDbAndCollector(unittest.TestCase):
                     "SELECT COUNT(*) FROM raw_snapshots WHERE endpoint = 'heart_rate_zones'"
                 ).fetchone()[0]
                 self.assertEqual(hr_zone_raw, 1)
+                profile_raw = conn.execute(
+                    "SELECT COUNT(*) FROM raw_snapshots WHERE endpoint = 'user_profile'"
+                ).fetchone()[0]
+                self.assertEqual(profile_raw, 1)
 
                 upsert_raw_snapshot(
                     conn,
