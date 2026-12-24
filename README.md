@@ -16,7 +16,7 @@ Self-hosted Garmin Connect Personal API hub: single-process collector, SQLite ar
    git clone <repo-url> && cd garmin-hub
    cp .env.template .env
    ```
-3. Edit `.env` and set `GARMIN_API_KEY` (the only required key). `LLM_*`, `MCP_API_KEY`, and profile overrides (`USER_GENDER`, `USER_AGE`, `USER_HEIGHT_CM` — auto-synced from Garmin by default) are optional.
+3. Edit `.env` and set `GARMIN_API_KEY` (the only required key). `LLM_*`, `MCP_API_KEY`, and profile overrides (`USER_GENDER`, `USER_BIRTH_YEAR`, `USER_HEIGHT_CM` — auto-synced from Garmin by default) are optional.
 4. Start everything with one command:
    ```bash
    uv run garmin-hub serve

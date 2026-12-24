@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,7 @@ class Settings:
     llm_base_url: str
     llm_language: str = "en"
     user_height_cm: float | None = None
-    user_age: int | None = None
+    user_birth_year: int | None = None
     user_gender: str | None = None
 
 
@@ -52,16 +53,17 @@ def load_settings(env_file: Path | None = None) -> Settings:
             raise ValueError(f"USER_HEIGHT_CM must be between 50 and 260, got {height_val}")
         user_height_cm = round(height_val, 1)
 
-    raw_age = os.environ.get("USER_AGE", "").strip()
-    user_age: int | None = None
-    if raw_age:
+    raw_birth_year = os.environ.get("USER_BIRTH_YEAR", "").strip()
+    user_birth_year: int | None = None
+    if raw_birth_year:
+        max_year = dt.date.today().year
         try:
-            age_val = int(raw_age)
+            year_val = int(raw_birth_year)
         except ValueError as exc:
-            raise ValueError(f"USER_AGE must be an integer (10..120), got {raw_age!r}") from exc
-        if not (10 <= age_val <= 120):
-            raise ValueError(f"USER_AGE must be between 10 and 120, got {age_val}")
-        user_age = age_val
+            raise ValueError(f"USER_BIRTH_YEAR must be a 4-digit year (1900..{max_year}), got {raw_birth_year!r}") from exc
+        if not (1900 <= year_val <= max_year):
+            raise ValueError(f"USER_BIRTH_YEAR must be between 1900 and {max_year}, got {year_val}")
+        user_birth_year = year_val
 
     raw_gender = os.environ.get("USER_GENDER", "").strip().lower()
     user_gender: str | None = None
@@ -82,7 +84,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
         llm_language=os.environ.get("LLM_LANGUAGE", "en").strip() or "en",
         user_height_cm=user_height_cm,
-        user_age=user_age,
+        user_birth_year=user_birth_year,
         user_gender=user_gender,
     )
 

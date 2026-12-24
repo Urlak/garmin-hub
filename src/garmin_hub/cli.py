@@ -53,7 +53,7 @@ def _rebuild_snapshot(conn: Any, settings: Settings) -> Path:
         conn,
         api_key_expires_at=settings.garmin_api_key_expires_at,
         user_height_cm=settings.user_height_cm,
-        user_age=settings.user_age,
+        user_birth_year=settings.user_birth_year,
         user_gender=settings.user_gender,
     )
     return write_snapshot_atomic(snapshot, _snapshot_path(settings))

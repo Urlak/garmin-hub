@@ -35,23 +35,24 @@ class TestConfigAndProbe(unittest.TestCase):
             self.assertEqual(settings.data_dir, Path("./data"))
             self.assertEqual(settings.llm_language, "en")
             self.assertIsNone(settings.user_gender)
-            self.assertIsNone(settings.user_age)
+            self.assertIsNone(settings.user_birth_year)
             self.assertIsNone(settings.user_height_cm)
 
         with mock.patch.dict(
             os.environ,
-            {"USER_GENDER": "Female", "USER_AGE": "35", "USER_HEIGHT_CM": "178.5"},
+            {"USER_GENDER": "Female", "USER_BIRTH_YEAR": "1990", "USER_HEIGHT_CM": "178.5"},
             clear=True,
         ):
             settings = load_settings(env_file=Path("/nonexistent/.env"))
             self.assertEqual(settings.user_gender, "female")
-            self.assertEqual(settings.user_age, 35)
+            self.assertEqual(settings.user_birth_year, 1990)
             self.assertEqual(settings.user_height_cm, 178.5)
 
         for bad_env in (
             {"USER_GENDER": "other"},
-            {"USER_AGE": "5"},
-            {"USER_AGE": "abc"},
+            {"USER_BIRTH_YEAR": "1800"},
+            {"USER_BIRTH_YEAR": "2999"},
+            {"USER_BIRTH_YEAR": "abc"},
             {"USER_HEIGHT_CM": "300"},
             {"USER_HEIGHT_CM": "tall"},
         ):

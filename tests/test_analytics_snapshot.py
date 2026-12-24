@@ -1049,7 +1049,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                     conn,
                     today=today,
                     user_gender="male",
-                    user_age=35,
+                    user_birth_year=1991,
                     user_height_cm=180.0,
                 )
                 self.assertEqual(
@@ -1075,7 +1075,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                     ),
                 )
                 conn.commit()
-                snap_partial = build_snapshot(conn, today=today, user_age=40)
+                snap_partial = build_snapshot(conn, today=today, user_birth_year=1986)
                 self.assertEqual(
                     snap_partial["insights"]["user_profile"],
                     {"gender": "female", "height_cm": 165.0, "age_years": 40},

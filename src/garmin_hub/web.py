@@ -168,7 +168,7 @@ def create_app(
         db_path,
         api_key_expires_at=settings.garmin_api_key_expires_at,
         user_height_cm=settings.user_height_cm,
-        user_age=settings.user_age,
+        user_birth_year=settings.user_birth_year,
         user_gender=settings.user_gender,
     )
     mcp_app = create_mcp_http_app(mcp_server)
@@ -258,7 +258,7 @@ def create_app(
                     conn,
                     api_key_expires_at=settings.garmin_api_key_expires_at,
                     user_height_cm=settings.user_height_cm,
-                    user_age=settings.user_age,
+                    user_birth_year=settings.user_birth_year,
                     user_gender=settings.user_gender,
                 )
             finally:
@@ -320,7 +320,7 @@ def create_app(
                 today=today,
                 vo2_rows=[dict(row) for row in vo2_rows],
                 user_height_cm=settings.user_height_cm,
-                user_age=settings.user_age,
+                user_birth_year=settings.user_birth_year,
                 user_gender=settings.user_gender,
             )
         finally:
