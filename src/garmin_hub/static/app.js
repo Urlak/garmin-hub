@@ -250,6 +250,8 @@ function garminHub() {
     loading: true,
     loadError: '',
     trendsError: '',
+    syncing: false,
+    syncNotice: '',
     darkMode: true,
     tab: 'today',
     metric: 'steps',
@@ -1082,6 +1084,7 @@ function garminHub() {
     },
 
     freshnessText() {
+      if (this.syncing) return 'Syncing…';
       if (this.meta.stale) {
         return this.meta.stale_hours !== null ? `Sync stale · ${Math.round(this.meta.stale_hours)}h` : 'No sync yet';
       }
@@ -1090,6 +1093,38 @@ function garminHub() {
       if (mins < 1) return 'Synced just now';
       if (mins < 60) return `Last sync · ${mins}m ago`;
       return `Last sync · ${Math.round(mins / 60)}h ago`;
+    },
+
+    async triggerSync() {
+      if (this.syncing) return;
+      this.syncing = true;
+      this.syncNotice = '';
+      clearTimeout(this._syncNoticeTimer);
+      try {
+        const resp = await fetch('/api/sync', { method: 'POST', cache: 'no-store' });
+        let data = {};
+        try {
+          data = await resp.json();
+        } catch (_err) {
+          data = {};
+        }
+        if (!resp.ok) {
+          this.syncNotice = data.detail || `Sync failed (HTTP ${resp.status}).`;
+          this._syncNoticeTimer = setTimeout(() => {
+            this.syncNotice = '';
+          }, 6000);
+          return;
+        }
+        this.loadError = '';
+        await this.refreshData();
+      } catch (err) {
+        this.syncNotice = `Sync failed: ${err.message}`;
+        this._syncNoticeTimer = setTimeout(() => {
+          this.syncNotice = '';
+        }, 6000);
+      } finally {
+        this.syncing = false;
+      }
     },
 
     fmtStepGoal(val) {
@@ -2450,8 +2485,49 @@ function garminHub() {
         return diff > 0.05 ? `−${diff.toFixed(1)} yrs` : '';
       };
 
+      const bodyFat = byKey.get('bodyFat') || byKey.get('bodyFatPct');
       const bmi = byKey.get('bmi');
-      if (bmi && bmi.target_value !== null && bmi.target_value !== undefined) {
+      if (bodyFat && bodyFat.target_value !== null && bodyFat.target_value !== undefined) {
+        usedKeys.add(bodyFat.key);
+        if (bmi) usedKeys.add('bmi');
+        const curBf = bodyFat.value !== null && bodyFat.value !== undefined ? Number(bodyFat.value) : null;
+        const tgtBf = Number(bodyFat.target_value);
+        const rangeMin = 8;
+        const rangeMax = Math.max(35, curBf !== null ? Math.ceil(curBf + 4) : 35);
+        const rangeSpan = Math.max(1, rangeMax - rangeMin);
+        const currentPct = curBf !== null
+          ? Math.max(0, Math.min(100, Math.round(((curBf - rangeMin) / rangeSpan) * 100)))
+          : 0;
+        const targetPct = Math.max(0, Math.min(100, Math.round(((tgtBf - rangeMin) / rangeSpan) * 100)));
+        const curWeight = this.today && this.today.weight && this.today.weight.value
+          ? Number(this.today.weight.value)
+          : null;
+        let sub = 'Based on logged body fat %';
+        if (curWeight && curBf !== null && curBf < 90 && tgtBf < 90) {
+          const ffm = curWeight * (1 - curBf / 100);
+          const targetKg = Math.round((ffm / (1 - tgtBf / 100)) * 10) / 10;
+          sub = `${curWeight.toFixed(1)} → ${targetKg.toFixed(1)} kg (keeping lean mass)`;
+        }
+        cards.push({
+          key: 'body_fat',
+          title: 'Body composition (Body Fat %)',
+          badge: gainLabel(bodyFat.potential_age),
+          sub,
+          note: 'Based on logged body fat % (keeps current fat-free mass).',
+          bars: [
+            {
+              kind: 'range',
+              label: 'Body Fat %',
+              text: `${curBf !== null ? curBf.toFixed(1) + '%' : '—'} → ${tgtBf.toFixed(1)}%`,
+              unit: '%',
+              rangeMin,
+              rangeMax,
+              currentPct,
+              targetPct,
+            },
+          ],
+        });
+      } else if (bmi && bmi.target_value !== null && bmi.target_value !== undefined) {
         usedKeys.add('bmi');
         const curBmi = bmi.value !== null && bmi.value !== undefined ? Number(bmi.value) : null;
         const tgtBmi = Number(bmi.target_value);
@@ -2489,6 +2565,7 @@ function garminHub() {
               kind: 'range',
               label: 'BMI',
               text: `${curBmi !== null ? curBmi.toFixed(1) : '—'} → ${tgtBmi.toFixed(1)}`,
+              unit: '',
               rangeMin,
               rangeMax,
               currentPct,

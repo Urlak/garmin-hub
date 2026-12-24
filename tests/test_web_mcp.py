@@ -249,8 +249,9 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=17", index_resp.text)
-                self.assertIn("app.css?v=16", index_resp.text)
+                self.assertIn("app.js?v=18", index_resp.text)
+                self.assertIn("app.css?v=17", index_resp.text)
+                self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
                 self.assertIn("hr-curve-stage", index_resp.text)
                 self.assertIn("bmi-range-track", index_resp.text)
@@ -536,6 +537,47 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(first_day["date_iso"], day_90.isoformat())
                 # Pre-window load at day-100 contributes to chronic window on day-89 (acute=0 -> ACWR=0.0, not None).
                 self.assertEqual(first_day["acwr"], 0.0)
+
+    def test_manual_sync_endpoint_guards_and_cooldown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            _seed_db(data_dir)
+            empty_key_settings = Settings(
+                garmin_api_key="",
+                garmin_api_key_expires_at="2027-12-01",
+                mcp_api_key="test-key",
+                data_dir=data_dir,
+                sync_interval_minutes=60,
+                llm_provider="none",
+                llm_model="",
+                llm_api_key="",
+                llm_base_url="",
+            )
+            with TestClient(create_app(empty_key_settings)) as client:
+                r503 = client.post("/api/sync")
+                self.assertEqual(r503.status_code, 503)
+
+            calls: list[int] = []
+
+            def fake_runner(_settings: Settings, _api_key: str, days: int) -> dict[str, Any]:
+                calls.append(days)
+                return {"daily_rows": 2, "activity_rows": 1, "warnings": []}
+
+            app = create_app(
+                _make_settings(data_dir, mcp_api_key="test-key"),
+                sync_runner=fake_runner,
+                sync_cooldown_s=60.0,
+            )
+            with TestClient(app) as client:
+                r_ok = client.post("/api/sync")
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(r_ok.json()["status"], "ok")
+                self.assertEqual(r_ok.json()["daily_rows"], 2)
+                self.assertEqual(calls, [2])
+
+                r_cd = client.post("/api/sync")
+                self.assertEqual(r_cd.status_code, 429)
+                self.assertEqual(calls, [2])
 
 
 if __name__ == "__main__":

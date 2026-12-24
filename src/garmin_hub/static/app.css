@@ -221,6 +221,39 @@ button {
   color: var(--warning);
 }
 
+.sync-pill {
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.sync-pill:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--card-elev);
+}
+
+.sync-pill:disabled {
+  cursor: wait;
+  opacity: 0.85;
+}
+
+.sync-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sync-pill:hover:not(:disabled) .sync-icon {
+  color: var(--primary);
+}
+
+@keyframes garmin-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.sync-pill.is-syncing .sync-icon {
+  animation: garmin-spin 0.9s linear infinite;
+  color: var(--primary);
+}
+
 .tab-nav {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

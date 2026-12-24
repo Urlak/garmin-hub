@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=16" />
+  <link rel="stylesheet" href="/static/app.css?v=17" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=17" defer></script>
+  <script src="/static/app.js?v=18" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
@@ -30,10 +30,19 @@
           <button class="icon-btn" @click="toggleTheme()" :aria-label="darkMode ? 'Switch to light theme' : 'Switch to dark theme'">
             <span x-text="darkMode ? '☀︎' : '☾'"></span>
           </button>
-          <span class="status-pill" :class="{ 'is-stale': meta.stale }">
+          <button type="button" class="status-pill sync-pill"
+                  :class="{ 'is-stale': meta.stale, 'is-syncing': syncing }"
+                  :disabled="syncing"
+                  title="Click to sync from Garmin now"
+                  aria-label="Sync from Garmin now"
+                  @click="triggerSync()">
             <span class="status-dot"></span>
             <span x-text="freshnessText()"></span>
-          </span>
+            <svg class="sync-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+          </button>
         </div>
       </div>
 
@@ -46,7 +55,8 @@
   </header>
 
   <main class="app-main" x-cloak>
-    <div class="banner-stack" x-show="meta.stale || meta.last_error || meta.api_key_warning || loadError">
+    <div class="banner-stack" x-show="meta.stale || meta.last_error || meta.api_key_warning || loadError || syncNotice">
+      <div class="banner" x-show="syncNotice" x-text="syncNotice"></div>
       <div class="banner banner-error" x-show="loadError" x-text="loadError"></div>
       <div class="banner banner-error" x-show="!loadError && !meta.stale && meta.last_error">
         <strong>Last sync error:</strong>
@@ -722,9 +732,9 @@
                           <div class="bmi-range-dot" :style="{ left: bar.currentPct + '%' }" title="Current BMI"></div>
                         </div>
                         <div class="meter-ends meta-label tabular-nums" style="margin-top:4px;">
-                          <span x-text="bar.rangeMin"></span>
+                          <span x-text="bar.rangeMin + (bar.unit || '')"></span>
                           <span style="color:var(--success);">target</span>
-                          <span x-text="bar.rangeMax"></span>
+                          <span x-text="bar.rangeMax + (bar.unit || '')"></span>
                         </div>
                       </div>
                     </template>

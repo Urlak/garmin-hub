@@ -1967,6 +1967,8 @@ _FITNESS_AGE_LABELS = {
     "vigorousDaysAvg": "Vigorous days / wk",
     "vigorousMinutesAvg": "Vigorous min / wk",
     "bmi": "BMI",
+    "bodyFat": "Body Fat %",
+    "bodyFatPct": "Body Fat %",
     "rhr": "Resting HR",
 }
 

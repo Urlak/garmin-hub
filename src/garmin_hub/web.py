@@ -5,7 +5,9 @@ from __future__ import annotations
 import datetime as dt
 import hmac
 import json
-from collections.abc import AsyncIterator
+import threading
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -113,10 +115,17 @@ class BearerAuthMiddleware:
         await self._app(scope, receive, send)
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(
+    settings: Settings,
+    *,
+    sync_runner: Callable[[Settings, str, int], dict[str, Any]] | None = None,
+    sync_cooldown_s: float = 60.0,
+) -> FastAPI:
     """Create the FastAPI application serving static UI, REST endpoints, and Streamable HTTP /mcp."""
     db_path = settings.data_dir / "garmin.sqlite"
     snapshot_path = settings.data_dir / "garmin.json"
+    _sync_lock = threading.Lock()
+    _last_sync_at: float | None = None
 
     mcp_server = create_mcp_server(db_path, api_key_expires_at=settings.garmin_api_key_expires_at)
     mcp_app = create_mcp_http_app(mcp_server)
@@ -364,6 +373,47 @@ def create_app(settings: Settings) -> FastAPI:
                 }
             )
         return {"count": len(briefs), "briefs": briefs}
+
+    @app.post("/api/sync")
+    def post_sync() -> JSONResponse:
+        nonlocal _last_sync_at
+        api_key = settings.garmin_api_key.strip()
+        if not api_key:
+            return JSONResponse(status_code=503, content={"detail": "GARMIN_API_KEY is not configured"})
+        if not _sync_lock.acquire(blocking=False):
+            return JSONResponse(status_code=409, content={"detail": "Sync already in progress"})
+        try:
+            now_mono = time.monotonic()
+            if _last_sync_at is not None and sync_cooldown_s > 0:
+                elapsed = now_mono - _last_sync_at
+                if elapsed < sync_cooldown_s:
+                    remaining = max(1, int(round(sync_cooldown_s - elapsed)))
+                    return JSONResponse(
+                        status_code=429,
+                        content={
+                            "detail": f"Synced recently — try again in {remaining}s",
+                            "retry_after_s": remaining,
+                        },
+                    )
+            runner = sync_runner
+            if runner is None:
+                from garmin_hub.cli import _run_sync_cycle
+
+                runner = _run_sync_cycle
+            try:
+                result = runner(settings, api_key, 2)
+            except Exception as exc:
+                return JSONResponse(
+                    status_code=502,
+                    content={"detail": f"Sync failed: {type(exc).__name__}: {exc}"[:400]},
+                )
+            _last_sync_at = time.monotonic()
+            payload = dict(result) if isinstance(result, dict) else {}
+            payload.pop("snapshot_path", None)
+            payload["status"] = "ok"
+            return JSONResponse(status_code=200, content=payload)
+        finally:
+            _sync_lock.release()
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> Response:

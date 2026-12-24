@@ -493,6 +493,19 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(fa["levers"][0]["key"], "vigorousMinutesAvg")
         self.assertEqual(fa["levers"][0]["num_weeks"], 6)
 
+        fa_bf = parse_fitness_age_levers(
+            {
+                "chronologicalAge": 43,
+                "fitnessAge": 42.0,
+                "achievableFitnessAge": 37.1,
+                "components": {
+                    "bodyFat": {"value": 28.4, "targetValue": 18.0, "potentialAge": 39.5, "priority": 1, "stale": False},
+                },
+            }
+        )
+        assert fa_bf is not None
+        self.assertEqual(fa_bf["levers"][0]["label"], "Body Fat %")
+
         bounds = parse_hr_zone_bounds(
             [{"sport": "DEFAULT", "zone1Floor": 95, "zone2Floor": 115, "zone3Floor": 135, "zone4Floor": 155, "zone5Floor": 172, "maxHeartRateUsed": 190}]
         )
