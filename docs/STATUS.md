@@ -43,6 +43,8 @@
 
 - **Single process (2026-12-24):** removed `worker` command/container; `serve` runs a daemon sync thread (30d backfill on empty DB, then `SYNC_INTERVAL_MINUTES`) so one command runs everything.
 - **Event-driven brief trigger (2026-12-24):** replaced `LLM_DAILY_HOUR` gate with one post-sync hook in `_run_sync_cycle` (background + `POST /api/sync`): brief #1 as soon as today's sleep lands (noon fallback without sleep), brief #2 only if a workout ends after brief #1; hard cap 2/day (`sync_state`: `last_llm_brief_date`, `llm_briefs_today`, `last_llm_brief_at`).
+- **`uv` & shareable onboarding (2026-12-24):** added `uv.lock` (locked `mcp==2.4.1`) and rewrote `README.md` / `.env.template` around one-command `uv run garmin-hub serve` plus an AI agent setup section (never paste keys in chat).
+- **Leftover `worker` cleanup (2026-12-24):** renamed service event source `"worker"` → `"sync"`, `worker_silent_after_hours` → `sync_silent_after_hours`, and status issue code `"worker_silent"` → `"sync_silent"`.
 
 - **LLM default locked (2026-12-22):** `LLM_PROVIDER=openrouter`, `LLM_MODEL=deepseek/deepseek-v4.1-flash-1214`, `LLM_LANGUAGE=en`, `OPENROUTER_API_KEY` in `.env` (`600`). Live `compare-llm` on 5 flash models (all ok, ~$0.004 total): DeepSeek v4.1 Flash 1214 — cheapest ($0.00022) + accurate numeric deltas; `z-ai/glm-5.3-flash` — richest watch-outs (HRV 3-day trend, sleep debt, stale weight), kept as future candidate; `google/gemini-3.1-flash-lite` — fastest (1.4s) but terse; `qwen/qwen3.8-flash` — slowest (27s) and verbose; `xiaomi/mimo-v2.6-flash` — decent, inconsistent units.
 - **Future idea — dual-model brief:** combine two models (DeepSeek v4.1 Flash + GLM-5.3 Flash) e.g. `compare-llm` on the same prompt with a merge/selection step; GLM-5.3-flash left as candidate. Not implemented yet.
@@ -69,5 +71,4 @@ Done on 2026-12-23: Extended Analytics Phases 1–5 + plain-English UI updates i
 Remaining:
 
 1. Optional future Phase 6: Fitbod CSV import (`fitbod_sets`) for accurate strength volume/tonnage/1RM joined with Garmin physiology by `date_iso`.
-2. Shareable onboarding: README quick start (clone → `.env` with `GARMIN_API_KEY` → one command) + agent setup section.
-3. **Ops Phase 5:** automated `sqlite3 .backup` to NAS, optional read-only `03_Health_Medical/Garmin_Trends.md` Obsidian export, optional travel context hook from `gmail-knowledge-db-dotnet`, and HP ProDesk 600 G6 Mini Docker + Tailscale + Hermes MCP cutover from `garminmcp.com`.
+2. **Ops Phase 5:** automated `sqlite3 .backup` to NAS, optional read-only `03_Health_Medical/Garmin_Trends.md` Obsidian export, optional travel context hook from `gmail-knowledge-db-dotnet`, and HP ProDesk 600 G6 Mini Docker + Tailscale + Hermes MCP cutover from `garminmcp.com`.

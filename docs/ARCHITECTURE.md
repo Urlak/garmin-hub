@@ -1,6 +1,6 @@
 # Architecture — `garmin-hub`
 
-Self-hosted Garmin Connect Personal API hub inside Tailscale. Single API client writes immutable raw payloads and normalized metrics into SQLite WAL; REST endpoints, the read-only MCP server, and planned UI/LLM consumers read exclusively from local storage.
+Self-hosted Garmin Connect Personal API hub inside Tailscale. Single API client writes immutable raw payloads and normalized metrics into SQLite WAL; REST endpoints, the read-only MCP server, the web dashboard, and the LLM brief read exclusively from local storage.
 
 ## Overview
 
@@ -11,7 +11,7 @@ flowchart LR
     end
 
     subgraph ingest["Ingestion (Implemented)"]
-        worker["serve sync thread / collector.py\n4d sync + 30d first-run backfill"]
+        sync_loop["serve sync thread / collector.py\n4d sync + 30d first-run backfill"]
     end
 
     subgraph storage["Local Storage (./data)"]
@@ -35,9 +35,9 @@ flowchart LR
         l2 -.-> l3["Planned"]
     end
 
-    garmin -->|"4d / 28d chunks"| worker
-    worker -->|"upsert raw+norm"| db
-    worker -->|"atomic replace"| snap
+    garmin -->|"4d / 28d chunks"| sync_loop
+    sync_loop -->|"upsert raw+norm"| db
+    sync_loop -->|"atomic replace"| snap
     db -->|"read trends"| api
     snap -->|"serve snapshot"| api
     db -->|"compact deltas"| llm
@@ -64,7 +64,7 @@ flowchart LR
 | `analytics.py` | Pure deterministic baselines (`7d/28d/90d`), `Readiness (est.)`, `ACWR`, `PMC` (`CTL`/`ATL`/`TSB` + `Ramp Rate`, TRIMP fallback), activity enrichment (`Relative Effort`, `net_active_kcal`, `GAP`, `VAM`, estimated `watch_strength_summary`), `Health Signals` (6 signals incl. `hr_dip`), `Sleep Intelligence` (late-sync fallback + drivers + qualifiers), `Weight EMA/Goal/TDEE/ETA`, `Fitness Age levers`, `Cardio/Load Quality` (`bb_drivers_7d`), and nocturnal HR (`hr_dip_pct`, `hr_nadir_offset_pct`) | None (pure functions) |
 | `snapshot.py` | `build_snapshot()` (schema v1 + `insights`), `build_insights_bundle()`, and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
 | `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 9 bounded tools | Opens short-lived SQLite connection per tool call |
-| `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/` |
+| `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`, `POST /api/sync`), background sync thread, + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/`; runs sync loop |
 | `static/` | Self-contained Apple Fitness × widget dashboard (`index.html`, `app.css`, `app.js`, vendored `chart.umd.min.js` & `alpine.min.js`, zero external CDNs) | Fetches local `/garmin.json`, `/api/*` |
 | `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot [--reparse]`, `backup`, `serve` (web + background sync thread), `analyze`, `compare-llm` | Dispatches to modules above |
 | `llm.py` | Provider-agnostic daily brief generator (`openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`) and `compare-llm` benchmark | Calls configured LLM HTTP API via `httpx`; writes `llm_runs` |
@@ -78,7 +78,7 @@ flowchart LR
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
 - `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date` / `llm_briefs_today` / `last_llm_brief_at` (post-sync brief trigger: on sleep arrival or noon fallback, then once after a new workout, max 2/day), and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
-- `service_events(id PK, ts_utc, source, level, event, message, details_json)` — bounded operational event log (last 500 rows) recording `worker_start`, `sync_ok`/`sync_warning`/`sync_error`/`auth_error`, and `llm_ok`/`llm_error`.
+- `service_events(id PK, ts_utc, source, level, event, message, details_json)` — bounded operational event log (last 500 rows) recording `sync_ok`/`sync_warning`/`sync_error`/`auth_error`, and `llm_ok`/`llm_error`.
 
 ### Snapshot (`data/garmin.json`, schema v1)
 - `schema_version`: `1`
