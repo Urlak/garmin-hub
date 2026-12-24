@@ -106,3 +106,7 @@ For an always-on host, `docker-compose.yml` runs a single container (`web`, boun
 docker compose up -d --build
 tailscale serve --bg http://127.0.0.1:8080
 ```
+
+## License
+
+[MIT](LICENSE)
