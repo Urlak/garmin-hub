@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=17" />
+  <link rel="stylesheet" href="/static/app.css?v=18" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=18" defer></script>
+  <script src="/static/app.js?v=19" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
-  <header class="app-header">
+  <header class="app-header" :class="{ 'is-collapsed': headerCollapsed }">
     <div class="header-inner">
-      <div class="header-top">
+      <div class="header-top" x-ref="headerTop">
         <div class="brand">
           <div class="brand-icon" aria-hidden="true">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -731,9 +731,9 @@
                           <div class="bmi-range-target" :style="{ left: bar.targetPct + '%' }" title="Garmin target"></div>
                           <div class="bmi-range-dot" :style="{ left: bar.currentPct + '%' }" title="Current BMI"></div>
                         </div>
-                        <div class="meter-ends meta-label tabular-nums" style="margin-top:4px;">
+                        <div class="bmi-range-labels meta-label tabular-nums">
                           <span x-text="bar.rangeMin + (bar.unit || '')"></span>
-                          <span style="color:var(--success);">target</span>
+                          <span class="bmi-range-target-label" :style="{ left: bar.targetPct + '%' }">target</span>
                           <span x-text="bar.rangeMax + (bar.unit || '')"></span>
                         </div>
                       </div>

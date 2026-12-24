@@ -43,14 +43,31 @@ const referenceOverlayPlugin = {
     ctx.restore();
   },
   afterDatasetsDraw(chart, _args, pluginOptions) {
-    const goal = pluginOptions && pluginOptions.value;
-    if (goal === null || goal === undefined) return;
     const yScale = chart.scales.y;
     const area = chart.chartArea;
     if (!yScale || !area) return;
+    const ctx = chart.ctx;
+
+    const active = chart.tooltip && chart.tooltip.getActiveElements
+      ? chart.tooltip.getActiveElements()
+      : [];
+    if (active.length && chart.config.type !== 'bar') {
+      const x = active[0].element.x;
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = (pluginOptions && pluginOptions.crosshairColor) || 'rgba(182, 189, 208, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, area.top);
+      ctx.lineTo(x, area.bottom);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const goal = pluginOptions && pluginOptions.value;
+    if (goal === null || goal === undefined) return;
     const y = yScale.getPixelForValue(goal);
     if (y < area.top - 2 || y > area.bottom + 2) return;
-    const ctx = chart.ctx;
     ctx.save();
     ctx.setLineDash([5, 5]);
     ctx.strokeStyle = pluginOptions.color || 'rgba(182, 189, 208, 0.75)';
@@ -65,15 +82,47 @@ const referenceOverlayPlugin = {
       const padX = 5;
       const h = 15;
       const textW = ctx.measureText(pluginOptions.label).width;
-      const boxY = Math.max(area.top + 1, Math.min(area.bottom - h - 1, y - h - 3 < area.top ? y + 3 : y - h - 3));
-      const boxX = pluginOptions.align === 'right'
-        ? Math.max(area.left + 6, area.right - textW - padX * 2 - 6)
-        : area.left + 6;
+      let boxX;
+      let boxY;
+      let chipW = textW + padX * 2;
+      let textOffsetX = padX;
+      if (pluginOptions.align === 'top') {
+        const band = pluginOptions.targetBand;
+        let bandW = 0;
+        if (band && band.label) {
+          bandW = ctx.measureText(band.label).width + padX * 2 + 6;
+        }
+        chipW = textW + padX * 2 + 16;
+        textOffsetX = padX + 16;
+        boxX = area.left + 6 + bandW;
+        if (band && band.min !== null && band.min !== undefined && band.max !== null && band.max !== undefined) {
+          const yTop = Math.max(area.top, yScale.getPixelForValue(band.max));
+          const yBot = Math.min(area.bottom, yScale.getPixelForValue(band.min));
+          boxY = Math.min(yBot - h, yTop + 4);
+        } else {
+          boxY = area.top + 4;
+        }
+      } else {
+        boxY = Math.max(area.top + 1, Math.min(area.bottom - h - 1, y - h - 3 < area.top ? y + 3 : y - h - 3));
+        boxX = pluginOptions.align === 'right'
+          ? Math.max(area.left + 6, area.right - textW - padX * 2 - 6)
+          : area.left + 6;
+      }
       ctx.fillStyle = pluginOptions.labelBg || 'rgba(22, 24, 34, 0.85)';
-      ctx.fillRect(boxX, boxY, textW + padX * 2, h);
+      ctx.fillRect(boxX, boxY, chipW, h);
+      if (pluginOptions.align === 'top') {
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = pluginOptions.color || 'rgba(182, 189, 208, 0.75)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(boxX + padX, boxY + h / 2);
+        ctx.lineTo(boxX + padX + 12, boxY + h / 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       ctx.fillStyle = pluginOptions.labelColor || pluginOptions.color || '#f4f6fb';
       ctx.textBaseline = 'middle';
-      ctx.fillText(pluginOptions.label, boxX + padX, boxY + h / 2);
+      ctx.fillText(pluginOptions.label, boxX + textOffsetX, boxY + h / 2);
     }
     ctx.restore();
   },
@@ -253,6 +302,7 @@ function garminHub() {
     syncing: false,
     syncNotice: '',
     darkMode: true,
+    headerCollapsed: false,
     tab: 'today',
     metric: 'steps',
     range: '7d',
@@ -305,6 +355,27 @@ function garminHub() {
       document.body.classList.toggle('theme-light', !this.darkMode);
       this._lastIsDesktop = window.innerWidth >= 1024;
       this._lastRefreshAt = 0;
+      this._lastScrollY = window.scrollY;
+      let scrollRaf = null;
+      window.addEventListener('scroll', () => {
+        if (scrollRaf !== null) return;
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = null;
+          const y = window.scrollY;
+          if (window.innerWidth >= 640 || y <= 40) {
+            this.headerCollapsed = false;
+          } else if (y > this._lastScrollY + 6) {
+            if (this.$refs.headerTop) {
+              const h = this.$refs.headerTop.getBoundingClientRect().height + 8;
+              document.documentElement.style.setProperty('--header-hide', `${h}px`);
+            }
+            this.headerCollapsed = true;
+          } else if (y < this._lastScrollY - 6) {
+            this.headerCollapsed = false;
+          }
+          this._lastScrollY = y;
+        });
+      }, { passive: true });
 
       window.addEventListener('resize', () => {
         clearTimeout(this._resizeTimer);
@@ -1414,7 +1485,7 @@ function garminHub() {
             ? this.formatFormStatus(pmc.form_status)
             : (acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—'),
           delta: hasPmc
-            ? `Fitness ${pmc.ctl} · Freshness ${pmc.tsb > 0 ? '+' : ''}${pmc.tsb}`
+            ? `Fit ${pmc.ctl} · Fresh ${pmc.tsb > 0 ? '+' : ''}${pmc.tsb}`
             : this.formatAcwrStatus(acwr.status),
           tone: hasPmc
             ? this.formStatusTone(pmc.form_status)
@@ -1621,6 +1692,7 @@ function garminHub() {
           }
           return {
             title: 'Readiness (est.)',
+            seriesLabel: 'Readiness',
             latest: r.score !== null && r.score !== undefined ? `${r.score} / 100` : '—',
             badge: r.label || 'Proxy estimate',
             badgeColor: this.scoreColor(r.score),
@@ -1631,7 +1703,7 @@ function garminHub() {
             targetBand: { min: 75, max: 100, label: 'Optimal 75–100' },
             goal: avgReady,
             goalLabel: avgReady !== null ? `Avg ${avgReady}` : '',
-            goalAlign: 'right',
+            goalAlign: 'top',
             legend: '',
             labels,
             values,
@@ -2014,7 +2086,7 @@ function garminHub() {
               },
             }
           : {
-              label: cfg.title,
+              label: cfg.seriesLabel || cfg.title,
               order: 1,
               data: values,
               showLine: !cfg.pointsOnly,
@@ -2026,6 +2098,10 @@ function garminHub() {
               tension: 0.3,
               spanGaps: Boolean(cfg.sparse),
               pointRadius: values.map((v, i) => (v === null || v === undefined ? 0 : (i === lastNonNullIdx ? 4.5 : (cfg.pointsOnly ? 3.8 : baseRadius)))),
+              pointHoverRadius: 6.5,
+              pointHoverBorderWidth: 2,
+              pointHoverBorderColor: cssVar('--card') || '#161822',
+              pointHoverBackgroundColor: accent,
               pointBackgroundColor: Array.isArray(cfg.pointColors) ? cfg.pointColors : accent,
               pointBorderWidth: 0,
             };
@@ -2153,6 +2229,7 @@ function garminHub() {
               legend: { display: false },
               tooltip: {
                 enabled: true,
+                displayColors: false,
                 padding: 9,
                 cornerRadius: 8,
                 titleFont: { size: 12, weight: '600' },
@@ -2167,6 +2244,7 @@ function garminHub() {
                 },
               },
               referenceOverlay: {
+                crosshairColor: hexToRgba(textMuted, 0.5),
                 value: cfg.goal !== undefined ? cfg.goal : null,
                 label: cfg.goalLabel || '',
                 align: cfg.goalAlign || 'left',

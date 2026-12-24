@@ -1470,6 +1470,26 @@ button {
 }
 
 /* Responsive Breakpoints */
+@media (max-width: 639px) {
+  .app-header {
+    transition: transform 0.22s ease;
+    will-change: transform;
+  }
+
+  .app-header.is-collapsed {
+    transform: translateY(calc(-1 * var(--header-hide, 52px)));
+  }
+
+  .app-header .header-top {
+    transition: opacity 0.18s ease;
+  }
+
+  .app-header.is-collapsed .header-top {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 @media (min-width: 640px) {
   .header-inner {
     flex-direction: row;
@@ -1919,6 +1939,22 @@ button {
   border: 2px solid var(--card);
   transform: translate(-50%, -50%);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.bmi-range-labels {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.bmi-range-target-label {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--success);
+  white-space: nowrap;
 }
 
 .gain-badge {
