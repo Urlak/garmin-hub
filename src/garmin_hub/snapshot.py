@@ -618,7 +618,7 @@ def build_system_status(
             {
                 "code": "worker_silent",
                 "severity": "warning",
-                "message": f"No sync attempt for {attempt_age_hours}h; check if worker container is running.",
+                "message": f"No sync attempt for {attempt_age_hours}h; check that `garmin-hub serve` is running.",
             }
         )
     if latest_llm is not None and latest_llm["status"] != "ok":

@@ -45,6 +45,8 @@ from garmin_hub.snapshot import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+INITIAL_BACKFILL_DAYS = 30
+BACKGROUND_SYNC_DAYS = 4
 FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
     '<rect width="32" height="32" rx="8" fill="#161822"/>'
@@ -120,12 +122,47 @@ def create_app(
     *,
     sync_runner: Callable[[Settings, str, int], dict[str, Any]] | None = None,
     sync_cooldown_s: float = 60.0,
+    background_sync: bool = False,
+    backfill_runner: Callable[[Settings, str, int], dict[str, Any]] | None = None,
 ) -> FastAPI:
-    """Create the FastAPI application serving static UI, REST endpoints, and Streamable HTTP /mcp."""
+    """Create the FastAPI application serving static UI, REST endpoints, and Streamable HTTP /mcp.
+
+    background_sync=True (used by `garmin-hub serve`) runs the periodic sync loop in a daemon thread:
+    first run on an empty DB backfills INITIAL_BACKFILL_DAYS, then syncs every SYNC_INTERVAL_MINUTES.
+    """
     db_path = settings.data_dir / "garmin.sqlite"
     snapshot_path = settings.data_dir / "garmin.json"
     _sync_lock = threading.Lock()
     _last_sync_at: float | None = None
+    _stop_sync = threading.Event()
+
+    def _sync_loop(api_key: str) -> None:
+        from garmin_hub.cli import _run_backfill, _run_sync_cycle
+
+        sync = sync_runner or _run_sync_cycle
+        fill = backfill_runner or _run_backfill
+        conn = connect_db(db_path)
+        try:
+            db_empty = conn.execute("SELECT 1 FROM daily_metrics LIMIT 1").fetchone() is None
+        finally:
+            conn.close()
+        if db_empty:
+            print(f"First run: backfilling {INITIAL_BACKFILL_DAYS} days from Garmin...", flush=True)
+            try:
+                with _sync_lock:
+                    print(json.dumps(fill(settings, api_key, INITIAL_BACKFILL_DAYS)), flush=True)
+            except Exception as exc:  # noqa: BLE001 — keep server alive; periodic sync still runs
+                print(f"Initial backfill failed: {type(exc).__name__}: {exc}"[:500], flush=True)
+        while not _stop_sync.is_set():
+            try:
+                with _sync_lock:
+                    summary = sync(settings, api_key, BACKGROUND_SYNC_DAYS)
+                summary = dict(summary)
+                summary.pop("snapshot_path", None)
+                print(json.dumps(summary), flush=True)
+            except Exception as exc:  # noqa: BLE001 — keep loop alive on transient failures
+                print(f"Background sync failed: {type(exc).__name__}: {exc}"[:500], flush=True)
+            _stop_sync.wait(timeout=settings.sync_interval_minutes * 60)
 
     mcp_server = create_mcp_server(db_path, api_key_expires_at=settings.garmin_api_key_expires_at)
     mcp_app = create_mcp_http_app(mcp_server)
@@ -137,8 +174,15 @@ def create_app(
             init_db(conn)
         finally:
             conn.close()
+        api_key = settings.garmin_api_key.strip()
+        if background_sync:
+            if api_key:
+                threading.Thread(target=_sync_loop, args=(api_key,), name="garmin-sync", daemon=True).start()
+            else:
+                print("GARMIN_API_KEY is not set: background sync disabled (dashboard shows existing data only).", flush=True)
         async with mcp_server.session_manager.run():
             yield
+        _stop_sync.set()
 
     app = FastAPI(title="garmin-hub", version=__version__, lifespan=lifespan)
     app.add_middleware(BearerAuthMiddleware, mcp_api_key=settings.mcp_api_key)

@@ -29,11 +29,9 @@ Self-hosted Garmin Connect Personal API hub inside Tailscale: single-client coll
 # Create consistent atomic SQLite backup
 .venv/bin/garmin-hub backup --dest /path/to/backup.sqlite
 
-# Run FastAPI + Bearer-protected /mcp locally
+# Run everything: dashboard + API + /mcp + background sync every SYNC_INTERVAL_MINUTES
+# (first run on empty DB backfills 30 days; each sync may trigger the LLM brief: once sleep lands + once after a new workout, max 2/day)
 .venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080
-
-# Run periodic collector loop (every sync, incl. manual, may trigger the LLM brief: once sleep lands + once after a new workout, max 2/day)
-.venv/bin/garmin-hub worker --interval-minutes 60
 
 # Preview compact PII-free LLM prompt offline
 .venv/bin/garmin-hub analyze --dry-run --window-days 14

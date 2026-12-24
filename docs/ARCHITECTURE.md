@@ -11,7 +11,7 @@ flowchart LR
     end
 
     subgraph ingest["Ingestion (Implemented)"]
-        worker["worker / collector.py\n4d sync + backfill"]
+        worker["serve sync thread / collector.py\n4d sync + 30d first-run backfill"]
     end
 
     subgraph storage["Local Storage (./data)"]
@@ -66,7 +66,7 @@ flowchart LR
 | `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 9 bounded tools | Opens short-lived SQLite connection per tool call |
 | `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`) + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/` |
 | `static/` | Self-contained Apple Fitness × widget dashboard (`index.html`, `app.css`, `app.js`, vendored `chart.umd.min.js` & `alpine.min.js`, zero external CDNs) | Fetches local `/garmin.json`, `/api/*` |
-| `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot [--reparse]`, `backup`, `serve`, `worker`, `analyze`, `compare-llm` | Dispatches to modules above |
+| `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot [--reparse]`, `backup`, `serve` (web + background sync thread), `analyze`, `compare-llm` | Dispatches to modules above |
 | `llm.py` | Provider-agnostic daily brief generator (`openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`) and `compare-llm` benchmark | Calls configured LLM HTTP API via `httpx`; writes `llm_runs` |
 
 ## Data & API Contracts
@@ -101,6 +101,6 @@ flowchart LR
   - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`.
 
 ## Deployment & Security Boundary
-- **Docker Compose:** two containers from one `python:3.12-slim` image (`web` bound to `127.0.0.1:8080`, `worker` running `garmin-hub worker`), sharing `./data:/app/data`.
+- **Single process:** `garmin-hub serve` runs FastAPI plus a daemon sync thread (shares `/api/sync` lock). **Docker Compose:** one `web` container (`python:3.12-slim`, bound to `127.0.0.1:8080`) with `./data:/app/data`.
 - **Network:** expose only inside Tailscale via `tailscale serve --bg http://127.0.0.1:8080` (no public ports).
 - **Portability:** migrating from Mac/Synology DS220+ to HP ProDesk 600 G6 Mini requires copying `.env` and `./data/` and running `docker compose up -d --build`.

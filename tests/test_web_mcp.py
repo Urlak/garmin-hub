@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -578,6 +579,31 @@ class TestWebAndMcp(unittest.TestCase):
                 r_cd = client.post("/api/sync")
                 self.assertEqual(r_cd.status_code, 429)
                 self.assertEqual(calls, [2])
+
+    def test_serve_background_sync_backfills_empty_db_then_syncs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            calls: list[tuple[str, int]] = []
+            synced = threading.Event()
+
+            def fake_backfill(_settings: Settings, _api_key: str, days: int) -> dict[str, Any]:
+                calls.append(("backfill", days))
+                return {"chunks": 2}
+
+            def fake_sync(_settings: Settings, _api_key: str, days: int) -> dict[str, Any]:
+                calls.append(("sync", days))
+                synced.set()
+                return {"daily_rows": 4}
+
+            app = create_app(
+                _make_settings(data_dir, mcp_api_key="test-key"),
+                sync_runner=fake_sync,
+                backfill_runner=fake_backfill,
+                background_sync=True,
+            )
+            with TestClient(app):
+                self.assertTrue(synced.wait(timeout=5))
+            self.assertEqual(calls[:2], [("backfill", 30), ("sync", 4)])
 
 
 if __name__ == "__main__":

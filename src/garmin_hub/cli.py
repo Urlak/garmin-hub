@@ -5,9 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import signal
 import sys
-import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -195,7 +193,7 @@ def _maybe_run_daily_brief(
 
 
 def _brief_after_sync(conn: Any, settings: Settings) -> str | None:
-    """Post-sync brief hook shared by worker and manual sync; never fails the sync."""
+    """Post-sync brief hook shared by background and manual sync; never fails the sync."""
     try:
         llm_result = _maybe_run_daily_brief(conn, settings)
         if llm_result is None:
@@ -240,49 +238,23 @@ def _brief_after_sync(conn: Any, settings: Settings) -> str | None:
         return "error"
 
 
-def _run_worker(settings: Settings, *, interval_minutes: int, days: int, once: bool) -> int:
-    if interval_minutes <= 0:
-        raise ValueError(f"interval_minutes must be > 0, got {interval_minutes}")
-    api_key = require_garmin_api_key(settings)
-    stop_event = threading.Event()
-
-    def _handle_stop(_signum: int, _frame: Any) -> None:
-        stop_event.set()
-
-    signal.signal(signal.SIGTERM, _handle_stop)
-    signal.signal(signal.SIGINT, _handle_stop)
-
-    start_conn = connect_db(_db_path(settings))
+def _run_backfill(settings: Settings, api_key: str, days: int) -> dict[str, Any]:
+    conn = connect_db(_db_path(settings))
     try:
-        init_db(start_conn)
-        insert_service_event(
-            start_conn,
-            ts_utc=_utc_now_iso(),
-            source="worker",
-            level="info",
-            event="worker_start",
-            message=f"Worker started (interval={interval_minutes}m, days={days})",
-        )
-        start_conn.commit()
+        init_db(conn)
+        with GarminClientWrapper(api_key, token_cache_file=_token_cache_path(settings)) as client:
+            chunks = backfill(conn, client, days=days)
+        snap_path = _rebuild_snapshot(conn, settings)
     finally:
-        start_conn.close()
-
-    while not stop_event.is_set():
-        try:
-            summary = _run_sync_cycle(settings, api_key, days=days)
-            print(json.dumps(summary), flush=True)
-        except Exception as exc:  # noqa: BLE001 — keep worker alive on transient failures
-            print(
-                f"[{_utc_now_iso()}] worker sync error: {_safe_error_text(exc)}",
-                file=sys.stderr,
-                flush=True,
-            )
-            if once:
-                return 1
-        if once:
-            return 0
-        stop_event.wait(timeout=interval_minutes * 60)
-    return 0
+        conn.close()
+    return {
+        "chunks": len(chunks),
+        "daily_rows": sum(c.daily_rows for c in chunks),
+        "vo2_rows": sum(c.vo2_rows for c in chunks),
+        "activity_rows": sum(c.activity_rows for c in chunks),
+        "warnings": [w for c in chunks for w in c.warnings],
+        "snapshot_path": str(snap_path),
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -353,32 +325,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve_parser = subparsers.add_parser(
         "serve",
-        help="Run FastAPI server with /health, /garmin.json, /api/trends, and Bearer-protected /mcp",
+        help="Run dashboard + API + /mcp with built-in periodic sync and LLM brief (first run backfills 30 days)",
     )
     serve_parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     serve_parser.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
-
-    worker_parser = subparsers.add_parser(
-        "worker",
-        help="Run periodic sync + atomic snapshot loop with clean SIGTERM/SIGINT exit",
-    )
-    worker_parser.add_argument(
-        "--interval-minutes",
-        type=int,
-        default=None,
-        help="Sync interval in minutes (defaults to SYNC_INTERVAL_MINUTES from env)",
-    )
-    worker_parser.add_argument(
-        "--days",
-        type=int,
-        default=4,
-        help="Rolling window days per sync cycle (default: 4)",
-    )
-    worker_parser.add_argument(
-        "--once",
-        action="store_true",
-        help="Run a single sync cycle and exit",
-    )
 
     analyze_parser = subparsers.add_parser(
         "analyze",
@@ -435,27 +385,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "backfill":
             api_key = require_garmin_api_key(settings)
-            conn = connect_db(_db_path(settings))
-            try:
-                init_db(conn)
-                with GarminClientWrapper(api_key, token_cache_file=_token_cache_path(settings)) as client:
-                    chunks = backfill(conn, client, days=args.days)
-                snap_path = _rebuild_snapshot(conn, settings)
-            finally:
-                conn.close()
-            print(
-                json.dumps(
-                    {
-                        "chunks": len(chunks),
-                        "daily_rows": sum(c.daily_rows for c in chunks),
-                        "vo2_rows": sum(c.vo2_rows for c in chunks),
-                        "activity_rows": sum(c.activity_rows for c in chunks),
-                        "warnings": [w for c in chunks for w in c.warnings],
-                        "snapshot_path": str(snap_path),
-                    },
-                    indent=2,
-                )
-            )
+            print(json.dumps(_run_backfill(settings, api_key, days=args.days), indent=2))
             return 0
 
         if args.command == "snapshot":
@@ -482,14 +412,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from garmin_hub.web import create_app
 
-            uvicorn.run(create_app(settings), host=args.host, port=args.port)
+            uvicorn.run(create_app(settings, background_sync=True), host=args.host, port=args.port)
             return 0
-
-        if args.command == "worker":
-            interval = (
-                args.interval_minutes if args.interval_minutes is not None else settings.sync_interval_minutes
-            )
-            return _run_worker(settings, interval_minutes=interval, days=args.days, once=args.once)
 
         if args.command == "analyze":
             language = args.language or settings.llm_language
