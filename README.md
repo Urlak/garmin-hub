@@ -1,9 +1,28 @@
 # garmin-hub
 
-Self-hosted Garmin Connect Personal API hub: single-process collector, SQLite archive, atomic `garmin.json` snapshot, interactive web dashboard, optional LLM daily brief, and optional read-only Streamable HTTP MCP server (`/mcp`).
+Your self-hosted Garmin Connect health & training dashboard — runs locally from one command with SQLite storage, an optional daily AI brief, and an optional read-only MCP server.
 
-- **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- **Status & roadmap:** [docs/STATUS.md](docs/STATUS.md)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Local-first](https://img.shields.io/badge/storage-local%20SQLite-0f766e)
+
+## Features
+
+- **Local-first & private:** raw Garmin Personal API payloads and normalized metrics stay in `./data/garmin.sqlite` (WAL mode) with an atomic `garmin.json` snapshot. Zero external CDNs.
+- **One-command setup:** `uv run garmin-hub serve` handles everything in a single process — dashboard, REST API, optional `/mcp`, background sync, and automatic **30-day backfill** on first run.
+- **Clean dark/light dashboard:** Apple-Fitness-inspired **Today**, **Activities**, and **Insights** tabs built with vendored `Chart.js` and `Alpine.js`, including age/sex **VO2 max norms** and **BMI** scales.
+- **Smart daily AI brief (optional):** triggers automatically after any sync once last night's sleep arrives (noon fallback if no sleep) and once more after a new workout (max **2 briefs/day**). Prompts contain only compact numeric/enum deltas — never activity names, GPS coordinates, or user IDs.
+- **Read-only MCP server (optional):** expose 9 bounded health/training tools over Streamable HTTP (`/mcp`) with Bearer token auth.
+
+## Screenshots
+
+> All screenshots below use 100% synthetic demo data.
+
+| Today Dashboard | VO2 Max Norms Scale |
+| :---: | :---: |
+| ![Today dashboard](docs/screenshots/today.png) | ![VO2 max norms scale](docs/screenshots/vo2.png) |
+| **Insights & Morning Brief** | **Activities & HR Zones** |
+| ![Insights tab](docs/screenshots/insights.png) | ![Activities tab](docs/screenshots/activities.png) |
 
 ## Quick Start (`uv`)
 
@@ -16,14 +35,17 @@ Self-hosted Garmin Connect Personal API hub: single-process collector, SQLite ar
    git clone <repo-url> && cd garmin-hub
    cp .env.template .env
    ```
-3. Edit `.env` and set `GARMIN_API_KEY` (the only required key). `LLM_*`, `MCP_API_KEY`, and profile overrides (`USER_GENDER`, `USER_BIRTH_YEAR`, `USER_HEIGHT_CM` — auto-synced from Garmin by default) are optional.
+3. Edit `.env` and set `GARMIN_API_KEY` (the only required key). Everything else is optional:
+   - `LLM_*` — daily AI brief.
+   - `MCP_API_KEY` — enable read-only `/mcp`.
+   - `USER_GENDER`, `USER_BIRTH_YEAR` (`YYYY`), `USER_HEIGHT_CM` — optional overrides for VO2 max norms & BMI target (auto-synced from Garmin by default).
 4. Start everything with one command:
    ```bash
    uv run garmin-hub serve
    ```
 5. Open `http://127.0.0.1:8080`.
 
-On first run with an empty database, `serve` automatically backfills the last **30 days** from Garmin, then syncs every `SYNC_INTERVAL_MINUTES` (default `60`). If an LLM provider is configured, each sync (background or manual Sync button) generates a daily brief once last night's sleep arrives (noon fallback if no sleep) and once more after a new workout finishes (max **2 briefs/day**).
+On first run with an empty database, `serve` automatically backfills the last **30 days** from Garmin, then syncs every `SYNC_INTERVAL_MINUTES` (default `60`).
 
 ## Setup with an AI Agent
 
@@ -92,9 +114,13 @@ uv run garmin-hub compare-llm --models "openrouter:deepseek/deepseek-chat,openro
 - **REST & UI:** `GET /` (responsive dark/light dashboard), `GET /health`, `GET /garmin.json` (`Cache-Control: no-store`), `GET /api/trends?days=30`, `GET /api/activities?days=90`, `GET /api/briefs?limit=14`, `POST /api/sync`.
 - **MCP (`POST /mcp`, read-only, Bearer auth):** `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`.
 
-## Tests (Offline)
+## Documentation & Tests
+
+- **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Status & roadmap:** [docs/STATUS.md](docs/STATUS.md)
 
 ```bash
+# Run offline unit & integration tests
 uv run python -m unittest discover -s tests -v
 ```
 
