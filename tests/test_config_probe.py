@@ -17,7 +17,7 @@ class TestConfigAndProbe(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             env_path = Path(tmpdir) / ".env"
             env_path.write_text(
-                "GARMIN_API_KEY=test-key-from-file\nSYNC_INTERVAL_MINUTES=30\nDATA_DIR=custom_data\nLLM_LANGUAGE=ru\nLLM_DAILY_HOUR=8\n",
+                "GARMIN_API_KEY=test-key-from-file\nSYNC_INTERVAL_MINUTES=30\nDATA_DIR=custom_data\nLLM_LANGUAGE=ru\n",
                 encoding="utf-8",
             )
             with mock.patch.dict(os.environ, {}, clear=True):
@@ -27,7 +27,6 @@ class TestConfigAndProbe(unittest.TestCase):
                 self.assertEqual(settings.data_dir, Path("custom_data"))
                 self.assertEqual(settings.llm_provider, "none")
                 self.assertEqual(settings.llm_language, "ru")
-                self.assertEqual(settings.llm_daily_hour, 8)
 
         with mock.patch.dict(os.environ, {"SYNC_INTERVAL_MINUTES": "15"}, clear=True):
             settings = load_settings(env_file=Path("/nonexistent/.env"))
@@ -35,11 +34,6 @@ class TestConfigAndProbe(unittest.TestCase):
             self.assertEqual(settings.sync_interval_minutes, 15)
             self.assertEqual(settings.data_dir, Path("./data"))
             self.assertEqual(settings.llm_language, "en")
-            self.assertEqual(settings.llm_daily_hour, 7)
-
-        with mock.patch.dict(os.environ, {"LLM_DAILY_HOUR": "25"}, clear=True):
-            with self.assertRaises(ValueError):
-                load_settings(env_file=Path("/nonexistent/.env"))
 
     def test_require_garmin_api_key_raises_when_missing(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):

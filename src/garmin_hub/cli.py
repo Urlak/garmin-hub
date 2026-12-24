@@ -116,9 +116,11 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
         )
         conn.commit()
         snap_path = _rebuild_snapshot(conn, settings)
+        llm_brief_status = _brief_after_sync(conn, settings)
     finally:
         conn.close()
     return {
+        "llm_brief_status": llm_brief_status,
         "ts_utc": ok_ts,
         "start_date": stats.start_date,
         "end_date": stats.end_date,
@@ -131,31 +133,47 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
     }
 
 
+BRIEF_MAX_PER_DAY = 2
+BRIEF_NO_SLEEP_FALLBACK_HOUR = 12
+
+
 def _maybe_run_daily_brief(
     conn: Any,
     settings: Settings,
     *,
     now: dt.datetime | None = None,
     window_days: int = 14,
-    sleep_fallback_hour: int = 12,
 ) -> LlmRunResult | None:
+    """Run after every sync. Brief #1 once last night's sleep lands (noon fallback without it);
+    brief #2 only if a workout finishes after brief #1. At most BRIEF_MAX_PER_DAY per local day."""
     provider = settings.llm_provider.strip().lower()
     if provider == "none" or not settings.llm_model.strip():
         return None
     local_now = now if now is not None else user_now(conn)
-    if local_now.hour < settings.llm_daily_hour:
-        return None
     today_iso = local_now.date().isoformat()
     state = get_sync_state(conn)
-    if state.get("last_llm_brief_date") == today_iso:
+    briefs_today = int(state.get("llm_briefs_today") or 1) if state.get("last_llm_brief_date") == today_iso else 0
+    if briefs_today >= BRIEF_MAX_PER_DAY:
         return None
-    if local_now.hour < sleep_fallback_hour:
+    if briefs_today == 0:
         row = conn.execute(
             "SELECT sleep_seconds FROM daily_metrics WHERE date_iso = ?",
             (today_iso,),
         ).fetchone()
-        sleep_sec = row["sleep_seconds"] if row is not None else None
-        if sleep_sec is None or float(sleep_sec) <= 0:
+        has_sleep = row is not None and row["sleep_seconds"] is not None and float(row["sleep_seconds"]) > 0
+        if not has_sleep and local_now.hour < BRIEF_NO_SLEEP_FALLBACK_HOUR:
+            return None
+    else:
+        new_workout = conn.execute(
+            """
+            SELECT 1 FROM activities
+            WHERE date_iso = ? AND duration_s IS NOT NULL
+              AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds') > datetime(?)
+            LIMIT 1
+            """,
+            (today_iso, state.get("last_llm_brief_at", "")),
+        ).fetchone()
+        if new_workout is None:
             return None
     _run_id, result = run_daily_brief(
         conn,
@@ -168,10 +186,58 @@ def _maybe_run_daily_brief(
         today=local_now.date(),
     )
     if result.status == "ok":
-        updated_at = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        updated_at = _utc_now_iso()
         set_sync_state(conn, "last_llm_brief_date", today_iso, updated_at)
+        set_sync_state(conn, "llm_briefs_today", str(briefs_today + 1), updated_at)
+        set_sync_state(conn, "last_llm_brief_at", updated_at, updated_at)
         conn.commit()
     return result
+
+
+def _brief_after_sync(conn: Any, settings: Settings) -> str | None:
+    """Post-sync brief hook shared by worker and manual sync; never fails the sync."""
+    try:
+        llm_result = _maybe_run_daily_brief(conn, settings)
+        if llm_result is None:
+            return None
+        if llm_result.status == "ok":
+            insert_service_event(
+                conn,
+                ts_utc=_utc_now_iso(),
+                source="llm",
+                level="info",
+                event="llm_ok",
+                message=f"Daily brief generated ({llm_result.provider}:{llm_result.model})",
+                details={
+                    "provider": llm_result.provider,
+                    "model": llm_result.model,
+                    "cost_usd": llm_result.cost_usd,
+                    "latency_ms": llm_result.latency_ms,
+                },
+            )
+            conn.commit()
+            _rebuild_snapshot(conn, settings)
+        else:
+            err_msg = str(llm_result.error_text or "LLM brief failed")[:500]
+            insert_service_event(
+                conn,
+                ts_utc=_utc_now_iso(),
+                source="llm",
+                level="error",
+                event="llm_error",
+                message=err_msg,
+                details={"provider": llm_result.provider, "model": llm_result.model},
+            )
+            conn.commit()
+            print(
+                f"[{_utc_now_iso()}] llm error ({llm_result.provider}:{llm_result.model}): {err_msg}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return llm_result.status
+    except Exception as exc:  # noqa: BLE001 — never fail sync cycle on LLM error
+        print(f"[{_utc_now_iso()}] llm error: {_safe_error_text(exc)}", file=sys.stderr, flush=True)
+        return "error"
 
 
 def _run_worker(settings: Settings, *, interval_minutes: int, days: int, once: bool) -> int:
@@ -204,58 +270,6 @@ def _run_worker(settings: Settings, *, interval_minutes: int, days: int, once: b
     while not stop_event.is_set():
         try:
             summary = _run_sync_cycle(settings, api_key, days=days)
-            try:
-                conn = connect_db(_db_path(settings))
-                try:
-                    init_db(conn)
-                    llm_result = _maybe_run_daily_brief(conn, settings)
-                    if llm_result is not None:
-                        summary["llm_brief_status"] = llm_result.status
-                        if llm_result.status == "ok":
-                            insert_service_event(
-                                conn,
-                                ts_utc=_utc_now_iso(),
-                                source="llm",
-                                level="info",
-                                event="llm_ok",
-                                message=f"Daily brief generated ({llm_result.provider}:{llm_result.model})",
-                                details={
-                                    "provider": llm_result.provider,
-                                    "model": llm_result.model,
-                                    "cost_usd": llm_result.cost_usd,
-                                    "latency_ms": llm_result.latency_ms,
-                                },
-                            )
-                            conn.commit()
-                            _rebuild_snapshot(conn, settings)
-                        else:
-                            err_msg = str(llm_result.error_text or "LLM brief failed")[:500]
-                            insert_service_event(
-                                conn,
-                                ts_utc=_utc_now_iso(),
-                                source="llm",
-                                level="error",
-                                event="llm_error",
-                                message=err_msg,
-                                details={
-                                    "provider": llm_result.provider,
-                                    "model": llm_result.model,
-                                },
-                            )
-                            conn.commit()
-                            print(
-                                f"[{_utc_now_iso()}] worker llm error ({llm_result.provider}:{llm_result.model}): {err_msg}",
-                                file=sys.stderr,
-                                flush=True,
-                            )
-                finally:
-                    conn.close()
-            except Exception as exc:  # noqa: BLE001 — never fail sync cycle on LLM error
-                print(
-                    f"[{_utc_now_iso()}] worker llm error: {_safe_error_text(exc)}",
-                    file=sys.stderr,
-                    flush=True,
-                )
             print(json.dumps(summary), flush=True)
         except Exception as exc:  # noqa: BLE001 — keep worker alive on transient failures
             print(

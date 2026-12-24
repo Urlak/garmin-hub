@@ -32,7 +32,7 @@ Self-hosted Garmin Connect Personal API hub inside Tailscale: single-client coll
 # Run FastAPI + Bearer-protected /mcp locally
 .venv/bin/garmin-hub serve --host 127.0.0.1 --port 8080
 
-# Run periodic collector loop (plus optional daily LLM brief after LLM_DAILY_HOUR)
+# Run periodic collector loop (every sync, incl. manual, may trigger the LLM brief: once sleep lands + once after a new workout, max 2/day)
 .venv/bin/garmin-hub worker --interval-minutes 60
 
 # Preview compact PII-free LLM prompt offline

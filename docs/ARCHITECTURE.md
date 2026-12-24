@@ -77,7 +77,7 @@ flowchart LR
 - `vo2_max_records(date_iso PK, ...)` — sparse `vo2_max_running`, `vo2_max_cycling`, `vo2_max_generic`, `fitness_age`, `achievable_fitness_age`, `source_endpoint`, `updated_at`. Merged via `COALESCE`.
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
-- `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date`, and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
+- `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date` / `llm_briefs_today` / `last_llm_brief_at` (post-sync brief trigger: on sleep arrival or noon fallback, then once after a new workout, max 2/day), and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
 - `service_events(id PK, ts_utc, source, level, event, message, details_json)` — bounded operational event log (last 500 rows) recording `worker_start`, `sync_ok`/`sync_warning`/`sync_error`/`auth_error`, and `llm_ok`/`llm_error`.
 
 ### Snapshot (`data/garmin.json`, schema v1)
