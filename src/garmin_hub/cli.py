@@ -82,7 +82,7 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
             insert_service_event(
                 conn,
                 ts_utc=err_ts,
-                source="worker",
+                source="sync",
                 level="error",
                 event=event_name,
                 message=err_text,
@@ -100,7 +100,7 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
         insert_service_event(
             conn,
             ts_utc=ok_ts,
-            source="worker",
+            source="sync",
             level=level,
             event=event_name,
             message=msg,

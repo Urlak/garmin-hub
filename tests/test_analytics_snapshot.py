@@ -586,7 +586,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 insert_service_event(
                     conn,
                     ts_utc="2026-12-23T11:30:00Z",
-                    source="worker",
+                    source="sync",
                     level="info",
                     event="sync_ok",
                     message="Synced OK",
@@ -599,7 +599,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 self.assertEqual(ok_status["counts"]["service_events"], 1)
                 self.assertEqual(len(ok_status["recent_events"]), 1)
 
-                # Trigger expired key, sync error, silent worker, and failed LLM run.
+                # Trigger expired key, sync error, silent sync, and failed LLM run.
                 set_sync_state(conn, "last_attempt_at", "2026-12-23T06:00:00Z", "2026-12-23T06:00:00Z")
                 set_sync_state(conn, "last_error", "HttpError: 401", "2026-12-23T06:00:00Z")
                 insert_llm_run(
@@ -623,7 +623,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 self.assertEqual(bad_status["overall_status"], "error")
                 codes = {item["code"] for item in bad_status["issues"]}
                 self.assertTrue(
-                    {"api_key_expired", "last_sync_failed", "worker_silent", "last_llm_failed"}.issubset(codes)
+                    {"api_key_expired", "last_sync_failed", "sync_silent", "last_llm_failed"}.issubset(codes)
                 )
                 self.assertTrue(bad_status["api_key"]["expired"])
             finally:

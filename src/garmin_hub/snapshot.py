@@ -510,7 +510,7 @@ def build_system_status(
     *,
     api_key_expires_at: str = "",
     stale_after_hours: float = 6.0,
-    worker_silent_after_hours: float = 3.0,
+    sync_silent_after_hours: float = 3.0,
     event_limit: int = 20,
     event_level: str | None = None,
     now: dt.datetime | None = None,
@@ -613,10 +613,10 @@ def build_system_status(
                 ),
             }
         )
-    if attempt_age_hours is not None and attempt_age_hours > worker_silent_after_hours:
+    if attempt_age_hours is not None and attempt_age_hours > sync_silent_after_hours:
         issues.append(
             {
-                "code": "worker_silent",
+                "code": "sync_silent",
                 "severity": "warning",
                 "message": f"No sync attempt for {attempt_age_hours}h; check that `garmin-hub serve` is running.",
             }

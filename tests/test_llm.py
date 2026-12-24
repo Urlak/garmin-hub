@@ -1,4 +1,4 @@
-"""Offline tests for provider-agnostic LLM daily briefs, compare-llm, CLI dry-run, and worker gate."""
+"""Offline tests for provider-agnostic LLM daily briefs, compare-llm, CLI dry-run, and post-sync brief trigger."""
 
 from __future__ import annotations
 

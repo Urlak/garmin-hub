@@ -822,7 +822,7 @@ class TestDbAndCollector(unittest.TestCase):
                     insert_service_event(
                         conn,
                         ts_utc=f"2026-12-23T00:0{idx}:00Z",
-                        source="worker",
+                        source="sync",
                         level="error" if idx % 2 == 1 else "info",
                         event=f"ev_{idx}",
                         message=f"msg {idx}",
