@@ -1042,6 +1042,13 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                     "daily_vo2_max",
                     "2026-12-23T12:00:00Z",
                 )
+                upsert_daily_metric(
+                    conn,
+                    today.isoformat(),
+                    {"weight_kg": 81.0},
+                    "2026-12-23T12:00:00Z",
+                )
+                set_sync_state(conn, "weight_goal_kg", "72.0", "2026-12-23T12:00:00Z")
                 conn.commit()
 
                 # No raw user_profile snapshot: overrides populate profile and VO2 max category.
@@ -1060,6 +1067,15 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                     snap_no_raw["today"]["vo2_max"]["category"],
                     classify_vo2_max(45.0, gender="male", age_years=35),
                 )
+                # BMI, goal BMI, Mifflin-St Jeor BMR, and Tanaka max HR fallback
+                self.assertEqual(snap_no_raw["today"]["weight"]["bmi"], 25.0)
+                self.assertEqual(snap_no_raw["today"]["weight"]["goal_bmi"], 22.2)
+                self.assertEqual(
+                    snap_no_raw["today"]["weight"]["bmr_est_kcal"],
+                    int(round(10.0 * 81.0 + 6.25 * 180.0 - 5.0 * 35 + 5.0)),
+                )
+                self.assertEqual(snap_no_raw["insights"]["hr_profile"]["max_hr_used"], int(round(208.0 - 0.7 * 35)))
+                self.assertEqual(snap_no_raw["insights"]["hr_profile"]["max_hr_source"], "tanaka_est")
 
                 # With raw user_profile snapshot: partial override preserves unoverridden fields.
                 conn.execute(

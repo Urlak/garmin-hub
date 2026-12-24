@@ -1857,6 +1857,7 @@ def compute_weight_analytics(
     today: dt.date,
     goal_kg: float | None = None,
     alpha: float = 0.25,
+    user_profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Extend latest weight with goal, EMA, weekly rate, completed-day TDEE, implied kcal delta, and ETA."""
     base = select_latest_weight(daily_rows, today=today)
@@ -1944,6 +1945,22 @@ def compute_weight_analytics(
             else:
                 eta_status = "stalled"
 
+    bmi: float | None = None
+    goal_bmi: float | None = None
+    bmr_est_kcal: int | None = None
+    if user_profile is not None:
+        height_cm = _as_float(user_profile.get("height_cm"))
+        age_years = _as_float(user_profile.get("age_years"))
+        gender = str(user_profile.get("gender") or "").strip().lower()
+        if height_cm is not None and height_cm > 0:
+            height_m = height_cm / 100.0
+            bmi = round(base["value"] / (height_m * height_m), 1)
+            if clean_goal is not None:
+                goal_bmi = round(clean_goal / (height_m * height_m), 1)
+        if gender in ("male", "female") and height_cm is not None and height_cm > 0 and age_years is not None and age_years > 0:
+            offset = 5.0 if gender == "male" else -161.0
+            bmr_est_kcal = int(round(10.0 * base["value"] + 6.25 * height_cm - 5.0 * age_years + offset))
+
     return {
         **base,
         "goal_kg": clean_goal,
@@ -1960,6 +1977,9 @@ def compute_weight_analytics(
         "eta_days": eta_days,
         "eta_date": eta_date,
         "eta_status": eta_status,
+        "bmi": bmi,
+        "goal_bmi": goal_bmi,
+        "bmr_est_kcal": bmr_est_kcal,
     }
 
 

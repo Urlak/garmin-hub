@@ -188,6 +188,9 @@ def _maybe_run_daily_brief(
         base_url=settings.llm_base_url,
         language=settings.llm_language,
         today=local_now.date(),
+        user_gender=settings.user_gender,
+        user_birth_year=settings.user_birth_year,
+        user_height_cm=settings.user_height_cm,
     )
     if result.status == "ok":
         updated_at = _utc_now_iso()
@@ -427,7 +430,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             try:
                 init_db(conn)
                 if args.dry_run:
-                    context = build_analysis_context(conn, window_days=args.window_days)
+                    context = build_analysis_context(
+                        conn,
+                        window_days=args.window_days,
+                        user_gender=settings.user_gender,
+                        user_birth_year=settings.user_birth_year,
+                        user_height_cm=settings.user_height_cm,
+                    )
                     system_prompt, user_prompt = build_prompts(context, language=language)
                     print(
                         json.dumps(
@@ -458,6 +467,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     api_key=settings.llm_api_key,
                     base_url=base_url,
                     language=language,
+                    user_gender=settings.user_gender,
+                    user_birth_year=settings.user_birth_year,
+                    user_height_cm=settings.user_height_cm,
                 )
                 snap_path = str(_rebuild_snapshot(conn, settings)) if result.status == "ok" else None
             finally:

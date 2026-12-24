@@ -354,7 +354,12 @@ def create_app(
             "readiness": compute_readiness(baseline_dicts, load_dicts, today=today, baselines=baselines),
             "acwr": compute_acwr(load_dicts, today=today),
             "pmc": compute_pmc(load_dicts, today=today),
-            "weight": compute_weight_analytics(baseline_dicts, today=today, goal_kg=weight_goal_kg),
+            "weight": compute_weight_analytics(
+                baseline_dicts,
+                today=today,
+                goal_kg=weight_goal_kg,
+                user_profile=insights.get("user_profile"),
+            ),
             "insights": insights,
         }
 

@@ -566,6 +566,28 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertNotIn("Secret Gym Session", raw)
         self.assertNotIn("999888777", raw)
 
+    def test_context_includes_profile_and_vo2_category_without_pii(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                ctx = build_analysis_context(
+                    conn,
+                    window_days=14,
+                    today=today,
+                    user_gender="male",
+                    user_birth_year=1991,
+                    user_height_cm=180.0,
+                )
+            finally:
+                conn.close()
+
+        self.assertEqual(ctx["profile"], {"gender": "male", "age_years": 35})
+        self.assertEqual(ctx["today"]["vo2_max"]["category"], "Good")
+        self.assertNotIn("birthDate", json.dumps(ctx))
+        self.assertNotIn("SECRET HOME NEIGHBORHOOD RUN", json.dumps(ctx))
+
 
 if __name__ == "__main__":
     unittest.main()

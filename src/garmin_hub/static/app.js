@@ -1830,8 +1830,10 @@ function garminHub() {
               },
               {
                 label: 'Daily burn (7d)',
-                value: w.tdee_7d_median ? `${Math.round(w.tdee_7d_median).toLocaleString()} kcal` : '—',
-                sub: kcalSub,
+                value: w.tdee_7d_median
+                  ? `${Math.round(w.tdee_7d_median).toLocaleString()} kcal`
+                  : (w.bmr_est_kcal ? `~${Math.round(w.bmr_est_kcal).toLocaleString()} kcal` : '—'),
+                sub: w.tdee_7d_median ? kcalSub : (w.bmr_est_kcal ? 'BMR est. (Mifflin)' : kcalSub),
               },
               {
                 label: 'Goal pace',

@@ -285,6 +285,14 @@ def build_insights_bundle(
         if user_gender is not None:
             merged["gender"] = user_gender.strip().lower()
         user_profile = merged
+    if hr_profile["max_hr_used"] is None and user_profile is not None:
+        prof_age = user_profile.get("age_years")
+        if prof_age is not None and float(prof_age) > 0:
+            hr_profile = {
+                **hr_profile,
+                "max_hr_used": int(round(208.0 - 0.7 * float(prof_age))),
+                "max_hr_source": "tanaka_est",
+            }
     activity_dicts = [dict(r) for r in activity_rows]
     if vo2_rows is None:
         fetched_vo2 = conn.execute(
@@ -467,7 +475,12 @@ def build_snapshot(
     readiness_latest = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
     acwr_latest = compute_acwr(load_dicts, today=target_today)
     pmc_latest = insights["pmc"]
-    weight_latest = compute_weight_analytics(daily_dicts, today=target_today, goal_kg=weight_goal_kg)
+    weight_latest = compute_weight_analytics(
+        daily_dicts,
+        today=target_today,
+        goal_kg=weight_goal_kg,
+        user_profile=insights.get("user_profile"),
+    )
 
     date_keys = [str(r["date_iso"]) for r in daily_dicts]
     readiness_series = compute_daily_readiness_series(daily_dicts, load_dicts, baselines)

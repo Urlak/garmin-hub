@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import httpx
 
 from garmin_hub.analytics import (
+    classify_vo2_max,
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
@@ -254,6 +255,9 @@ def build_analysis_context(
     *,
     window_days: int = 14,
     today: dt.date | None = None,
+    user_gender: str | None = None,
+    user_birth_year: int | None = None,
+    user_height_cm: float | None = None,
 ) -> dict[str, Any]:
     """Build compact, PII-free numeric context from local SQLite (no activity names or GPS)."""
     bounded_window = max(1, min(90, int(window_days)))
@@ -313,11 +317,20 @@ def build_analysis_context(
         load_dicts,
         today=target_today,
         vo2_rows=[dict(row) for row in vo2_rows],
+        user_height_cm=user_height_cm,
+        user_birth_year=user_birth_year,
+        user_gender=user_gender,
     )
+    prof = insights.get("user_profile") or {}
     baselines = compute_baselines(daily_dicts, today=target_today)
     readiness = compute_readiness(daily_dicts, load_dicts, today=target_today, baselines=baselines)
     acwr = compute_acwr(load_dicts, today=target_today)
-    weight = compute_weight_analytics(daily_dicts, today=target_today, goal_kg=weight_goal_kg)
+    weight = compute_weight_analytics(
+        daily_dicts,
+        today=target_today,
+        goal_kg=weight_goal_kg,
+        user_profile=prof or None,
+    )
 
     core_daily = [row for row in daily_dicts if has_core_daily_metrics(row)]
     latest_daily = core_daily[-1] if core_daily else (daily_dicts[-1] if daily_dicts else {})
@@ -354,12 +367,24 @@ def build_analysis_context(
                 "implied_daily_kcal_delta",
                 "eta_days",
                 "eta_status",
+                "bmi",
+                "goal_bmi",
+                "bmr_est_kcal",
             ),
         )
     if vo2_latest:
-        today_ctx["vo2_max"] = _compact_dict(
+        fa_age = (insights.get("fitness_age") or {}).get("chronological_age")
+        vo2_cat = classify_vo2_max(
+            vo2_latest.get("value"),
+            gender=prof.get("gender"),
+            age_years=prof.get("age_years") if prof.get("age_years") is not None else fa_age,
+        )
+        vo2_ctx = _compact_dict(
             vo2_latest, ("value", "sport", "recorded_date", "days_ago", "fitness_age")
         )
+        if vo2_cat is not None:
+            vo2_ctx["category"] = vo2_cat
+        today_ctx["vo2_max"] = vo2_ctx
 
     dc = insights.get("data_coverage") or {}
     unavailable_domains = list(dc.get("unavailable_domains") or [])
@@ -497,7 +522,7 @@ def build_analysis_context(
     if bedtime_var_raw is not None:
         baselines_ctx["bedtime_variability"] = f"±{bedtime_var_raw}"
 
-    return {
+    ctx: dict[str, Any] = {
         "as_of_date": target_today.isoformat(),
         "window_days": bounded_window,
         "today": today_ctx,
@@ -506,6 +531,10 @@ def build_analysis_context(
         "recent_activities": recent_activities,
         "insights": compact_insights,
     }
+    profile_ctx = _compact_dict(prof, ("gender", "age_years"))
+    if profile_ctx:
+        ctx["profile"] = profile_ctx
+    return ctx
 
 
 def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[str, str]:
@@ -839,11 +868,21 @@ def run_daily_brief(
     base_url: str = "",
     language: str = "en",
     today: dt.date | None = None,
+    user_gender: str | None = None,
+    user_birth_year: int | None = None,
+    user_height_cm: float | None = None,
     env: Mapping[str, str] | None = None,
     client: httpx.Client | None = None,
 ) -> tuple[int, LlmRunResult]:
     """Generate one daily brief from compact SQLite context and persist ok/error row in llm_runs."""
-    context = build_analysis_context(conn, window_days=window_days, today=today)
+    context = build_analysis_context(
+        conn,
+        window_days=window_days,
+        today=today,
+        user_gender=user_gender,
+        user_birth_year=user_birth_year,
+        user_height_cm=user_height_cm,
+    )
     system_prompt, user_prompt = build_prompts(context, language=language)
     result = call_llm(
         provider=provider,
