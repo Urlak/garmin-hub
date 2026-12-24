@@ -1,6 +1,6 @@
 # Architecture — `garmin-hub`
 
-Self-hosted Garmin Connect Personal API hub inside Tailscale. Single API client writes immutable raw payloads and normalized metrics into SQLite WAL; REST endpoints, the read-only MCP server, the web dashboard, and the LLM brief read exclusively from local storage.
+Self-hosted Garmin Connect Personal API hub (optionally exposed inside Tailscale). Single API client writes immutable raw payloads and normalized metrics into SQLite WAL; REST endpoints, the read-only MCP server, the web dashboard, and the LLM brief read exclusively from local storage.
 
 ## Overview
 
@@ -25,9 +25,9 @@ flowchart LR
     end
 
     subgraph consumers["Consumers"]
-        hermes(["Hermes / Antigravity\nMCP Client"])
+        mcp_client(["MCP Client\nStreamable HTTP"])
         ui["Web Dashboard\nChart.js + Alpine.js"]
-        obsidian(["Obsidian Vault (Ph.5)\nGarmin_Trends.md"])
+        md_export(["Markdown Export (Ph.5)\nGarmin_Trends.md"])
     end
 
     subgraph legend["Legend"]
@@ -41,13 +41,13 @@ flowchart LR
     db -->|"read trends"| api
     snap -->|"serve snapshot"| api
     db -->|"compact deltas"| llm
-    api -->|"Bearer /mcp"| hermes
+    api -->|"Bearer /mcp"| mcp_client
     api -->|"HTTP static UI"| ui
     llm -->|"brief card"| ui
-    db -.->|"read-only export"| obsidian
+    db -.->|"read-only export"| md_export
 
     classDef planned stroke-dasharray: 5 5
-    class obsidian,l3 planned
+    class md_export,l3 planned
 ```
 
 > **Note:** `llm.py` persists run metrics and brief JSON into `llm_runs` inside `garmin.sqlite`, after which `snapshot.py` includes the latest brief in `garmin.json`. `.env` loading and Bearer token checks happen at entrypoints/middleware and are omitted from the overview diagram.
@@ -103,4 +103,4 @@ flowchart LR
 ## Deployment & Security Boundary
 - **Single process:** `garmin-hub serve` runs FastAPI plus a daemon sync thread (shares `/api/sync` lock). **Docker Compose:** one `web` container (`python:3.12-slim`, bound to `127.0.0.1:8080`) with `./data:/app/data`.
 - **Network:** expose only inside Tailscale via `tailscale serve --bg http://127.0.0.1:8080` (no public ports).
-- **Portability:** migrating from Mac/Synology DS220+ to HP ProDesk 600 G6 Mini requires copying `.env` and `./data/` and running `docker compose up -d --build`.
+- **Portability:** migrating between hosts requires copying `.env` and `./data/` and running `docker compose up -d --build`.

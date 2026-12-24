@@ -1,6 +1,6 @@
 # AGENTS.md
 
-**garmin-hub** — self-hosted Garmin Connect Personal API collector, SQLite archive, atomic `garmin.json` snapshot, interactive web dashboard, LLM daily brief, and read-only MCP server for Hermes Agent inside Tailscale.
+**garmin-hub** — self-hosted Garmin Connect Personal API collector, SQLite archive, atomic `garmin.json` snapshot, interactive web dashboard, LLM daily brief, and read-only MCP server for MCP clients.
 
 - **Status & roadmap:** `docs/STATUS.md`
 - **Architecture:** `docs/ARCHITECTURE.md`

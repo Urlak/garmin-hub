@@ -51,7 +51,7 @@ Leave `MCP_API_KEY` blank to keep `/mcp` disabled (returns `503`). To enable it,
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Connect your MCP client (e.g. Hermes Agent, Antigravity) to:
+Connect your MCP client (e.g. Claude, Cursor, or any Streamable HTTP MCP client) to:
 - **URL:** `http://127.0.0.1:8080/mcp` (or `https://<your-tailnet-host>/mcp` via Tailscale)
 - **Transport:** Streamable HTTP (`stateless_http=True`, `json_response=True`)
 - **Header:** `Authorization: Bearer <MCP_API_KEY>`
