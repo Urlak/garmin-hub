@@ -1,18 +1,80 @@
-# garmin-hub
+# Garmin Hub
 
-Your self-hosted Garmin Connect health & training dashboard — runs locally from one command with SQLite storage, an optional daily AI brief, and an optional read-only MCP server.
+Garmin Hub is a personal health and training dashboard that runs privately on your own computer (macOS or Windows) using your official Garmin Connect Personal API key. See your sleep, recovery, heart rate variability, VO2 max norms, weight trends, and workouts in one fast dark/light interface — with an optional daily AI coach summary.
 
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Local-first](https://img.shields.io/badge/storage-local%20SQLite-0f766e)
 
-## Features
+## Getting Started
 
-- **Local-first & private:** raw Garmin Personal API payloads and normalized metrics stay in `./data/garmin.sqlite` (WAL mode) with an atomic `garmin.json` snapshot. Zero external CDNs.
-- **One-command setup:** `uv run garmin-hub serve` handles everything in a single process — dashboard, REST API, optional `/mcp`, background sync, and automatic **30-day backfill** on first run.
-- **Clean dark/light dashboard:** Apple-Fitness-inspired **Today**, **Activities**, and **Insights** tabs built with vendored `Chart.js` and `Alpine.js`, including age/sex **VO2 max norms** and **BMI** scales.
-- **Smart daily AI brief (optional):** triggers automatically after any sync once last night's sleep arrives (noon fallback if no sleep) and once more after a new workout (max **2 briefs/day**). Prompts contain only compact numeric/enum deltas — never activity names, GPS coordinates, or user IDs.
-- **Read-only MCP server (optional):** expose 9 bounded health/training tools over Streamable HTTP (`/mcp`) with Bearer token auth.
+First, create your **Garmin Personal API key** (takes about 1 minute):
+
+1. Open [Garmin Connect → Personal API Token](https://connect.garmin.com/app/settings/personalApiToken) (see Garmin's [Personal API docs](https://developer.garmin.com/gc-developer-program/personal/personal-api)).
+2. Generate a read-only Personal API key (valid for up to 365 days) and copy it somewhere safe.
+3. Optionally note the expiration date so you can add `GARMIN_API_KEY_EXPIRES_AT=YYYY-MM-DD` to `.env` for a 30-day reminder on the dashboard.
+
+Then pick **Option A** (do it yourself) or **Option B** (let an AI coding agent set it up for you):
+
+---
+
+### Option A — Manual Installation (macOS & Windows)
+
+1. **Install [`uv`](https://docs.astral.sh/uv/getting-started/installation/)** (it automatically downloads Python and everything Garmin Hub needs):
+   - **macOS / Linux (Terminal):**
+     ```bash
+     curl -LsSf https://astral.sh/uv/install.sh | sh
+     ```
+     *(or `brew install uv`)*
+   - **Windows (PowerShell):**
+     ```powershell
+     powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+     ```
+   Close and reopen your terminal after installing `uv`.
+
+2. **Download Garmin Hub and create your `.env` config file:**
+   - **macOS / Linux (Terminal):**
+     ```bash
+     git clone https://github.com/Urlak/garmin-hub.git
+     cd garmin-hub
+     cp .env.template .env
+     ```
+   - **Windows (PowerShell):**
+     ```powershell
+     git clone https://github.com/Urlak/garmin-hub.git
+     cd garmin-hub
+     Copy-Item .env.template .env
+     ```
+
+3. **Add your Garmin API key:**
+   Open `.env` in any text editor (TextEdit, Notepad, VS Code) and paste your key right after `GARMIN_API_KEY=`. Everything else in `.env` is optional.
+
+4. **Start Garmin Hub:**
+   ```bash
+   uv run garmin-hub serve
+   ```
+
+5. **Open the dashboard:**
+   Visit **`http://127.0.0.1:8080`** in your browser.
+
+On your first start, Garmin Hub automatically imports your last **30 days** of Garmin history. After that, it refreshes every 60 minutes (or whenever you click **Sync** in the header).
+
+---
+
+### Option B — Install with an AI Agent
+
+If you use **Claude Code**, **Antigravity**, **Cursor**, or another AI coding agent, keep your Garmin Personal API key ready (do **not** paste it into chat) and give your agent this prompt:
+
+```text
+Install and run Garmin Hub from https://github.com/Urlak/garmin-hub on my computer:
+1. Check if `git` and `uv` are installed (ask before installing anything missing).
+2. Clone https://github.com/Urlak/garmin-hub.git into a local `garmin-hub` folder and cd into it.
+3. Copy `.env.template` to `.env` if `.env` does not exist yet.
+4. Stop and tell me where `.env` is so I can paste my `GARMIN_API_KEY` (and any optional settings) directly into `.env` — do not ask me to paste keys in chat.
+5. Once I confirm `.env` is saved, run `uv run garmin-hub serve`, verify `http://127.0.0.1:8080/health` responds, and give me the link `http://127.0.0.1:8080` to open in my browser.
+```
+
+---
 
 ## Screenshots
 
@@ -24,68 +86,62 @@ Your self-hosted Garmin Connect health & training dashboard — runs locally fro
 | **Insights & Morning Brief** | **Activities & HR Zones** |
 | ![Insights tab](docs/screenshots/insights.png) | ![Activities tab](docs/screenshots/activities.png) |
 
-## Quick Start (`uv`)
+## Your Data & Privacy
 
-1. Install [`uv`](https://docs.astral.sh/uv/getting-started/installation/) if needed:
-   ```bash
-   curl -LsSf https://astral.sh/uv/install.sh | sh   # or: brew install uv
-   ```
-2. Clone the repository and create `.env`:
-   ```bash
-   git clone <repo-url> && cd garmin-hub
-   cp .env.template .env
-   ```
-3. Edit `.env` and set `GARMIN_API_KEY` (the only required key):
-   - Open [Garmin Connect → Personal API Token](https://connect.garmin.com/app/settings/personalApiToken) (see Garmin's [Personal API docs](https://developer.garmin.com/gc-developer-program/personal/personal-api)), generate a read-only Personal API key (valid up to 365 days), and paste it into `.env` as `GARMIN_API_KEY=...`.
-   - Optionally set `GARMIN_API_KEY_EXPIRES_AT=YYYY-MM-DD` to get an expiry warning 30 days ahead on the dashboard.
-   - Everything else is optional:
-     - `LLM_*` — daily AI brief (see [Optional: Daily AI Brief](#optional-daily-ai-brief)).
-     - `MCP_API_KEY` — self-generated secret (not from Garmin) to enable read-only `/mcp` (see [Optional: Read-Only MCP (`/mcp`)](#optional-read-only-mcp-mcp)).
-     - `USER_GENDER`, `USER_BIRTH_YEAR` (`YYYY`), `USER_HEIGHT_CM` — optional overrides for VO2 max norms & BMI target (auto-synced from Garmin by default).
-4. Start everything with one command:
-   ```bash
-   uv run garmin-hub serve
-   ```
-5. Open `http://127.0.0.1:8080`.
+- **Stored on your computer:** All data downloaded from Garmin lives inside the local `./data/` folder (`garmin.sqlite` and `garmin.json`). There is no Garmin Hub cloud account, no analytics, and no external CDNs — even the charts and scripts are bundled locally.
+- **If you turn on the Daily AI Brief:** It is **off by default** (`LLM_PROVIDER=none`). When enabled, Garmin Hub sends only compact numeric summaries and trends (such as sleep duration, heart rate variability change, readiness score, and training load) to the AI provider you choose — **never** your name, email, birth date, workout titles, or GPS coordinates. You can also run a local model with **Ollama** so nothing leaves your computer.
 
-On first run with an empty database, `serve` automatically backfills the last **30 days** from Garmin, then syncs every `SYNC_INTERVAL_MINUTES` (default `60`).
+## Optional Features
 
-## Setup with an AI Agent
+### Daily AI Brief
 
-If you hand this repository link to a coding agent, give it these steps:
+Turn on a short, plain-English daily summary by setting these in `.env`:
 
-1. Clone the repo and `cd garmin-hub`.
-2. Verify `uv` is installed (install it only with user approval if missing).
-3. Copy `.env.template` to `.env` if `.env` does not exist yet.
-4. **Stop and ask the user** to open `.env` and paste `GARMIN_API_KEY` (plus any optional `LLM_*` or `MCP_API_KEY` values) directly into `.env` — **never ask the user to paste API keys into chat**.
-5. Run `uv run garmin-hub serve` and confirm `http://127.0.0.1:8080/health` responds.
+- `LLM_PROVIDER` — `openrouter`, `deepseek`, `openai`, `gemini`, `ollama`, or `openai_compatible` (leave as `none` to disable).
+- `LLM_MODEL` — the model name for your chosen provider.
+- `LLM_API_KEY` (or provider-specific `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`; not needed for `ollama`).
+- `LLM_LANGUAGE` — output language (default: `en`).
 
-## Optional: Daily AI Brief
+When enabled, briefs run automatically after a sync once last night's sleep arrives (with a noon fallback if you didn't wear your watch overnight), and once more after a new workout finishes — at most **2 briefs per day**.
 
-Set `LLM_PROVIDER`, `LLM_MODEL`, and the matching API key in `.env` (no key needed for `ollama`):
+### Profile Overrides
 
-- **Supported providers:** `openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`.
-- **Privacy:** prompts contain only compact numeric/enum deltas — never activity names, GPS coordinates, or user identifiers.
-- **Trigger:** runs automatically after any sync (sleep arrival or noon fallback, then once after a new workout; max 2/day).
+Garmin Hub automatically reads your gender, age, and height from Garmin Connect for VO2 max norms and BMI target calculations. If those fields are missing in your Garmin profile, you can optionally set them in `.env`:
 
-## Optional: Read-Only MCP (`/mcp`)
+- `USER_GENDER` — `male` or `female`
+- `USER_BIRTH_YEAR` — 4-digit year (`YYYY`)
+- `USER_HEIGHT_CM` — height in centimeters
 
-Leave `MCP_API_KEY` blank to keep `/mcp` disabled (returns `503`).
+### Read-Only MCP (`/mcp`)
 
-`MCP_API_KEY` is **your own locally generated shared secret** (not issued by Garmin) that protects `/mcp` so only your MCP client can query your local data. Generate one with:
+Leave `MCP_API_KEY` blank in `.env` to keep `/mcp` disabled (returns `503`).
+
+`MCP_API_KEY` is **your own locally generated shared secret** (not issued by Garmin) that protects `/mcp` so only your AI/MCP client can query your local data. Generate one with:
 
 ```bash
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Paste the generated value into `.env` as `MCP_API_KEY=<value>`, and use the same value in your MCP client's `Authorization: Bearer <MCP_API_KEY>` header.
+Paste the result into `.env` as `MCP_API_KEY=<value>`, then connect your MCP client (e.g. Claude, Cursor, or any Streamable HTTP MCP client):
 
-Connect your MCP client (e.g. Claude, Cursor, or any Streamable HTTP MCP client) to:
 - **URL:** `http://127.0.0.1:8080/mcp` (or `https://<your-tailnet-host>/mcp` via Tailscale)
 - **Transport:** Streamable HTTP (`stateless_http=True`, `json_response=True`)
 - **Header:** `Authorization: Bearer <MCP_API_KEY>`
 
-## CLI Commands
+---
+
+## Advanced
+
+### Docker + Tailscale (for NAS & Always-On Servers)
+
+Docker is optional — it is only needed if you want to run Garmin Hub 24/7 on a server or NAS. `docker-compose.yml` runs a single container (`web`, bound to `127.0.0.1:8080`) with `./data:/app/data`:
+
+```bash
+docker compose up -d --build
+tailscale serve --bg http://127.0.0.1:8080
+```
+
+### CLI Commands
 
 ```bash
 # Run dashboard + API + /mcp + background sync + LLM brief
@@ -116,12 +172,12 @@ uv run garmin-hub analyze --window-days 14
 uv run garmin-hub compare-llm --models "openrouter:deepseek/deepseek-chat,openrouter:openai/gpt-4.1-mini,gemini:gemini-2.5-flash"
 ```
 
-## Endpoints & MCP Tools
+### HTTP Endpoints & MCP Tools
 
 - **REST & UI:** `GET /` (responsive dark/light dashboard), `GET /health`, `GET /garmin.json` (`Cache-Control: no-store`), `GET /api/trends?days=30`, `GET /api/activities?days=90`, `GET /api/briefs?limit=14`, `POST /api/sync`.
 - **MCP (`POST /mcp`, read-only, Bearer auth):** `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`.
 
-## Documentation & Tests
+### Architecture, Status & Development
 
 - **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **Status & roadmap:** [docs/STATUS.md](docs/STATUS.md)
@@ -129,15 +185,6 @@ uv run garmin-hub compare-llm --models "openrouter:deepseek/deepseek-chat,openro
 ```bash
 # Run offline unit & integration tests
 uv run python -m unittest discover -s tests -v
-```
-
-## Advanced: Docker + Tailscale
-
-For an always-on host, `docker-compose.yml` runs a single container (`web`, bound to `127.0.0.1:8080`) with `./data:/app/data`:
-
-```bash
-docker compose up -d --build
-tailscale serve --bg http://127.0.0.1:8080
 ```
 
 ## License
