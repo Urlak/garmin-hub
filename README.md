@@ -35,10 +35,13 @@ Your self-hosted Garmin Connect health & training dashboard — runs locally fro
    git clone <repo-url> && cd garmin-hub
    cp .env.template .env
    ```
-3. Edit `.env` and set `GARMIN_API_KEY` (the only required key). Everything else is optional:
-   - `LLM_*` — daily AI brief.
-   - `MCP_API_KEY` — enable read-only `/mcp`.
-   - `USER_GENDER`, `USER_BIRTH_YEAR` (`YYYY`), `USER_HEIGHT_CM` — optional overrides for VO2 max norms & BMI target (auto-synced from Garmin by default).
+3. Edit `.env` and set `GARMIN_API_KEY` (the only required key):
+   - Open [Garmin Connect → Personal API Token](https://connect.garmin.com/app/settings/personalApiToken) (see Garmin's [Personal API docs](https://developer.garmin.com/gc-developer-program/personal/personal-api)), generate a read-only Personal API key (valid up to 365 days), and paste it into `.env` as `GARMIN_API_KEY=...`.
+   - Optionally set `GARMIN_API_KEY_EXPIRES_AT=YYYY-MM-DD` to get an expiry warning 30 days ahead on the dashboard.
+   - Everything else is optional:
+     - `LLM_*` — daily AI brief (see [Optional: Daily AI Brief](#optional-daily-ai-brief)).
+     - `MCP_API_KEY` — self-generated secret (not from Garmin) to enable read-only `/mcp` (see [Optional: Read-Only MCP (`/mcp`)](#optional-read-only-mcp-mcp)).
+     - `USER_GENDER`, `USER_BIRTH_YEAR` (`YYYY`), `USER_HEIGHT_CM` — optional overrides for VO2 max norms & BMI target (auto-synced from Garmin by default).
 4. Start everything with one command:
    ```bash
    uv run garmin-hub serve
@@ -67,11 +70,15 @@ Set `LLM_PROVIDER`, `LLM_MODEL`, and the matching API key in `.env` (no key need
 
 ## Optional: Read-Only MCP (`/mcp`)
 
-Leave `MCP_API_KEY` blank to keep `/mcp` disabled (returns `503`). To enable it, set a strong random token in `.env`:
+Leave `MCP_API_KEY` blank to keep `/mcp` disabled (returns `503`).
+
+`MCP_API_KEY` is **your own locally generated shared secret** (not issued by Garmin) that protects `/mcp` so only your MCP client can query your local data. Generate one with:
 
 ```bash
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
+
+Paste the generated value into `.env` as `MCP_API_KEY=<value>`, and use the same value in your MCP client's `Authorization: Bearer <MCP_API_KEY>` header.
 
 Connect your MCP client (e.g. Claude, Cursor, or any Streamable HTTP MCP client) to:
 - **URL:** `http://127.0.0.1:8080/mcp` (or `https://<your-tailnet-host>/mcp` via Tailscale)
