@@ -116,6 +116,7 @@ button {
   position: sticky;
   top: 0;
   z-index: 20;
+  padding-top: env(safe-area-inset-top, 0px);
   background: var(--card);
   border-bottom: 1px solid var(--border);
 }
@@ -1487,6 +1488,18 @@ button {
   .app-header.is-collapsed .header-top {
     opacity: 0;
     pointer-events: none;
+  }
+
+  .icon-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-header,
+  .app-header .header-top {
+    transition: none;
   }
 }
 

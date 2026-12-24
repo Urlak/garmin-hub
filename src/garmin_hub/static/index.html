@@ -3,14 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=18" />
+  <link rel="stylesheet" href="/static/app.css?v=19" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=19" defer></script>
+  <script src="/static/app.js?v=20" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
-<body x-data="garminHub()" x-init="init()" :class="{ 'theme-light': !darkMode }">
+<body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
   <header class="app-header" :class="{ 'is-collapsed': headerCollapsed }">
     <div class="header-inner">
       <div class="header-top" x-ref="headerTop">
@@ -414,7 +415,8 @@
         </div>
       </div>
 
-      <div class="card empty-state" x-show="filteredActivities().length === 0" x-text="activityRange === 'all' ? 'No activities found in the last 365 days.' : 'No activities found in the last ' + activityRange + '.'"></div>
+      <div class="card empty-state" x-show="activitiesLoading && filteredActivities().length === 0">Loading activities…</div>
+      <div class="card empty-state" x-show="!activitiesLoading && filteredActivities().length === 0" x-text="activityRange === 'all' ? 'No activities found in the last 365 days.' : 'No activities found in the last ' + activityRange + '.'"></div>
 
       <template x-for="a in filteredActivities()" :key="a.activity_id">
         <article class="card activity-card-v2">
