@@ -164,7 +164,13 @@ def create_app(
                 print(f"Background sync failed: {type(exc).__name__}: {exc}"[:500], flush=True)
             _stop_sync.wait(timeout=settings.sync_interval_minutes * 60)
 
-    mcp_server = create_mcp_server(db_path, api_key_expires_at=settings.garmin_api_key_expires_at)
+    mcp_server = create_mcp_server(
+        db_path,
+        api_key_expires_at=settings.garmin_api_key_expires_at,
+        user_height_cm=settings.user_height_cm,
+        user_age=settings.user_age,
+        user_gender=settings.user_gender,
+    )
     mcp_app = create_mcp_http_app(mcp_server)
 
     @asynccontextmanager
@@ -248,7 +254,13 @@ def create_app(
             conn = connect_db(db_path)
             try:
                 init_db(conn)
-                payload = build_snapshot(conn, api_key_expires_at=settings.garmin_api_key_expires_at)
+                payload = build_snapshot(
+                    conn,
+                    api_key_expires_at=settings.garmin_api_key_expires_at,
+                    user_height_cm=settings.user_height_cm,
+                    user_age=settings.user_age,
+                    user_gender=settings.user_gender,
+                )
             finally:
                 conn.close()
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
@@ -307,6 +319,9 @@ def create_app(
                 load_dicts,
                 today=today,
                 vo2_rows=[dict(row) for row in vo2_rows],
+                user_height_cm=settings.user_height_cm,
+                user_age=settings.user_age,
+                user_gender=settings.user_gender,
             )
         finally:
             conn.close()

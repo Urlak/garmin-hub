@@ -121,7 +121,14 @@ def _resolve_date_range(
     return start, end
 
 
-def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServer:
+def create_mcp_server(
+    db_path: Path,
+    *,
+    api_key_expires_at: str = "",
+    user_height_cm: float | None = None,
+    user_age: int | None = None,
+    user_gender: str | None = None,
+) -> MCPServer:
     """Create a read-only MCPServer whose tools read exclusively from local SQLite."""
     mcp = MCPServer(
         name="garmin-hub",
@@ -144,7 +151,13 @@ def create_mcp_server(db_path: Path, *, api_key_expires_at: str = "") -> MCPServ
     def garmin_get_overview() -> dict[str, Any]:
         """Return sync metadata, key expiry warning, latest daily metrics, VO2 max, baselines, and latest LLM brief."""
         with _open_db() as conn:
-            snap = build_snapshot(conn, api_key_expires_at=api_key_expires_at)
+            snap = build_snapshot(
+                conn,
+                api_key_expires_at=api_key_expires_at,
+                user_height_cm=user_height_cm,
+                user_age=user_age,
+                user_gender=user_gender,
+            )
         return {
             "schema_version": snap["schema_version"],
             "meta": snap["meta"],

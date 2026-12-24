@@ -260,6 +260,9 @@ def build_insights_bundle(
     today: dt.date,
     state: dict[str, str] | None = None,
     vo2_rows: Sequence[Mapping[str, Any]] | None = None,
+    user_height_cm: float | None = None,
+    user_age: int | None = None,
+    user_gender: str | None = None,
 ) -> tuple[dict[str, Any], float | None, dict[int, dict[str, int]]]:
     """Compute unified insights dict, optional target weight_kg, and HR zone bpm bounds."""
     hr_profile = parse_hr_profile(_load_latest_raw_json(conn, "heart_rate_zones"))
@@ -267,6 +270,19 @@ def build_insights_bundle(
     weight_goal_kg = load_weight_goal_kg(conn, state=state)
     fitness_age = parse_fitness_age_levers(_load_latest_raw_json(conn, "fitness_age"))
     user_profile = parse_user_profile(_load_latest_raw_json(conn, "user_profile"), today=today)
+    if user_height_cm is not None or user_age is not None or user_gender is not None:
+        merged = (
+            dict(user_profile)
+            if user_profile is not None
+            else {"gender": None, "height_cm": None, "age_years": None}
+        )
+        if user_height_cm is not None:
+            merged["height_cm"] = round(float(user_height_cm), 1)
+        if user_age is not None:
+            merged["age_years"] = int(user_age)
+        if user_gender is not None:
+            merged["gender"] = user_gender.strip().lower()
+        user_profile = merged
     activity_dicts = [dict(r) for r in activity_rows]
     if vo2_rows is None:
         fetched_vo2 = conn.execute(
@@ -306,6 +322,9 @@ def refresh_snapshot_meta(
     stale_after_hours: float = 6.0,
     now: dt.datetime | None = None,
     today: dt.date | None = None,
+    user_height_cm: float | None = None,
+    user_age: int | None = None,
+    user_gender: str | None = None,
 ) -> dict[str, Any]:
     """Recompute staleness and API key expiry flags on a cached snapshot payload."""
     current_dt = _utc_now(now)
@@ -343,6 +362,9 @@ def build_snapshot(
     stale_after_hours: float = 6.0,
     now: dt.datetime | None = None,
     today: dt.date | None = None,
+    user_height_cm: float | None = None,
+    user_age: int | None = None,
+    user_gender: str | None = None,
 ) -> dict[str, Any]:
     """Build compact schema v1 garmin.json payload from local SQLite only."""
     current_dt = _utc_now(now)
@@ -425,6 +447,9 @@ def build_snapshot(
         today=target_today,
         state=state,
         vo2_rows=[dict(row) for row in vo2_rows],
+        user_height_cm=user_height_cm,
+        user_age=user_age,
+        user_gender=user_gender,
     )
     if vo2_latest is not None:
         prof = insights.get("user_profile") or {}
@@ -515,6 +540,9 @@ def build_system_status(
     event_level: str | None = None,
     now: dt.datetime | None = None,
     today: dt.date | None = None,
+    user_height_cm: float | None = None,
+    user_age: int | None = None,
+    user_gender: str | None = None,
 ) -> dict[str, Any]:
     """Build operational health diagnosis, API key expiry check, and recent service events."""
     current_dt = _utc_now(now)

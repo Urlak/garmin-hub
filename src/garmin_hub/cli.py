@@ -49,7 +49,13 @@ def _token_cache_path(settings: Settings) -> Path:
 
 
 def _rebuild_snapshot(conn: Any, settings: Settings) -> Path:
-    snapshot = build_snapshot(conn, api_key_expires_at=settings.garmin_api_key_expires_at)
+    snapshot = build_snapshot(
+        conn,
+        api_key_expires_at=settings.garmin_api_key_expires_at,
+        user_height_cm=settings.user_height_cm,
+        user_age=settings.user_age,
+        user_gender=settings.user_gender,
+    )
     return write_snapshot_atomic(snapshot, _snapshot_path(settings))
 
 

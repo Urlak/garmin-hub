@@ -21,6 +21,9 @@ class Settings:
     llm_api_key: str
     llm_base_url: str
     llm_language: str = "en"
+    user_height_cm: float | None = None
+    user_age: int | None = None
+    user_gender: str | None = None
 
 
 def load_settings(env_file: Path | None = None) -> Settings:
@@ -38,6 +41,35 @@ def load_settings(env_file: Path | None = None) -> Settings:
     if sync_interval <= 0:
         raise ValueError(f"SYNC_INTERVAL_MINUTES must be > 0, got {sync_interval}")
 
+    raw_height = os.environ.get("USER_HEIGHT_CM", "").strip()
+    user_height_cm: float | None = None
+    if raw_height:
+        try:
+            height_val = float(raw_height)
+        except ValueError as exc:
+            raise ValueError(f"USER_HEIGHT_CM must be a number (50..260), got {raw_height!r}") from exc
+        if not (50.0 <= height_val <= 260.0):
+            raise ValueError(f"USER_HEIGHT_CM must be between 50 and 260, got {height_val}")
+        user_height_cm = round(height_val, 1)
+
+    raw_age = os.environ.get("USER_AGE", "").strip()
+    user_age: int | None = None
+    if raw_age:
+        try:
+            age_val = int(raw_age)
+        except ValueError as exc:
+            raise ValueError(f"USER_AGE must be an integer (10..120), got {raw_age!r}") from exc
+        if not (10 <= age_val <= 120):
+            raise ValueError(f"USER_AGE must be between 10 and 120, got {age_val}")
+        user_age = age_val
+
+    raw_gender = os.environ.get("USER_GENDER", "").strip().lower()
+    user_gender: str | None = None
+    if raw_gender:
+        if raw_gender not in ("male", "female"):
+            raise ValueError(f"USER_GENDER must be 'male' or 'female', got {raw_gender!r}")
+        user_gender = raw_gender
+
     return Settings(
         garmin_api_key=os.environ.get("GARMIN_API_KEY", "").strip(),
         garmin_api_key_expires_at=os.environ.get("GARMIN_API_KEY_EXPIRES_AT", "").strip(),
@@ -49,6 +81,9 @@ def load_settings(env_file: Path | None = None) -> Settings:
         llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
         llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
         llm_language=os.environ.get("LLM_LANGUAGE", "en").strip() or "en",
+        user_height_cm=user_height_cm,
+        user_age=user_age,
+        user_gender=user_gender,
     )
 
 

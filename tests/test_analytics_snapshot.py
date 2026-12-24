@@ -1029,6 +1029,64 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertGreaterEqual(len(curve["points"]), 20)
         self.assertIsNone(build_nocturnal_hr_curve(hr_values[:10], sleep_start_local_ms, sleep_end_local_ms))
 
+    def test_snapshot_user_profile_env_overrides(self) -> None:
+        today = dt.date(2026, 12, 23)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                upsert_vo2_max(
+                    conn,
+                    today.isoformat(),
+                    {"vo2_max_generic": 45.0, "vo2_max_running": 45.0},
+                    "daily_vo2_max",
+                    "2026-12-23T12:00:00Z",
+                )
+                conn.commit()
+
+                # No raw user_profile snapshot: overrides populate profile and VO2 max category.
+                snap_no_raw = build_snapshot(
+                    conn,
+                    today=today,
+                    user_gender="male",
+                    user_age=35,
+                    user_height_cm=180.0,
+                )
+                self.assertEqual(
+                    snap_no_raw["insights"]["user_profile"],
+                    {"gender": "male", "height_cm": 180.0, "age_years": 35},
+                )
+                self.assertEqual(
+                    snap_no_raw["today"]["vo2_max"]["category"],
+                    classify_vo2_max(45.0, gender="male", age_years=35),
+                )
+
+                # With raw user_profile snapshot: partial override preserves unoverridden fields.
+                conn.execute(
+                    """
+                    INSERT INTO raw_snapshots (endpoint, date_iso, fetched_at, payload_json)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        "user_profile",
+                        today.isoformat(),
+                        "2026-12-23T12:00:00Z",
+                        json.dumps({"userData": {"gender": "FEMALE", "height": 165.0, "birthDate": "1990-01-01"}}),
+                    ),
+                )
+                conn.commit()
+                snap_partial = build_snapshot(conn, today=today, user_age=40)
+                self.assertEqual(
+                    snap_partial["insights"]["user_profile"],
+                    {"gender": "female", "height_cm": 165.0, "age_years": 40},
+                )
+                self.assertEqual(
+                    snap_partial["today"]["vo2_max"]["category"],
+                    classify_vo2_max(45.0, gender="female", age_years=40),
+                )
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

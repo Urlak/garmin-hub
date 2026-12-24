@@ -34,6 +34,30 @@ class TestConfigAndProbe(unittest.TestCase):
             self.assertEqual(settings.sync_interval_minutes, 15)
             self.assertEqual(settings.data_dir, Path("./data"))
             self.assertEqual(settings.llm_language, "en")
+            self.assertIsNone(settings.user_gender)
+            self.assertIsNone(settings.user_age)
+            self.assertIsNone(settings.user_height_cm)
+
+        with mock.patch.dict(
+            os.environ,
+            {"USER_GENDER": "Female", "USER_AGE": "35", "USER_HEIGHT_CM": "178.5"},
+            clear=True,
+        ):
+            settings = load_settings(env_file=Path("/nonexistent/.env"))
+            self.assertEqual(settings.user_gender, "female")
+            self.assertEqual(settings.user_age, 35)
+            self.assertEqual(settings.user_height_cm, 178.5)
+
+        for bad_env in (
+            {"USER_GENDER": "other"},
+            {"USER_AGE": "5"},
+            {"USER_AGE": "abc"},
+            {"USER_HEIGHT_CM": "300"},
+            {"USER_HEIGHT_CM": "tall"},
+        ):
+            with mock.patch.dict(os.environ, bad_env, clear=True):
+                with self.assertRaises(ValueError):
+                    load_settings(env_file=Path("/nonexistent/.env"))
 
     def test_require_garmin_api_key_raises_when_missing(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
