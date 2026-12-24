@@ -34,6 +34,7 @@ from garmin_hub.analytics import (
     parse_user_profile,
     select_latest_vo2_max,
     select_latest_weight,
+    vo2_max_norms,
 )
 from garmin_hub.db import (
     USER_TZ_OFFSET_KEY,
@@ -448,6 +449,23 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(classify_vo2_max(42.7, gender="male", age_years=43), "Good")
         self.assertEqual(classify_vo2_max(53.0, gender="male", age_years=43), "Superior")
         self.assertIsNone(classify_vo2_max(42.7, gender=None, age_years=43))
+        norms_good = vo2_max_norms(45.0, gender="male", age_years=35)
+        self.assertEqual(
+            norms_good,
+            {
+                "category": "Good",
+                "gender": "male",
+                "age_bracket": "30–39",
+                "thresholds": {"fair": 38.0, "good": 43.0, "excellent": 49.0, "superior": 54.0},
+                "next_category": "Excellent",
+                "to_next": 4.0,
+            },
+        )
+        norms_top = vo2_max_norms(55.0, gender="male", age_years=35)
+        assert norms_top is not None
+        self.assertEqual(norms_top["category"], "Superior")
+        self.assertIsNone(norms_top["next_category"])
+        self.assertIsNone(norms_top["to_next"])
 
         self.assertEqual(format_minutes_hm(696), "11h 36m")
         self.assertEqual(format_minutes_hm(-65, signed=True), "-1h 5m")
@@ -1067,6 +1085,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                     snap_no_raw["today"]["vo2_max"]["category"],
                     classify_vo2_max(45.0, gender="male", age_years=35),
                 )
+                self.assertEqual(snap_no_raw["today"]["vo2_max"]["norms"]["category"], "Good")
                 # BMI, goal BMI, Mifflin-St Jeor BMR, and Tanaka max HR fallback
                 self.assertEqual(snap_no_raw["today"]["weight"]["bmi"], 25.0)
                 self.assertEqual(snap_no_raw["today"]["weight"]["goal_bmi"], 22.2)

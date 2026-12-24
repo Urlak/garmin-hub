@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=19" />
+  <link rel="stylesheet" href="/static/app.css?v=20" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=20" defer></script>
+  <script src="/static/app.js?v=21" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -237,6 +237,35 @@
             </div>
             <div class="meter-ends meta-label"><span>0×</span><span>Optimal 0.8–1.3×</span><span>2.0×</span></div>
           </div>
+          <div class="driver-strip" x-show="metric === 'vo2' && vo2Scale()">
+            <div class="meter-head tabular-nums">
+              <span class="meta-label" x-text="vo2Scale() ? vo2Scale().leftLabel : ''"></span>
+              <span class="meta-label" :style="{ color: vo2Scale() ? vo2Scale().markerColor : '' }" x-text="vo2Scale() ? vo2Scale().rightLabel : ''"></span>
+            </div>
+            <div class="norm-track" role="img" :aria-label="vo2Scale() ? (vo2Scale().leftLabel + ' ' + vo2Scale().rightLabel) : ''">
+              <template x-for="seg in (vo2Scale() ? vo2Scale().segments : [])" :key="'mvs-' + seg.label">
+                <div class="norm-seg" :class="{ 'is-first': seg.label === 'Poor', 'is-last': seg.label === 'Superior' }" :style="{ width: seg.width + '%', background: seg.color }" :title="seg.label"></div>
+              </template>
+              <div class="balance-marker" :style="{ left: (vo2Scale() ? vo2Scale().markerPct : 50) + '%', background: vo2Scale() ? vo2Scale().markerColor : 'var(--c-vo2)' }"></div>
+            </div>
+            <div class="meter-ends meta-label tabular-nums">
+              <template x-for="tk in (vo2Scale() ? vo2Scale().ticks : [])" :key="'mvt-' + tk">
+                <span x-text="tk"></span>
+              </template>
+            </div>
+          </div>
+          <div class="driver-strip" x-show="metric === 'weight' && weightBmiScale()">
+            <div class="meter-head tabular-nums">
+              <span class="meta-label" x-text="weightBmiScale() ? ('BMI · ' + weightBmiScale().bmi + ' (' + weightBmiScale().status + ')') : ''"></span>
+              <span class="meta-label" x-show="weightBmiScale() && weightBmiScale().goalBmi" x-text="weightBmiScale() && weightBmiScale().goalBmi ? ('Goal ' + weightBmiScale().goalBmi) : ''"></span>
+            </div>
+            <div class="balance-track" role="img" :aria-label="weightBmiScale() ? ('BMI ' + weightBmiScale().bmi) : ''">
+              <div class="ratio-optimal" :style="{ left: (weightBmiScale() ? weightBmiScale().healthyLeftPct : 0) + '%', width: (weightBmiScale() ? weightBmiScale().healthyWidthPct : 0) + '%' }"></div>
+              <div class="bmi-range-target" x-show="weightBmiScale() && weightBmiScale().goalPct !== null" :style="{ left: (weightBmiScale() && weightBmiScale().goalPct !== null ? weightBmiScale().goalPct : 0) + '%' }" title="Goal BMI"></div>
+              <div class="balance-marker" :style="{ left: (weightBmiScale() ? weightBmiScale().currentPct : 50) + '%', background: weightBmiScale() ? weightBmiScale().color : 'var(--primary)' }"></div>
+            </div>
+            <div class="meter-ends meta-label tabular-nums"><span>16</span><span>Healthy 18.5–25</span><span>35</span></div>
+          </div>
           <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
             <div class="section-eyebrow">7d energy drivers</div>
             <div class="chip-row">
@@ -356,6 +385,35 @@
             <div class="balance-marker" :style="{ left: (loadRatioMeter() ? loadRatioMeter().pct : 50) + '%', background: loadRatioMeter() ? loadRatioMeter().color : 'var(--primary)' }"></div>
           </div>
           <div class="meter-ends meta-label"><span>0×</span><span>Optimal 0.8–1.3×</span><span>2.0×</span></div>
+        </div>
+        <div class="driver-strip" x-show="metric === 'vo2' && vo2Scale()">
+          <div class="meter-head tabular-nums">
+            <span class="meta-label" x-text="vo2Scale() ? vo2Scale().leftLabel : ''"></span>
+            <span class="meta-label" :style="{ color: vo2Scale() ? vo2Scale().markerColor : '' }" x-text="vo2Scale() ? vo2Scale().rightLabel : ''"></span>
+          </div>
+          <div class="norm-track" role="img" :aria-label="vo2Scale() ? (vo2Scale().leftLabel + ' ' + vo2Scale().rightLabel) : ''">
+            <template x-for="seg in (vo2Scale() ? vo2Scale().segments : [])" :key="'dvs-' + seg.label">
+              <div class="norm-seg" :class="{ 'is-first': seg.label === 'Poor', 'is-last': seg.label === 'Superior' }" :style="{ width: seg.width + '%', background: seg.color }" :title="seg.label"></div>
+            </template>
+            <div class="balance-marker" :style="{ left: (vo2Scale() ? vo2Scale().markerPct : 50) + '%', background: vo2Scale() ? vo2Scale().markerColor : 'var(--c-vo2)' }"></div>
+          </div>
+          <div class="meter-ends meta-label tabular-nums">
+            <template x-for="tk in (vo2Scale() ? vo2Scale().ticks : [])" :key="'dvt-' + tk">
+              <span x-text="tk"></span>
+            </template>
+          </div>
+        </div>
+        <div class="driver-strip" x-show="metric === 'weight' && weightBmiScale()">
+          <div class="meter-head tabular-nums">
+            <span class="meta-label" x-text="weightBmiScale() ? ('BMI · ' + weightBmiScale().bmi + ' (' + weightBmiScale().status + ')') : ''"></span>
+            <span class="meta-label" x-show="weightBmiScale() && weightBmiScale().goalBmi" x-text="weightBmiScale() && weightBmiScale().goalBmi ? ('Goal ' + weightBmiScale().goalBmi) : ''"></span>
+          </div>
+          <div class="balance-track" role="img" :aria-label="weightBmiScale() ? ('BMI ' + weightBmiScale().bmi) : ''">
+            <div class="ratio-optimal" :style="{ left: (weightBmiScale() ? weightBmiScale().healthyLeftPct : 0) + '%', width: (weightBmiScale() ? weightBmiScale().healthyWidthPct : 0) + '%' }"></div>
+            <div class="bmi-range-target" x-show="weightBmiScale() && weightBmiScale().goalPct !== null" :style="{ left: (weightBmiScale() && weightBmiScale().goalPct !== null ? weightBmiScale().goalPct : 0) + '%' }" title="Goal BMI"></div>
+            <div class="balance-marker" :style="{ left: (weightBmiScale() ? weightBmiScale().currentPct : 50) + '%', background: weightBmiScale() ? weightBmiScale().color : 'var(--primary)' }"></div>
+          </div>
+          <div class="meter-ends meta-label tabular-nums"><span>16</span><span>Healthy 18.5–25</span><span>35</span></div>
         </div>
         <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
           <div class="section-eyebrow">7d energy drivers</div>

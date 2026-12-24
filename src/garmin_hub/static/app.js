@@ -993,6 +993,77 @@ function garminHub() {
       };
     },
 
+    vo2Scale() {
+      const vo2 = this.today && this.today.vo2_max;
+      const n = vo2 && vo2.norms;
+      if (!vo2 || vo2.value === null || vo2.value === undefined || !n || !n.thresholds) return null;
+      const th = n.thresholds;
+      const minV = th.fair - 6;
+      const maxV = th.superior + 6;
+      const span = maxV - minV;
+      if (span <= 0) return null;
+      const toPct = (val) => Math.max(2, Math.min(98, ((val - minV) / span) * 100));
+      const segments = [
+        { label: 'Poor', width: ((th.fair - minV) / span) * 100, color: '#ef4444' },
+        { label: 'Fair', width: ((th.good - th.fair) / span) * 100, color: '#f59e0b' },
+        { label: 'Good', width: ((th.excellent - th.good) / span) * 100, color: '#22c55e' },
+        { label: 'Excellent', width: ((th.superior - th.excellent) / span) * 100, color: '#38bdf8' },
+        { label: 'Superior', width: ((maxV - th.superior) / span) * 100, color: '#a78bfa' },
+      ];
+      const colorMap = {
+        Poor: '#ef4444',
+        Fair: '#f59e0b',
+        Good: '#22c55e',
+        Excellent: '#38bdf8',
+        Superior: '#a78bfa',
+      };
+      const sexLabel = n.gender === 'male' ? 'Men' : 'Women';
+      const rightLabel = n.next_category && n.to_next !== null && n.to_next !== undefined
+        ? `${n.category} · +${Number(n.to_next).toFixed(1)} to ${n.next_category}`
+        : `${n.category} · top tier`;
+      return {
+        leftLabel: `Norms · ${sexLabel} ${n.age_bracket}`,
+        rightLabel,
+        markerPct: toPct(Number(vo2.value)),
+        markerColor: colorMap[n.category] || 'var(--c-vo2)',
+        segments,
+        ticks: [th.fair, th.good, th.excellent, th.superior].map((v) => String(v)),
+      };
+    },
+
+    weightBmiScale() {
+      const w = this.today && this.today.weight;
+      if (!w || w.bmi === null || w.bmi === undefined) return null;
+      const bmiVal = Number(w.bmi);
+      const minB = 16;
+      const maxB = 35;
+      const span = maxB - minB;
+      const toPct = (val) => Math.max(2, Math.min(98, ((val - minB) / span) * 100));
+      let status = 'Healthy';
+      let color = 'var(--success)';
+      if (bmiVal < 18.5) {
+        status = 'Underweight';
+        color = 'var(--warning)';
+      } else if (bmiVal >= 30) {
+        status = 'Obese';
+        color = 'var(--error)';
+      } else if (bmiVal >= 25) {
+        status = 'Overweight';
+        color = 'var(--warning)';
+      }
+      const hasGoal = w.goal_bmi !== null && w.goal_bmi !== undefined;
+      return {
+        bmi: bmiVal.toFixed(1),
+        status,
+        color,
+        currentPct: toPct(bmiVal),
+        goalBmi: hasGoal ? Number(w.goal_bmi).toFixed(1) : null,
+        goalPct: hasGoal ? toPct(Number(w.goal_bmi)) : null,
+        healthyLeftPct: ((18.5 - minB) / span) * 100,
+        healthyWidthPct: ((25.0 - 18.5) / span) * 100,
+      };
+    },
+
     fmtWeightEta(w) {
       if (!w || !w.goal_kg) return '—';
       if (w.eta_status === 'reached') return 'Reached';

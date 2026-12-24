@@ -1679,6 +1679,29 @@ button {
   overflow: visible;
 }
 
+.norm-track {
+  position: relative;
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.norm-seg {
+  height: 100%;
+  opacity: 0.45;
+}
+
+.norm-seg.is-first {
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
+}
+
+.norm-seg.is-last {
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+}
+
 .ratio-optimal {
   position: absolute;
   left: 40%;

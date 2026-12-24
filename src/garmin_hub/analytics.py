@@ -2144,13 +2144,21 @@ _VO2_MAX_THRESHOLDS: dict[str, tuple[tuple[int, tuple[float, float, float, float
 }
 
 
-def classify_vo2_max(
+_VO2_AGE_BRACKETS = {
+    29: "<30",
+    39: "30–39",
+    49: "40–49",
+    59: "50–59",
+}
+
+
+def vo2_max_norms(
     vo2_value: float | None,
     *,
     gender: str | None,
     age_years: float | None,
-) -> str | None:
-    """Classify VO2 max into Poor/Fair/Good/Excellent/Superior using sex and age decade."""
+) -> dict[str, Any] | None:
+    """Return VO2 max category, age/sex bracket thresholds, and distance to the next tier."""
     if vo2_value is None or gender not in _VO2_MAX_THRESHOLDS or age_years is None:
         return None
     v = float(vo2_value)
@@ -2158,15 +2166,40 @@ def classify_vo2_max(
     for max_age, (fair, good, excellent, superior) in _VO2_MAX_THRESHOLDS[gender]:
         if age <= max_age:
             if v >= superior:
-                return "Superior"
-            if v >= excellent:
-                return "Excellent"
-            if v >= good:
-                return "Good"
-            if v >= fair:
-                return "Fair"
-            return "Poor"
+                category, next_category, next_threshold = "Superior", None, None
+            elif v >= excellent:
+                category, next_category, next_threshold = "Excellent", "Superior", superior
+            elif v >= good:
+                category, next_category, next_threshold = "Good", "Excellent", excellent
+            elif v >= fair:
+                category, next_category, next_threshold = "Fair", "Good", good
+            else:
+                category, next_category, next_threshold = "Poor", "Fair", fair
+            return {
+                "category": category,
+                "gender": gender,
+                "age_bracket": _VO2_AGE_BRACKETS.get(max_age, "60+"),
+                "thresholds": {
+                    "fair": fair,
+                    "good": good,
+                    "excellent": excellent,
+                    "superior": superior,
+                },
+                "next_category": next_category,
+                "to_next": round(next_threshold - v, 1) if next_threshold is not None else None,
+            }
     return None
+
+
+def classify_vo2_max(
+    vo2_value: float | None,
+    *,
+    gender: str | None,
+    age_years: float | None,
+) -> str | None:
+    """Classify VO2 max into Poor/Fair/Good/Excellent/Superior using sex and age decade."""
+    norms = vo2_max_norms(vo2_value, gender=gender, age_years=age_years)
+    return norms["category"] if norms is not None else None
 
 
 def compute_cardio_and_load(

@@ -13,7 +13,6 @@ from typing import Any
 
 from garmin_hub.analytics import (
     build_nocturnal_hr_curve,
-    classify_vo2_max,
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
@@ -35,6 +34,7 @@ from garmin_hub.analytics import (
     parse_hr_zone_bounds,
     parse_user_profile,
     select_latest_vo2_max,
+    vo2_max_norms,
 )
 from garmin_hub.db import get_sync_state, get_user_tz_offset_minutes, list_service_events, user_today
 
@@ -464,11 +464,13 @@ def build_snapshot(
     if vo2_latest is not None:
         prof = insights.get("user_profile") or {}
         fa_age = (insights.get("fitness_age") or {}).get("chronological_age")
-        vo2_latest["category"] = classify_vo2_max(
+        norms = vo2_max_norms(
             vo2_latest.get("value"),
             gender=prof.get("gender"),
             age_years=prof.get("age_years") if prof.get("age_years") is not None else fa_age,
         )
+        vo2_latest["category"] = norms["category"] if norms is not None else None
+        vo2_latest["norms"] = norms
     recent_activities = [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in activity_rows]
 
     baselines = compute_baselines(daily_dicts, today=target_today)
