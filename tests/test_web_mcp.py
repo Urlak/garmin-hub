@@ -250,8 +250,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=28", index_resp.text)
-                self.assertIn("app.css?v=25", index_resp.text)
+                self.assertIn("app.js?v=30", index_resp.text)
+                self.assertIn("app.css?v=27", index_resp.text)
                 self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
                 self.assertIn("hr-curve-stage", index_resp.text)
@@ -668,6 +668,9 @@ class TestWebAndMcp(unittest.TestCase):
 
                 acts_resp = client.get("/api/activities?days=30").json()
                 self.assertIn("prs", acts_resp)
+                self.assertIn("hrr_by_sport", acts_resp)
+                self.assertIn("latest_training_context", acts_resp)
+                self.assertIn("training_context_by_sport", acts_resp)
                 self.assertIn("walking", acts_resp["prs"]["by_sport"])
                 self.assertIn("wk-1", acts_resp["prs"]["pr_badges_by_activity"])
 

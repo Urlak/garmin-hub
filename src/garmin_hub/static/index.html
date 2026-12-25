@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=25" />
+  <link rel="stylesheet" href="/static/app.css?v=27" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=28" defer></script>
+  <script src="/static/app.js?v=30" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -643,7 +643,44 @@
         </div>
       </div>
 
-      <div class="card pr-strip tabular-nums" x-show="activityFilter !== 'All' && sportPersonalBests().length > 0">
+      <!-- Latest Workout & Context-Aware Coach (sports only; hides on Walking) -->
+      <article class="card workout-coach-card" x-show="displayedTrainingContext()">
+        <div class="brief-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+            <span class="workout-coach-title" x-text="displayedTrainingContext() ? formatActivityType(displayedTrainingContext().sport || displayedTrainingContext().activity_type) : ''"></span>
+            <span class="meta-label tabular-nums" x-text="displayedTrainingContext() ? formatShortDate(displayedTrainingContext().date_iso) : ''"></span>
+            <span class="stage-chip" x-text="trainingStageLabel(displayedTrainingContext())"></span>
+          </div>
+          <span class="hrr-chip tabular-nums"
+                x-show="displayedTrainingContext() && displayedTrainingContext().hrr && displayedTrainingContext().hrr.hrr_2m_bpm !== null"
+                :style="hrrBadgeStyle(displayedTrainingContext() ? displayedTrainingContext().hrr : null)"
+                x-text="displayedTrainingContext() && displayedTrainingContext().hrr ? ('HRR −' + displayedTrainingContext().hrr.hrr_2m_bpm + ' bpm' + (displayedTrainingContext().hrr.cooldown_detected ? ' · Cooldown' : '')) : ''"></span>
+          <span class="hrr-chip"
+                style="background:rgba(148,163,184,0.14);color:var(--text-muted);"
+                x-show="displayedTrainingContext() && displayedTrainingContext().hrr && displayedTrainingContext().hrr.cooldown_detected && displayedTrainingContext().hrr.hrr_2m_bpm === null">Cooldown</span>
+        </div>
+
+        <div class="workout-coach-facts tabular-nums">
+          <template x-for="fact in trainingCoachFacts(displayedTrainingContext())" :key="'wcf-' + fact.label">
+            <div class="workout-fact">
+              <span class="meta-label" x-text="fact.label"></span>
+              <strong x-text="fact.value"></strong>
+            </div>
+          </template>
+        </div>
+
+        <div class="workout-review-box" x-show="matchingWorkoutReview(displayedTrainingContext())">
+          <div class="workout-review-head" x-text="matchingWorkoutReview(displayedTrainingContext()) ? matchingWorkoutReview(displayedTrainingContext()).headline : ''"></div>
+          <p class="workout-review-text" x-show="matchingWorkoutReview(displayedTrainingContext()) && matchingWorkoutReview(displayedTrainingContext()).takeaway"
+             x-text="matchingWorkoutReview(displayedTrainingContext()) ? matchingWorkoutReview(displayedTrainingContext()).takeaway : ''"></p>
+          <div class="workout-review-next" x-show="matchingWorkoutReview(displayedTrainingContext()) && matchingWorkoutReview(displayedTrainingContext()).next_step">
+            <strong>Next:</strong>
+            <span x-text="matchingWorkoutReview(displayedTrainingContext()) ? matchingWorkoutReview(displayedTrainingContext()).next_step : ''"></span>
+          </div>
+        </div>
+      </article>
+
+      <div class="card pr-strip tabular-nums" x-show="activityFilter !== 'All' && (sportPersonalBests().length > 0 || sportHrrBadge())">
         <div class="pr-strip-title meta-label">Personal bests</div>
         <div class="pr-strip-items">
           <template x-for="pr in sportPersonalBests()" :key="'pr-' + pr.key">
@@ -653,6 +690,11 @@
               <span class="meta-label" style="font-size:11px;" x-show="pr.shortDate" x-text="pr.shortDate"></span>
             </div>
           </template>
+          <div class="pr-item" x-show="sportHrrBadge()">
+            <span class="meta-label" x-text="sportHrrBadge() ? sportHrrBadge().label : ''"></span>
+            <strong x-text="sportHrrBadge() ? sportHrrBadge().value : ''"></strong>
+            <span class="meta-label" style="font-size:11px;" x-text="sportHrrBadge() ? sportHrrBadge().sub : ''"></span>
+          </div>
         </div>
       </div>
 
@@ -725,6 +767,44 @@
             <div class="strength-est-row" style="grid-column:1 / -1;" x-show="fmtWatchStrength(a)">
               <div class="meta-label">Watch estimate (approximate on gym machines)</div>
               <div class="stat-val" x-text="fmtWatchStrength(a)"></div>
+            </div>
+            <div class="hrr-detail-box" style="grid-column:1 / -1;" x-show="a.hrr">
+              <div class="hrr-detail-head">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="meta-label" style="font-weight:600;color:var(--text);">Post-workout HR recovery</span>
+                  <span class="hrr-chip" :style="hrrBadgeStyle(a.hrr)"
+                        x-show="a.hrr && (a.hrr.rating || a.hrr.cooldown_detected || a.hrr.is_strength)"
+                        x-text="a.hrr && a.hrr.cooldown_detected ? 'Cooldown detected' : (a.hrr && a.hrr.is_strength ? 'Strength' : (a.hrr ? a.hrr.rating : ''))"></span>
+                </div>
+                <span class="meta-label" style="font-size:11px;">2m HR samples</span>
+              </div>
+              <div class="hrr-detail-grid tabular-nums">
+                <div>
+                  <span class="meta-label">2m drop</span>
+                  <strong x-text="a.hrr && a.hrr.hrr_2m_bpm !== null ? ('−' + a.hrr.hrr_2m_bpm + ' bpm') : '—'"></strong>
+                </div>
+                <div>
+                  <span class="meta-label">5m drop</span>
+                  <strong x-text="a.hrr && a.hrr.hrr_5m_bpm !== null ? ('−' + a.hrr.hrr_5m_bpm + ' bpm') : '—'"></strong>
+                </div>
+                <div>
+                  <span class="meta-label">Calm</span>
+                  <strong x-text="fmtHrrCalm(a.hrr)"></strong>
+                </div>
+                <div>
+                  <span class="meta-label">End HR</span>
+                  <strong x-text="a.hrr && a.hrr.hr_end !== null ? (a.hrr.hr_end + ' bpm') : '—'"></strong>
+                </div>
+              </div>
+              <div x-show="activityHrrCurvePoints(a.hrr)">
+                <svg class="hrr-curve-svg" viewBox="0 0 180 40" preserveAspectRatio="none" role="img" aria-label="Post-workout heart rate recovery curve">
+                  <polyline fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                            :points="activityHrrCurvePoints(a.hrr)"></polyline>
+                </svg>
+                <div class="meter-ends meta-label tabular-nums" style="font-size:10.5px;">
+                  <span>0m</span><span>+5m</span><span>+10m</span>
+                </div>
+              </div>
             </div>
           </div>
         </article>

@@ -13,6 +13,7 @@ from garmin_hub.analytics import (
     build_nocturnal_hr_curve,
     compute_active_minutes,
     compute_activity_load,
+    compute_activity_hrr,
     compute_activity_prs,
     classify_vo2_max,
     compute_acwr,
@@ -29,10 +30,13 @@ from garmin_hub.analytics import (
     compute_readiness,
     compute_sleep_intelligence,
     compute_sleep_schedule_7d,
+    compute_sport_context,
+    compute_sport_hrr_summary,
     compute_weight_analytics,
     compute_window_comparison,
     enrich_activity,
     format_minutes_hm,
+    is_training_activity,
     parse_fitness_age_levers,
     parse_hr_profile,
     parse_hr_zone_bounds,
@@ -1395,6 +1399,153 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 conn.close()
         self.assertIn("daily_status", snap["today"])
         self.assertIn(snap["today"]["daily_status"]["status"], ("Rest", "Take it easy", "Moderate", "Push"))
+
+    def test_compute_activity_hrr_interpolation_cooldown_strength_and_midnight(self) -> None:
+        end_dt = dt.datetime(2026, 12, 24, 23, 55, 0, tzinfo=dt.UTC)
+        end_ms = int(end_dt.timestamp() * 1000)
+
+        def _pt(offset_min: float, bpm: int) -> list[int]:
+            return [int(end_ms + offset_min * 60_000), bpm]
+
+        # Run ending near midnight, post points spill into next day (merged list)
+        run_act = {
+            "activity_id": "run-1",
+            "date_iso": "2026-12-24",
+            "activity_type": "running",
+            "avg_hr": 152.0,
+            "max_hr": 168.0,
+            "raw_json": json.dumps({"endTimeGMT": "2026-12-24 23:55:00"}),
+        }
+        # Points at -1m=160, +1m=140, +3m=120 -> linear interp at +2m = 130 (drop = 30 -> Good)
+        # +4m=115, +6m=105 -> interp at +5m = 110 (drop = 50)
+        # Never <= resting(60)+25=85 by +14m -> calm_status = over_15m
+        hr_vals = [
+            _pt(-1, 160),
+            _pt(1, 140),
+            _pt(3, 120),
+            _pt(4, 115),
+            _pt(6, 105),
+            _pt(10, 96),
+            _pt(14, 92),
+        ]
+        hrr = compute_activity_hrr(run_act, hr_vals, resting_hr=60.0)
+        assert hrr is not None
+        self.assertEqual(hrr["hr_end"], 160)
+        # Anchor is -1m (160 bpm), so exact +2m is +1m (140 bpm) -> 20 bpm (Fair),
+        # and exact +5m is +4m (115 bpm) -> 45 bpm.
+        self.assertEqual(hrr["hrr_2m_bpm"], 20)
+        self.assertEqual(hrr["hrr_5m_bpm"], 45)
+        self.assertEqual(hrr["rating"], "Fair")
+        self.assertFalse(hrr["cooldown_detected"])
+        self.assertEqual(hrr["calm_status"], "over_15m")
+        self.assertIsNone(hrr["calm_min"])
+
+        # Gap > 4.5m around +2m -> hrr_2m_bpm is None (no bogus interpolation)
+        gapped = [_pt(-1, 160), _pt(0.5, 145), _pt(6.0, 100)]
+        hrr_gap = compute_activity_hrr(run_act, gapped, resting_hr=60.0)
+        assert hrr_gap is not None
+        self.assertIsNone(hrr_gap["hrr_2m_bpm"])
+
+        # Low-HR casual walk -> None
+        walk = {
+            "activity_id": "walk-1",
+            "activity_type": "walking",
+            "avg_hr": 85.0,
+            "max_hr": 105.0,
+            "raw_json": json.dumps({"endTimeGMT": "2026-12-24 23:55:00"}),
+        }
+        self.assertIsNone(compute_activity_hrr(walk, [_pt(-1, 95), _pt(1, 90), _pt(3, 85)]))
+
+        # Cooldown detected (hr_end well below avg_hr - 10) -> suppresses Slow rating
+        cd_vals = [_pt(-1, 118), _pt(1, 114), _pt(3, 110)]
+        hrr_cd = compute_activity_hrr(run_act, cd_vals, resting_hr=60.0)
+        assert hrr_cd is not None
+        self.assertTrue(hrr_cd["cooldown_detected"])
+        self.assertIsNone(hrr_cd["rating"])
+
+        # Strength training -> no cardio HRR rating
+        str_act = {
+            "activity_id": "str-1",
+            "activity_type": "strength_training",
+            "avg_hr": 128.0,
+            "max_hr": 158.0,
+            "raw_json": json.dumps({"endTimeGMT": "2026-12-24 23:55:00"}),
+        }
+        hrr_str = compute_activity_hrr(str_act, [_pt(-1, 130), _pt(1, 122), _pt(3, 118)], resting_hr=60.0)
+        assert hrr_str is not None
+        self.assertTrue(hrr_str["is_strength"])
+        self.assertIsNone(hrr_str["rating"])
+
+        # Garmin 2m lag: peak lands at +0.8m (140 bpm) while -1.1m was 114 -> anchors to +0.8m
+        lag_act = {
+            "activity_id": "fc-1",
+            "activity_type": "floor_climbing",
+            "avg_hr": 112.0,
+            "max_hr": 156.0,
+            "raw_json": json.dumps({"endTimeGMT": "2026-12-24 23:55:00"}),
+        }
+        lag_vals = [_pt(-1.1, 114), _pt(0.8, 140), _pt(2.9, 119), _pt(4.8, 101), _pt(6.8, 93)]
+        hrr_lag = compute_activity_hrr(lag_act, lag_vals, resting_hr=60.0)
+        assert hrr_lag is not None
+        self.assertEqual(hrr_lag["hr_end"], 140)
+        self.assertGreaterEqual(hrr_lag["hrr_2m_bpm"], 20)
+        self.assertEqual(hrr_lag["rating"], "Fair")
+
+    def test_is_training_activity_hrr_summary_and_sport_context(self) -> None:
+        today = dt.date(2026, 12, 25)
+        self.assertFalse(is_training_activity({"activity_type": "walking", "training_load": 50}))
+        self.assertFalse(is_training_activity({"activity_type": "hiking", "training_load": 10, "elevation_gain_m": 40, "max_hr": 110}))
+        self.assertTrue(is_training_activity({"activity_type": "hiking", "training_load": 40, "elevation_gain_m": 250, "max_hr": 145}))
+        self.assertTrue(is_training_activity({"activity_type": "running"}))
+
+        acts = [
+            {
+                "activity_id": "r1",
+                "date_iso": "2026-12-25",
+                "activity_type": "running",
+                "duration_s": 1500.0,
+                "distance_m": 4000.0,
+                "avg_pace_sec_per_km": 375,
+                "cadence_spm": 162,
+                "avg_hr": 153.0,
+                "max_hr": 166.0,
+                "hr_zones": {"easy_pct": 48.0, "hard_pct": 52.0},
+                "hrr": {"hrr_2m_bpm": 28, "cooldown_detected": False},
+            },
+            {
+                "activity_id": "r-cd",
+                "date_iso": "2026-10-01",
+                "activity_type": "running",
+                "avg_hr": 148.0,
+                "hrr": {"hrr_2m_bpm": 8, "cooldown_detected": True},
+            },
+            {
+                "activity_id": "s1",
+                "date_iso": "2026-12-20",
+                "activity_type": "strength_training",
+                "hrr": {"hrr_2m_bpm": 12, "cooldown_detected": False},
+            },
+            {
+                "activity_id": "w1",
+                "date_iso": "2026-12-25",
+                "start_time_local": "2026-12-25 19:00:00",
+                "activity_type": "walking",
+                "hrr": {"hrr_2m_bpm": 20, "cooldown_detected": False},
+            },
+        ]
+        summary = compute_sport_hrr_summary(acts)
+        # Excludes cooldown and strength_training
+        self.assertEqual(summary["running"]["count"], 1)
+        self.assertEqual(summary["running"]["avg_2m_bpm"], 28)
+        self.assertNotIn("strength_training", summary)
+
+        # Previous run was 85d ago (>60d) -> first_in_archive; walking is ignored!
+        ctx = compute_sport_context(acts, today=today, max_age_days=14)
+        assert ctx is not None
+        self.assertEqual(ctx["activity_id"], "r1")
+        self.assertEqual(ctx["experience_stage"], "first_in_archive")
+        self.assertEqual(ctx["days_since_prev"], 85)
+        self.assertEqual(ctx["cadence_spm"], 162)
 
 
 if __name__ == "__main__":

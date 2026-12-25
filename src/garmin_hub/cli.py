@@ -139,6 +139,7 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
 
 BRIEF_MAX_PER_DAY = 2
 BRIEF_NO_SLEEP_FALLBACK_HOUR = 12
+BRIEF_POST_WORKOUT_DELAY_MIN = 12
 
 
 def _maybe_run_daily_brief(
@@ -149,11 +150,18 @@ def _maybe_run_daily_brief(
     window_days: int = 14,
 ) -> LlmRunResult | None:
     """Run after every sync. Brief #1 once last night's sleep lands (noon fallback without it);
-    brief #2 only if a workout finishes after brief #1. At most BRIEF_MAX_PER_DAY per local day."""
+    brief #2 only if a workout finished after brief #1 and at least 12m ago (so intraday HR lands).
+    At most BRIEF_MAX_PER_DAY per local day."""
     provider = settings.llm_provider.strip().lower()
     if provider == "none" or not settings.llm_model.strip():
         return None
     local_now = now if now is not None else user_now(conn)
+    now_utc = (
+        local_now.astimezone(dt.UTC)
+        if local_now.tzinfo is not None
+        else local_now.replace(tzinfo=dt.UTC)
+    )
+    now_utc_iso = now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
     today_iso = local_now.date().isoformat()
     state = get_sync_state(conn)
     briefs_today = int(state.get("llm_briefs_today") or 1) if state.get("last_llm_brief_date") == today_iso else 0
@@ -171,11 +179,12 @@ def _maybe_run_daily_brief(
         new_workout = conn.execute(
             """
             SELECT 1 FROM activities
-            WHERE date_iso = ? AND duration_s IS NOT NULL
+            WHERE date_iso = ? AND duration_s IS NOT NULL AND start_time_utc IS NOT NULL
               AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds') > datetime(?)
+              AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds', '+' || ? || ' minutes') <= datetime(?)
             LIMIT 1
             """,
-            (today_iso, state.get("last_llm_brief_at", "")),
+            (today_iso, state.get("last_llm_brief_at", ""), BRIEF_POST_WORKOUT_DELAY_MIN, now_utc_iso),
         ).fetchone()
         if new_workout is None:
             return None

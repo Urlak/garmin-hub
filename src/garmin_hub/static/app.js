@@ -327,6 +327,9 @@ function garminHub() {
     trendsCache: {},
     activities: [],
     activityPrs: { by_sport: {}, pr_badges_by_activity: {} },
+    activityHrrBySport: {},
+    latestTrainingContext: null,
+    trainingContextBySport: {},
     activityRange: '90d',
     activityRanges: ['7d', '30d', '90d', 'all'],
     activitiesCache: {},
@@ -600,7 +603,13 @@ function garminHub() {
       if (!force && this.activitiesCache[key]) {
         this.activityRange = key;
         const cached = this.activitiesCache[key];
-        this._applyActivities(cached.items || cached, cached.prs || this.activityPrs);
+        this._applyActivities(
+          cached.items || cached,
+          cached.prs || this.activityPrs,
+          cached.hrrBySport || {},
+          cached.latestTrainingContext || null,
+          cached.trainingContextBySport || {},
+        );
         return;
       }
       const isAll = key === 'all';
@@ -614,10 +623,13 @@ function garminHub() {
         const data = await resp.json();
         const items = data.activities || [];
         const prs = data.prs || { by_sport: {}, pr_badges_by_activity: {} };
-        this.activitiesCache[key] = { items, prs };
+        const hrrBySport = data.hrr_by_sport || {};
+        const latestTrainingContext = data.latest_training_context || null;
+        const trainingContextBySport = data.training_context_by_sport || {};
+        this.activitiesCache[key] = { items, prs, hrrBySport, latestTrainingContext, trainingContextBySport };
         if (this._activitiesReqKey === key) {
           this.activityRange = key;
-          this._applyActivities(items, prs);
+          this._applyActivities(items, prs, hrrBySport, latestTrainingContext, trainingContextBySport);
         }
       } catch (_err) {
         // Non-fatal UI fetch error
@@ -628,9 +640,12 @@ function garminHub() {
       }
     },
 
-    _applyActivities(items, prs = null) {
+    _applyActivities(items, prs = null, hrrBySport = null, latestCtx = null, ctxBySport = null) {
       this.activities = items;
       if (prs) this.activityPrs = prs;
+      if (hrrBySport) this.activityHrrBySport = hrrBySport;
+      this.latestTrainingContext = latestCtx;
+      if (ctxBySport) this.trainingContextBySport = ctxBySport;
       const types = new Set(['All']);
       for (const a of this.activities) {
         if (a.activity_type) types.add(a.activity_type);
@@ -639,6 +654,153 @@ function garminHub() {
       if (!this.activityTypes.includes(this.activityFilter)) {
         this.activityFilter = 'All';
       }
+    },
+
+    _normalizeSportKey(raw) {
+      const norm = String(raw || '').trim().toLowerCase();
+      const map = {
+        treadmill_running: 'running',
+        trail_running: 'running',
+        track_running: 'running',
+        indoor_cycling: 'cycling',
+        road_biking: 'cycling',
+        mountain_biking: 'cycling',
+        virtual_ride: 'cycling',
+      };
+      return map[norm] || norm;
+    },
+
+    displayedTrainingContext() {
+      if (!this.activityFilter || this.activityFilter === 'All') {
+        return this.latestTrainingContext || null;
+      }
+      const key = this._normalizeSportKey(this.activityFilter);
+      if (key === 'walking' || key === 'casual_walking') return null;
+      return (this.trainingContextBySport && this.trainingContextBySport[key]) || null;
+    },
+
+    trainingStageLabel(ctx) {
+      if (!ctx) return '';
+      if (ctx.experience_stage === 'first_in_archive') {
+        return ctx.days_since_prev ? `First in ${ctx.days_since_prev}d` : 'First in archive';
+      }
+      if (ctx.experience_stage === 'returning') {
+        return `Returning · ${ctx.sessions_90d || 1} in 90d`;
+      }
+      return `Regular · ${ctx.sessions_90d || 0} in 90d`;
+    },
+
+    trainingCoachFacts(ctx) {
+      if (!ctx) return [];
+      const out = [];
+      const push = (label, value) => {
+        if (value !== null && value !== undefined && value !== '' && value !== '—') out.push({ label, value });
+      };
+      const sport = String(ctx.sport || '').toLowerCase();
+      if (sport === 'running' && ctx.avg_pace_sec_per_km) {
+        const tot = Math.round(Number(ctx.avg_pace_sec_per_km));
+        push('Pace', `${Math.floor(tot / 60)}:${String(tot % 60).padStart(2, '0')}/km`);
+      } else if (sport === 'floor_climbing' && ctx.elevation_gain_m) {
+        push('Elevation', `+${Math.round(Number(ctx.elevation_gain_m))} m`);
+      } else if (ctx.duration_s) {
+        push('Time', this.fmtDuration(ctx.duration_s));
+      }
+      if (sport === 'floor_climbing' && ctx.vam_m_per_h) {
+        push('Climb rate', `${Math.round(Number(ctx.vam_m_per_h))} m/h`);
+      }
+      if (ctx.avg_hr) {
+        const pct = ctx.pct_max_hr ? ` (${ctx.pct_max_hr}%)` : '';
+        push('Avg HR', `${Math.round(Number(ctx.avg_hr))}${pct}`);
+      }
+      if (sport === 'running' && ctx.cadence_spm) {
+        push('Cadence', `${Math.round(Number(ctx.cadence_spm))} spm`);
+      }
+      if (ctx.easy_pct !== null && ctx.easy_pct !== undefined) {
+        push('Easy / Hard', `${Math.round(ctx.easy_pct)}% / ${Math.round(ctx.hard_pct || 0)}%`);
+      }
+      if (ctx.aerobic_te !== null && ctx.aerobic_te !== undefined) {
+        const an = ctx.anaerobic_te !== null && ctx.anaerobic_te !== undefined ? Number(ctx.anaerobic_te).toFixed(1) : '0.0';
+        push('TE', `${Number(ctx.aerobic_te).toFixed(1)} / ${an}`);
+      }
+      if (ctx.training_load !== null && ctx.training_load !== undefined) {
+        push('Load', String(Math.round(Number(ctx.training_load))));
+      }
+      if (ctx.hrr && ctx.hrr.hrr_2m_bpm !== null && ctx.hrr.hrr_2m_bpm !== undefined) {
+        const suffix = ctx.hrr.cooldown_detected ? ' (cd)' : '';
+        push('HRR 2m', `−${ctx.hrr.hrr_2m_bpm} bpm${suffix}`);
+      }
+      return out;
+    },
+
+    matchingWorkoutReview(ctx) {
+      if (!ctx || !ctx.activity_id) return null;
+      const snapBrief = this.snapshot && this.snapshot.llm_brief ? this.snapshot.llm_brief : null;
+      const latest = this.latestBrief();
+      const candidates = [snapBrief, latest && latest.summary ? latest.summary : null];
+      for (const br of candidates) {
+        const wr = br && br.workout_review;
+        if (wr && typeof wr === 'object' && String(wr.activity_id || '') === String(ctx.activity_id)) {
+          return wr;
+        }
+      }
+      return null;
+    },
+
+    sportHrrBadge() {
+      if (!this.activityFilter || this.activityFilter === 'All') return null;
+      const sport = this._normalizeSportKey(this.activityFilter);
+      if (sport === 'walking' || sport === 'casual_walking' || sport === 'strength_training') return null;
+      const stat = this.activityHrrBySport && this.activityHrrBySport[sport];
+      if (!stat || stat.avg_2m_bpm === null || stat.avg_2m_bpm === undefined) return null;
+      return {
+        label: 'Avg HRR (2m)',
+        value: `−${stat.avg_2m_bpm} bpm`,
+        sub: `${stat.count} ${stat.count === 1 ? 'session' : 'sessions'}${stat.trend ? ' · ' + stat.trend : ''}`,
+      };
+    },
+
+    hrrBadgeStyle(hrr) {
+      if (!hrr || hrr.cooldown_detected || hrr.is_strength || !hrr.rating) {
+        return 'background:rgba(148,163,184,0.16);color:var(--text-muted);';
+      }
+      if (hrr.rating === 'Excellent' || hrr.rating === 'Good') {
+        return 'background:rgba(45,212,143,0.16);color:var(--success);';
+      }
+      if (hrr.rating === 'Fair') {
+        return 'background:rgba(56,189,248,0.16);color:var(--primary);';
+      }
+      return 'background:rgba(245,185,66,0.16);color:var(--warning);';
+    },
+
+    fmtHrrCalm(hrr) {
+      if (!hrr) return '—';
+      if (hrr.calm_status === 'reached' && hrr.calm_min !== null && hrr.calm_min !== undefined) {
+        return `${hrr.calm_min}m`;
+      }
+      if (hrr.calm_status === 'over_15m') return '>15m';
+      return '—';
+    },
+
+    activityHrrCurvePoints(hrr) {
+      if (!hrr || !Array.isArray(hrr.curve) || hrr.curve.length < 2) return '';
+      const pts = hrr.curve;
+      const bpms = pts.map((p) => Number(p.bpm)).filter(Number.isFinite);
+      const mins = pts.map((p) => Number(p.min)).filter(Number.isFinite);
+      if (bpms.length < 2 || mins.length < 2) return '';
+      const minBpm = Math.min(...bpms) - 3;
+      const maxBpm = Math.max(...bpms) + 3;
+      const spanBpm = Math.max(10, maxBpm - minBpm);
+      const maxMin = Math.max(10, ...mins);
+      const w = 180;
+      const h = 40;
+      const pad = 3;
+      return pts
+        .map((p) => {
+          const x = (Math.max(0, Math.min(maxMin, Number(p.min))) / maxMin) * w;
+          const y = h - pad - ((Number(p.bpm) - minBpm) / spanBpm) * (h - pad * 2);
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(' ');
     },
 
     sportPersonalBests() {
@@ -662,8 +824,10 @@ function garminHub() {
     },
 
     formatShortDate(dateIso) {
-      const parsed = new Date(`${String(dateIso).slice(0, 10)}T00:00:00`);
-      if (Number.isNaN(parsed.getTime())) return String(dateIso || '').slice(5);
+      if (!dateIso) return '';
+      const raw = String(dateIso).trim();
+      const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00`) : new Date(raw);
+      if (Number.isNaN(parsed.getTime())) return raw.slice(5, 10);
       const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       return `${months[parsed.getMonth()]} ${parsed.getDate()}`;
     },
@@ -772,6 +936,18 @@ function garminHub() {
           title: prLabels.join(' · '),
           cls: 'pr-badge',
           style: '',
+        });
+      }
+      if (a.hrr && a.hrr.hrr_2m_bpm !== null && a.hrr.hrr_2m_bpm !== undefined) {
+        const titleParts = [`HR recovery (2m): −${a.hrr.hrr_2m_bpm} bpm`];
+        if (a.hrr.cooldown_detected) titleParts.push('cooldown detected');
+        else if (a.hrr.rating) titleParts.push(a.hrr.rating);
+        chips.push({
+          key: 'hrr',
+          text: `HRR −${a.hrr.hrr_2m_bpm}`,
+          title: titleParts.join(' · '),
+          cls: 'hrr-chip tabular-nums',
+          style: this.hrrBadgeStyle(a.hrr),
         });
       }
       return chips;
@@ -3412,14 +3588,6 @@ function garminHub() {
       if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
       const pad = (n) => String(n).padStart(2, '0');
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    },
-
-    formatShortDate(iso) {
-      if (!iso) return '';
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return String(iso).slice(5, 10);
-      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      return `${months[d.getMonth()]} ${d.getDate()}`;
     },
 
     dailyBriefMetricsText(dateKey) {

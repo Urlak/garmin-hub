@@ -388,7 +388,7 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                     # No new workout since brief #1 -> skipped
                     self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=dt.datetime.combine(today, dt.time(9, 0))))
 
-                    # Workout finished after brief #1 -> brief #2
+                    # Workout finished after brief #1 -> deferred until end + 12m (17:52Z)
                     upsert_activity(
                         conn,
                         {"activity_id": "act-100", "start_time_utc": "2026-12-22 17:00:00", "date_iso": today.isoformat(),
@@ -396,7 +396,10 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                         "2026-12-22T18:00:00Z",
                     )
                     conn.commit()
-                    self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime.combine(today, dt.time(13, 5))), fake_result)
+                    # 17:45Z is only +5m after 17:40Z end -> deferred
+                    self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 17, 45, tzinfo=dt.UTC)))
+                    # 17:55Z is +15m after end -> runs brief #2
+                    self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 17, 55, tzinfo=dt.UTC)), fake_result)
 
                     # Daily cap reached -> skipped even with another workout
                     upsert_activity(
@@ -697,6 +700,69 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertEqual(parsed["recommendation"], parsed["actions"])
         self.assertEqual(len(parsed["insights_drivers"]), 3)
         self.assertIn("11h 36m", parsed["insights_drivers"][0]["detail"])
+
+    def test_latest_training_context_and_workout_review_locking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                # Also add a later walking activity on the same day; walking must NOT shadow running!
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "walk-later",
+                        "start_time_utc": "2026-12-22 16:00:00",
+                        "start_time_local": "2026-12-22 16:00:00",
+                        "date_iso": today.isoformat(),
+                        "activity_type": "walking",
+                        "name": "PRIVATE WALK",
+                        "duration_s": 1800.0,
+                        "distance_m": 2000.0,
+                        "avg_hr": 88.0,
+                        "raw_json": "{}",
+                    },
+                    "2026-12-22T16:30:00Z",
+                )
+                conn.commit()
+                ctx = build_analysis_context(conn, window_days=14, today=today)
+            finally:
+                conn.close()
+
+        self.assertIn("latest_training", ctx)
+        self.assertEqual(ctx["latest_training"]["activity_id"], "act-99")
+        self.assertEqual(ctx["latest_training"]["sport"], "running")
+        self.assertEqual(ctx["latest_training"]["experience_stage"], "first_in_archive")
+        serialized = json.dumps(ctx)
+        self.assertNotIn("SECRET HOME NEIGHBORHOOD RUN", serialized)
+        self.assertNotIn("PRIVATE WALK", serialized)
+        self.assertNotIn("sleep_debt_7d_min", serialized)
+
+        sys_prompt, _ = build_prompts(ctx, language="en")
+        self.assertIn("SPORT COACHING RULE", sys_prompt)
+        self.assertIn("workout_review", sys_prompt)
+        self.assertIn("first_in_archive", sys_prompt)
+
+        raw_with_wr = json.dumps(
+            {
+                "status": "Moderate",
+                "headline": "Steady day",
+                "rationale": "Easy aerobic base suits your current recovery.",
+                "actions": ["Keep movement light", "Protect sleep tonight"],
+                "insights_drivers": [],
+                "workout_review": {
+                    "activity_id": "wrong-id",
+                    "date_iso": "2026-12-22",
+                    "sport": "running",
+                    "headline": "Good first run back with controlled effort overall",
+                    "takeaway": "Keep pacing relaxed while rebuilding base.",
+                    "next_step": "Repeat an easy 25m jog after a rest day.",
+                },
+            }
+        )
+        parsed = parse_brief_json(raw_with_wr, expected_status="Moderate", expected_workout_id="act-99")
+        self.assertEqual(parsed["workout_review"]["activity_id"], "act-99")
+        self.assertLessEqual(len(parsed["workout_review"]["headline"]), 65)
 
 
 if __name__ == "__main__":

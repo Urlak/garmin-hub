@@ -19,7 +19,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from garmin_hub import __version__
 from garmin_hub.analytics import (
+    _normalize_pr_sport,
     compute_active_minutes,
+    compute_activity_hrr,
     compute_activity_prs,
     compute_acwr,
     compute_baselines,
@@ -30,11 +32,22 @@ from garmin_hub.analytics import (
     compute_daily_weight_ema_series,
     compute_pmc,
     compute_readiness,
+    compute_sport_context,
+    compute_sport_hrr_summary,
     compute_weight_analytics,
     enrich_activity,
+    is_training_activity,
 )
 from garmin_hub.config import Settings
-from garmin_hub.db import connect_db, get_sync_state, init_db, user_today
+from garmin_hub.db import (
+    connect_db,
+    get_sync_state,
+    init_db,
+    load_hr_meta_and_resting,
+    load_hr_values_for_dates,
+    next_date_iso,
+    user_today,
+)
 from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
@@ -137,6 +150,8 @@ def create_app(
     _sync_lock = threading.Lock()
     _last_sync_at: float | None = None
     _stop_sync = threading.Event()
+    _hrr_cache: dict[tuple[str, str, str, float | None], dict[str, Any] | None] = {}
+    _hrr_cache_max = 500
 
     def _sync_loop(api_key: str) -> None:
         from garmin_hub.cli import _run_backfill, _run_sync_cycle
@@ -383,7 +398,8 @@ def create_app(
         conn = connect_db(db_path)
         try:
             init_db(conn)
-            since = (user_today(conn) - dt.timedelta(days=days - 1)).isoformat()
+            today = user_today(conn)
+            since = (today - dt.timedelta(days=days - 1)).isoformat()
             params: list[Any] = [since]
             type_clause = ""
             if activity_type and activity_type.strip():
@@ -392,7 +408,7 @@ def create_app(
             params.append(limit)
             rows = conn.execute(
                 f"""
-                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
+                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
                 FROM activities
                 WHERE date_iso >= ? {type_clause}
                 ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
@@ -402,19 +418,98 @@ def create_app(
             ).fetchall()
             all_pr_rows = conn.execute(
                 """
-                SELECT activity_id, date_iso, activity_type, duration_s, distance_m, elevation_gain_m, training_load, raw_json
+                SELECT activity_id, date_iso, start_time_utc, start_time_local, activity_type,
+                       duration_s, distance_m, elevation_gain_m, avg_hr, max_hr, training_load,
+                       aerobic_te, anaerobic_te, diff_body_battery, raw_json
                 FROM activities
                 """
             ).fetchall()
             hr_bounds = load_hr_zone_bounds(conn)
+
+            row_dates = [str(r["date_iso"]) for r in rows if r["date_iso"]]
+            hr_meta, resting_map = load_hr_meta_and_resting(conn, row_dates)
+
+            missing_hr_dates: set[str] = set()
+            row_cache_keys: list[tuple[str, str, str, float | None]] = []
+            for r in rows:
+                d_iso = str(r["date_iso"] or "")
+                d_next = next_date_iso(d_iso) or ""
+                key = (
+                    str(r["activity_id"]),
+                    hr_meta.get(d_iso, ""),
+                    hr_meta.get(d_next, "") if d_next else "",
+                    resting_map.get(d_iso),
+                )
+                row_cache_keys.append(key)
+                if key not in _hrr_cache:
+                    if d_iso and d_iso in hr_meta:
+                        missing_hr_dates.add(d_iso)
+                    if d_next and d_next in hr_meta:
+                        missing_hr_dates.add(d_next)
+
+            hr_values_map = load_hr_values_for_dates(conn, sorted(missing_hr_dates)) if missing_hr_dates else {}
         finally:
             conn.close()
-        enriched_all_for_prs = [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in all_pr_rows]
+
+        enriched_rows: list[dict[str, Any]] = []
+        hrr_by_activity_id: dict[str, dict[str, Any] | None] = {}
+        for r, key in zip(rows, row_cache_keys):
+            r_dict = dict(r)
+            if key in _hrr_cache:
+                hrr = _hrr_cache[key]
+            else:
+                d_iso = str(r_dict.get("date_iso") or "")
+                d_next = next_date_iso(d_iso) or ""
+                merged_vals = list(hr_values_map.get(d_iso, ()))
+                if d_next and d_next in hr_values_map:
+                    merged_vals.extend(hr_values_map[d_next])
+                hrr = compute_activity_hrr(r_dict, merged_vals or None, resting_hr=resting_map.get(d_iso))
+                if len(_hrr_cache) >= _hrr_cache_max:
+                    _hrr_cache.pop(next(iter(_hrr_cache)))
+                _hrr_cache[key] = hrr
+            hrr_by_activity_id[str(r_dict["activity_id"])] = hrr
+            enriched_rows.append(enrich_activity(r_dict, hr_zone_bounds=hr_bounds, hrr=hrr))
+
+        enriched_all_for_prs = [
+            enrich_activity(
+                dict(row),
+                hr_zone_bounds=hr_bounds,
+                hrr=hrr_by_activity_id.get(str(row["activity_id"])),
+            )
+            for row in all_pr_rows
+        ]
+        hrr_by_sport = compute_sport_hrr_summary(enriched_rows)
+        latest_training_context = compute_sport_context(
+            enriched_all_for_prs,
+            today=today,
+            max_age_days=14,
+        )
+        training_sports = sorted(
+            {
+                _normalize_pr_sport(a.get("activity_type"))
+                for a in enriched_rows
+                if is_training_activity(a)
+            }
+        )
+        training_context_by_sport: dict[str, dict[str, Any]] = {}
+        for sp in training_sports:
+            ctx = compute_sport_context(
+                enriched_all_for_prs,
+                today=today,
+                sport_filter=sp,
+                max_age_days=90,
+            )
+            if ctx is not None:
+                training_context_by_sport[sp] = ctx
+
         return {
             "since": since,
-            "count": len(rows),
-            "activities": [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in rows],
+            "count": len(enriched_rows),
+            "activities": enriched_rows,
             "prs": compute_activity_prs(enriched_all_for_prs),
+            "hrr_by_sport": hrr_by_sport,
+            "latest_training_context": latest_training_context,
+            "training_context_by_sport": training_context_by_sport,
         }
 
     @app.get("/api/briefs")

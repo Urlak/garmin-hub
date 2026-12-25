@@ -581,3 +581,79 @@ def backup_db(src_path: Path, dst_path: Path) -> Path:
         tmp_path.unlink(missing_ok=True)
         raise
     return dst_path
+
+
+def load_hr_meta_and_resting(
+    conn: sqlite3.Connection,
+    dates: Sequence[str],
+) -> tuple[dict[str, str], dict[str, float]]:
+    """Return latest daily_heart_rate fetched_at per date (incl. d+1d) and resting_hr per date."""
+    unique_dates = {d for d in dates if isinstance(d, str) and len(d) == 10}
+    if not unique_dates:
+        return {}, {}
+    needed = set(unique_dates)
+    for d_str in unique_dates:
+        try:
+            needed.add((dt.date.fromisoformat(d_str) + dt.timedelta(days=1)).isoformat())
+        except ValueError:
+            continue
+    placeholders = ",".join("?" for _ in needed)
+    ordered = sorted(needed)
+    hr_rows = conn.execute(
+        f"""
+        SELECT date_iso, MAX(fetched_at) AS fetched_at
+        FROM raw_snapshots
+        WHERE endpoint = 'daily_heart_rate' AND date_iso IN ({placeholders})
+        GROUP BY date_iso
+        """,
+        ordered,
+    ).fetchall()
+    hr_meta = {str(r["date_iso"]): str(r["fetched_at"]) for r in hr_rows if r["fetched_at"] is not None}
+
+    dm_placeholders = ",".join("?" for _ in unique_dates)
+    dm_rows = conn.execute(
+        f"SELECT date_iso, resting_hr FROM daily_metrics WHERE date_iso IN ({dm_placeholders})",
+        sorted(unique_dates),
+    ).fetchall()
+    resting_map: dict[str, float] = {}
+    for r in dm_rows:
+        if r["resting_hr"] is not None:
+            resting_map[str(r["date_iso"])] = float(r["resting_hr"])
+    return hr_meta, resting_map
+
+
+def load_hr_values_for_dates(
+    conn: sqlite3.Connection,
+    dates: Sequence[str],
+) -> dict[str, list[Any]]:
+    """Load parsed heartRateValues lists for the requested dates (latest snapshot per date)."""
+    unique_dates = sorted({d for d in dates if isinstance(d, str) and len(d) == 10})
+    if not unique_dates:
+        return {}
+    placeholders = ",".join("?" for _ in unique_dates)
+    rows = conn.execute(
+        f"""
+        SELECT date_iso, payload_json
+        FROM raw_snapshots
+        WHERE endpoint = 'daily_heart_rate' AND date_iso IN ({placeholders})
+        ORDER BY fetched_at ASC
+        """,
+        unique_dates,
+    ).fetchall()
+    out: dict[str, list[Any]] = {}
+    for r in rows:
+        try:
+            payload = json.loads(r["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        vals = payload.get("heartRateValues") if isinstance(payload, dict) else None
+        if isinstance(vals, list):
+            out[str(r["date_iso"])] = vals
+    return out
+
+
+def next_date_iso(date_iso: str) -> str | None:
+    try:
+        return (dt.date.fromisoformat(date_iso) + dt.timedelta(days=1)).isoformat()
+    except (TypeError, ValueError):
+        return None

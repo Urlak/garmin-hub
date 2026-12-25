@@ -904,6 +904,7 @@ def enrich_activity(
     row: Mapping[str, Any],
     *,
     hr_zone_bounds: Mapping[int, Mapping[str, int]] | None = None,
+    hrr: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Derive human-readable activity analytics purely locally from raw_json (omits raw_json & GPS)."""
     base = {k: v for k, v in row.items() if k != "raw_json"}
@@ -1056,6 +1057,7 @@ def enrich_activity(
         "gap_distance_m": gap_distance_m,
         "vam_m_per_h": vam_m_per_h,
         "watch_strength_summary": watch_strength_summary,
+        "hrr": hrr,
     }
 
 
@@ -2920,4 +2922,404 @@ def compute_daily_status(
             "stress_avg": int(round(stress_avg)) if stress_avg is not None else None,
             "health_signals_status": hs_status,
         },
+    }
+
+
+def _parse_utc_timestamp_ms(raw: Any) -> float | None:
+    """Parse ISO UTC datetime string (e.g. '2026-12-25 18:43:37' or 'Z') into epoch ms."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip().replace("Z", "+00:00")
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.UTC).timestamp() * 1000.0
+
+
+def _activity_end_ms(activity: Mapping[str, Any]) -> float | None:
+    raw_obj = activity.get("raw_json")
+    raw: Mapping[str, Any] = {}
+    if isinstance(raw_obj, Mapping):
+        raw = raw_obj
+    elif isinstance(raw_obj, str) and raw_obj.strip():
+        try:
+            parsed = json.loads(raw_obj)
+            if isinstance(parsed, Mapping):
+                raw = parsed
+        except (TypeError, json.JSONDecodeError):
+            raw = {}
+    end_ms = _parse_utc_timestamp_ms(raw.get("endTimeGMT"))
+    if end_ms is not None:
+        return end_ms
+    start_ms = _parse_utc_timestamp_ms(activity.get("start_time_utc") or raw.get("startTimeGMT"))
+    dur_s = _as_float(activity.get("duration_s"))
+    if start_ms is not None and dur_s is not None and dur_s > 0:
+        return start_ms + dur_s * 1000.0
+    return None
+
+
+def is_training_activity(activity: Mapping[str, Any]) -> bool:
+    """Return True for sports/training activities; exclude casual walking and light hiking."""
+    sport = str(activity.get("activity_type") or "").strip().lower()
+    if not sport or sport in {"walking", "casual_walking"}:
+        return False
+    if sport == "hiking":
+        load = _as_float(activity.get("training_load")) or 0.0
+        elev = _as_float(activity.get("elevation_gain_m")) or 0.0
+        max_hr = _as_float(activity.get("max_hr")) or 0.0
+        return not (load < 25.0 and elev < 150.0 and max_hr < 130.0)
+    return True
+
+
+def _interp_hr_at(
+    samples: Sequence[tuple[float, float]],
+    target_ms: float,
+    *,
+    max_gap_ms: float = 270_000.0,
+) -> float | None:
+    """Linearly interpolate HR at target_ms between nearest left/right samples within max_gap_ms."""
+    left: tuple[float, float] | None = None
+    right: tuple[float, float] | None = None
+    for ts_ms, bpm in samples:
+        if ts_ms <= target_ms:
+            left = (ts_ms, bpm)
+        elif ts_ms >= target_ms:
+            right = (ts_ms, bpm)
+            break
+    if left is None or right is None:
+        return None
+    span = right[0] - left[0]
+    if span > max_gap_ms:
+        return None
+    if span == 0:
+        return left[1]
+    frac = (target_ms - left[0]) / span
+    return left[1] + (right[1] - left[1]) * frac
+
+
+def compute_activity_hrr(
+    activity: Mapping[str, Any],
+    hr_values: Sequence[Sequence[Any]] | None,
+    *,
+    resting_hr: float | None = None,
+) -> dict[str, Any] | None:
+    """Compute post-workout HR Recovery from ~2m Garmin intraday heartRateValues.
+
+    Uses hr_end strictly inside [-2.0m .. 0.0m] before endTimeGMT, linearly interpolates
+    +2.0m and +5.0m HR (requires bracketing samples <= 4.5m apart), and suppresses Slow
+    ratings when cooldown or strength_training is detected.
+    """
+    if not hr_values:
+        return None
+    end_ms = _activity_end_ms(activity)
+    if end_ms is None:
+        return None
+
+    samples: list[tuple[float, float]] = []
+    for entry in hr_values:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        ts = _as_float(entry[0])
+        bpm = _as_float(entry[1])
+        if ts is None or bpm is None or ts <= 0 or not (30.0 <= bpm <= 240.0):
+            continue
+        ts_ms = ts * 1000.0 if abs(ts) < 1e11 else ts
+        if end_ms - 180_000.0 <= ts_ms <= end_ms + 960_000.0:
+            samples.append((ts_ms, bpm))
+    if not samples:
+        return None
+    samples.sort(key=lambda pair: pair[0])
+
+    # Select peak end-of-workout HR inside [-2.0m .. +1.0m] to tolerate Garmin's 2m sample lag,
+    # then anchor +2.0m / +5.0m / curve / calm offsets strictly to anchor_ms so the drop span
+    # is always an exact 2.0 or 5.0 minutes.
+    end_candidates = [(ts_ms, bpm) for ts_ms, bpm in samples if end_ms - 120_000.0 <= ts_ms <= end_ms + 60_000.0]
+    if end_candidates:
+        anchor_ms, hr_end = max(end_candidates, key=lambda pair: (pair[1], -abs(pair[0] - end_ms)))
+    elif any(end_ms < ts_ms <= end_ms + 300_000.0 for ts_ms, _ in samples):
+        hr_end = _as_float(activity.get("avg_hr"))
+        if hr_end is None:
+            return None
+        anchor_ms = end_ms
+    else:
+        return None
+    post_samples = [(ts_ms, bpm) for ts_ms, bpm in samples if anchor_ms < ts_ms <= anchor_ms + 900_000.0]
+
+    max_hr = _as_float(activity.get("max_hr"))
+    if hr_end < 110.0 and (max_hr is None or max_hr < 120.0):
+        return None
+
+    hr_2m = _interp_hr_at(samples, anchor_ms + 120_000.0)
+    hr_5m = _interp_hr_at(samples, anchor_ms + 300_000.0)
+    hrr_2m_bpm = max(0, int(round(hr_end - hr_2m))) if hr_2m is not None else None
+    hrr_5m_bpm = max(0, int(round(hr_end - hr_5m))) if hr_5m is not None else None
+
+    curve_samples = [(ts_ms, bpm) for ts_ms, bpm in samples if anchor_ms <= ts_ms <= anchor_ms + 600_000.0]
+    curve: list[dict[str, Any]] = []
+    if not curve_samples or (curve_samples[0][0] - anchor_ms) / 60_000.0 > 0.3:
+        curve.append({"min": 0.0, "bpm": int(round(hr_end))})
+    for ts_ms, bpm in curve_samples:
+        if len(curve) >= 8:
+            break
+        curve.append({"min": round((ts_ms - anchor_ms) / 60_000.0, 1), "bpm": int(round(bpm))})
+
+    if hrr_2m_bpm is None and len(curve) < 2:
+        return None
+
+    avg_hr = _as_float(activity.get("avg_hr"))
+    cooldown_detected = bool(
+        (avg_hr is not None and hr_end < avg_hr - 10.0)
+        or (max_hr is not None and hr_end < 0.70 * max_hr)
+    )
+    is_strength = str(activity.get("activity_type") or "").strip().lower() == "strength_training"
+
+    rating: str | None = None
+    if not cooldown_detected and not is_strength and hrr_2m_bpm is not None:
+        if hrr_2m_bpm >= 35:
+            rating = "Excellent"
+        elif hrr_2m_bpm >= 25:
+            rating = "Good"
+        elif hrr_2m_bpm >= 15:
+            rating = "Fair"
+        else:
+            rating = "Slow"
+
+    threshold = (float(resting_hr) + 25.0) if (resting_hr is not None and resting_hr > 30.0) else 100.0
+    calm_min: float | None = None
+    calm_status = "incomplete"
+    max_post_offset = 0.0
+    for ts_ms, bpm in post_samples:
+        offset_min = (ts_ms - anchor_ms) / 60_000.0
+        if offset_min > max_post_offset:
+            max_post_offset = offset_min
+        if bpm <= threshold:
+            calm_min = round(offset_min, 1)
+            calm_status = "reached"
+            break
+    if calm_status != "reached" and max_post_offset >= 12.0:
+        calm_status = "over_15m"
+
+    return {
+        "hr_end": int(round(hr_end)),
+        "hrr_2m_bpm": hrr_2m_bpm,
+        "hrr_5m_bpm": hrr_5m_bpm,
+        "rating": rating,
+        "cooldown_detected": cooldown_detected,
+        "is_strength": is_strength,
+        "calm_min": calm_min,
+        "calm_status": calm_status,
+        "curve": curve,
+        "is_estimated": True,
+        "sample_interval_s": 120,
+    }
+
+
+def compute_sport_hrr_summary(enriched_activities: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Aggregate 2m HRR per normalized sport (excluding cooldown-flagged & strength sessions)."""
+    grouped: dict[str, list[tuple[str, int]]] = {}
+    for act in enriched_activities:
+        sport = _normalize_pr_sport(act.get("activity_type"))
+        if not sport or sport == "strength_training":
+            continue
+        hrr = act.get("hrr")
+        if not isinstance(hrr, Mapping) or hrr.get("cooldown_detected"):
+            continue
+        drop = hrr.get("hrr_2m_bpm")
+        if drop is None or isinstance(drop, bool):
+            continue
+        sort_key = str(act.get("start_time_utc") or act.get("start_time_local") or act.get("date_iso") or "")
+        grouped.setdefault(sport, []).append((sort_key, int(drop)))
+
+    out: dict[str, dict[str, Any]] = {}
+    for sport, items in grouped.items():
+        items.sort(key=lambda pair: pair[0])
+        vals = [v for _, v in items]
+        avg_val = int(round(sum(vals) / len(vals)))
+        latest_val = vals[-1]
+        trend: str | None = None
+        if len(vals) >= 3:
+            prior_avg = sum(vals[:-1]) / (len(vals) - 1)
+            diff = latest_val - prior_avg
+            if diff >= 4.0:
+                trend = "improving"
+            elif diff <= -4.0:
+                trend = "slower"
+            else:
+                trend = "steady"
+        out[sport] = {
+            "avg_2m_bpm": avg_val,
+            "latest_2m_bpm": latest_val,
+            "count": len(vals),
+            "trend": trend,
+        }
+    return out
+
+
+def _easy_hard_from_zones(hr_zones: Any) -> tuple[float | None, float | None]:
+    if isinstance(hr_zones, Mapping):
+        easy = _as_float(hr_zones.get("easy_pct"))
+        hard = _as_float(hr_zones.get("hard_pct"))
+        if easy is not None or hard is not None:
+            return easy, hard
+    if not isinstance(hr_zones, Sequence) or isinstance(hr_zones, (str, bytes)):
+        return None, None
+    easy_s = 0.0
+    hard_s = 0.0
+    for z in hr_zones:
+        if not isinstance(z, Mapping):
+            continue
+        secs = _as_float(z.get("seconds")) or 0.0
+        zone_num = int(z.get("zone") or 0)
+        if zone_num in (1, 2):
+            easy_s += secs
+        elif zone_num in (3, 4, 5):
+            hard_s += secs
+    total = easy_s + hard_s
+    if total <= 0:
+        return None, None
+    easy_pct = round((easy_s / total) * 100.0, 1)
+    hard_pct = round(100.0 - easy_pct, 1)
+    return easy_pct, hard_pct
+
+
+def compute_sport_context(
+    enriched_activities: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date,
+    sport_filter: str | None = None,
+    max_age_days: int = 14,
+    pmc: Mapping[str, Any] | None = None,
+    vo2_latest: Mapping[str, Any] | None = None,
+    daily_status: Mapping[str, Any] | None = None,
+    sleep_intel: Mapping[str, Any] | None = None,
+    hr_profile: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Build experience-aware context for the latest training activity (excludes walking/light hiking)."""
+    norm_filter = _normalize_pr_sport(sport_filter) if sport_filter else None
+    candidates: list[tuple[dt.date, str, Mapping[str, Any]]] = []
+    for act in enriched_activities:
+        if not is_training_activity(act):
+            continue
+        act_sport = _normalize_pr_sport(act.get("activity_type"))
+        if norm_filter and act_sport != norm_filter:
+            continue
+        act_day = _parse_date(act.get("date_iso"))
+        if act_day is None:
+            continue
+        if (today - act_day).days > max_age_days:
+            continue
+        sort_ts = str(act.get("start_time_local") or act.get("start_time_utc") or act.get("date_iso") or "")
+        candidates.append((act_day, sort_ts, act))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    target_day, target_ts, target = candidates[0]
+    target_id = str(target.get("activity_id") or "")
+    target_sport = _normalize_pr_sport(target.get("activity_type"))
+
+    prior_all: list[tuple[dt.date, Mapping[str, Any]]] = []
+    for act in enriched_activities:
+        if str(act.get("activity_id") or "") == target_id:
+            continue
+        if _normalize_pr_sport(act.get("activity_type")) != target_sport:
+            continue
+        d = _parse_date(act.get("date_iso"))
+        if d is None or d > target_day:
+            continue
+        ts = str(act.get("start_time_local") or act.get("start_time_utc") or act.get("date_iso") or "")
+        if d == target_day and ts >= target_ts:
+            continue
+        prior_all.append((d, act))
+    prior_all.sort(key=lambda item: item[0], reverse=True)
+    days_since_prev = (target_day - prior_all[0][0]).days if prior_all else None
+    prior_90d = [act for d, act in prior_all if (target_day - d).days <= 90]
+
+    if not prior_all or (days_since_prev is not None and days_since_prev > 60):
+        experience_stage = "first_in_archive"
+    elif len(prior_90d) <= 3:
+        experience_stage = "returning"
+    else:
+        experience_stage = "regular"
+
+    def _mean(vals: list[float]) -> float | None:
+        return round(sum(vals) / len(vals), 1) if vals else None
+
+    prev_avg: dict[str, Any] | None = None
+    if prior_90d:
+        hrs = [v for a in prior_90d if (v := _as_float(a.get("avg_hr"))) is not None]
+        paces = [v for a in prior_90d if (v := _as_float(a.get("avg_pace_sec_per_km"))) is not None]
+        cads = [v for a in prior_90d if (v := _as_float(a.get("cadence_spm"))) is not None]
+        vams = [v for a in prior_90d if (v := _as_float(a.get("vam_m_per_h"))) is not None]
+        hrrs = [
+            float(h["hrr_2m_bpm"])
+            for a in prior_90d
+            if isinstance((h := a.get("hrr")), Mapping)
+            and not h.get("cooldown_detected")
+            and h.get("hrr_2m_bpm") is not None
+        ]
+        prev_avg = {
+            "avg_hr": _mean(hrs),
+            "avg_pace_sec_per_km": int(round(sum(paces) / len(paces))) if paces else None,
+            "cadence_spm": int(round(sum(cads) / len(cads))) if cads else None,
+            "vam_m_per_h": int(round(sum(vams) / len(vams))) if vams else None,
+            "hrr_2m_bpm": int(round(sum(hrrs) / len(hrrs))) if hrrs else None,
+        }
+
+    easy_pct, hard_pct = _easy_hard_from_zones(target.get("hr_zones"))
+    max_hr_used = _as_float((hr_profile or {}).get("max_hr_used"))
+    avg_hr_val = _as_float(target.get("avg_hr"))
+    pct_max_hr = (
+        int(round((avg_hr_val / max_hr_used) * 100.0))
+        if (avg_hr_val is not None and max_hr_used is not None and max_hr_used > 0)
+        else None
+    )
+
+    physiology: dict[str, Any] = {}
+    if pmc and pmc.get("ctl") is not None:
+        physiology["ctl"] = pmc.get("ctl")
+    if vo2_latest and vo2_latest.get("value") is not None:
+        physiology["vo2_max"] = vo2_latest.get("value")
+        if vo2_latest.get("category"):
+            physiology["vo2_category"] = vo2_latest.get("category")
+    if daily_status and daily_status.get("status"):
+        physiology["daily_status"] = daily_status.get("status")
+    if sleep_intel and sleep_intel.get("sleep_debt_7d_min") is not None:
+        physiology["sleep_debt_7d_min"] = sleep_intel.get("sleep_debt_7d_min")
+
+    return {
+        "activity_id": target_id,
+        "date_iso": target_day.isoformat(),
+        "sport": target_sport,
+        "activity_type": target.get("activity_type"),
+        "experience_stage": experience_stage,
+        "sessions_90d": len(prior_90d) + 1,
+        "days_since_prev": days_since_prev,
+        "prev_same_sport_avg": prev_avg,
+        "duration_s": (
+            target.get("duration_s")
+            if target_sport == "strength_training"
+            else (target.get("moving_duration_s") or target.get("duration_s"))
+        ),
+        "distance_m": target.get("distance_m"),
+        "avg_pace_sec_per_km": target.get("avg_pace_sec_per_km"),
+        "avg_speed_kmh": target.get("avg_speed_kmh"),
+        "cadence_spm": target.get("cadence_spm"),
+        "stride_length_cm": target.get("stride_length_cm"),
+        "elevation_gain_m": target.get("elevation_gain_m"),
+        "vam_m_per_h": target.get("vam_m_per_h"),
+        "avg_hr": target.get("avg_hr"),
+        "max_hr": target.get("max_hr"),
+        "pct_max_hr": pct_max_hr,
+        "easy_pct": easy_pct,
+        "hard_pct": hard_pct,
+        "training_load": target.get("training_load"),
+        "aerobic_te": target.get("aerobic_te"),
+        "anaerobic_te": target.get("anaerobic_te"),
+        "effort_tag": target.get("effort_tag"),
+        "diff_body_battery": target.get("diff_body_battery"),
+        "hrr": target.get("hrr"),
+        "physiology": physiology or None,
     }

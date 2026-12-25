@@ -1153,9 +1153,8 @@ button {
 
 .filter-strip {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 
 .filter-strip::-webkit-scrollbar {
@@ -2505,6 +2504,124 @@ button.trend-strip-card:hover {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
     gap: 16px;
     align-items: center;
+  }
+}
+
+/* Latest Workout & Coach + Post-workout HR Recovery (Activities only) */
+.workout-coach-card {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workout-coach-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.stage-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(129, 140, 248, 0.14);
+  color: var(--c-sleep);
+  white-space: nowrap;
+}
+
+.hrr-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.workout-coach-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 8px 10px;
+}
+
+.workout-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.workout-review-box {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workout-review-head {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.workout-review-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.workout-review-next {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.hrr-detail-box {
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+  margin-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hrr-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hrr-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hrr-detail-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12.5px;
+}
+
+.hrr-curve-svg {
+  width: 100%;
+  height: 40px;
+  display: block;
+}
+
+@media (max-width: 480px) {
+  .hrr-detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

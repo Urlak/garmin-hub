@@ -19,20 +19,29 @@ import httpx
 
 from garmin_hub.analytics import (
     DAILY_STATUS_VALUES,
+    _easy_hard_from_zones,
     classify_vo2_max,
     compute_active_minutes,
+    compute_activity_hrr,
     compute_acwr,
     compute_baselines,
     compute_daily_load_target,
     compute_daily_status,
     compute_readiness,
+    compute_sport_context,
     compute_weight_analytics,
     enrich_activity,
     format_minutes_hm,
     has_core_daily_metrics,
     select_latest_vo2_max,
 )
-from garmin_hub.db import insert_llm_run, user_now, user_today
+from garmin_hub.db import (
+    insert_llm_run,
+    load_hr_values_for_dates,
+    next_date_iso,
+    user_now,
+    user_today,
+)
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_insights_bundle
 
 SUPPORTED_PROVIDERS = (
@@ -329,13 +338,23 @@ def build_analysis_context(
 
     act_rows = conn.execute(
         f"""
-        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
+        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
         FROM activities
         WHERE date_iso BETWEEN ? AND ?
         ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
         LIMIT 10
         """,
         (window_start, target_today.isoformat()),
+    ).fetchall()
+    history_90d_start = (target_today - dt.timedelta(days=95)).isoformat()
+    sport_hist_rows = conn.execute(
+        f"""
+        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
+        FROM activities
+        WHERE date_iso BETWEEN ? AND ?
+        ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
+        """,
+        (history_90d_start, target_today.isoformat()),
     ).fetchall()
 
     insights, weight_goal_kg, hr_bounds = build_insights_bundle(
@@ -539,22 +558,150 @@ def build_analysis_context(
             day_item["sleep_duration"] = day_sleep
         recent_days.append(day_item)
 
+    def _fmt_pace(sec_per_km: Any) -> str | None:
+        if sec_per_km is None or isinstance(sec_per_km, bool):
+            return None
+        try:
+            total = int(round(float(sec_per_km)))
+        except (TypeError, ValueError):
+            return None
+        if total <= 0:
+            return None
+        mins, secs = divmod(total, 60)
+        return f"{mins}:{secs:02d}/km"
+
+    hr_dates_needed: set[str] = set()
+    for row in sport_hist_rows:
+        d_str = str(row["date_iso"] or "")
+        if d_str:
+            hr_dates_needed.add(d_str)
+            d_nxt = next_date_iso(d_str)
+            if d_nxt:
+                hr_dates_needed.add(d_nxt)
+    hr_values_map = load_hr_values_for_dates(conn, sorted(hr_dates_needed)) if hr_dates_needed else {}
+    resting_by_date = {
+        str(r["date_iso"]): float(r["resting_hr"])
+        for r in daily_dicts
+        if r.get("date_iso") and r.get("resting_hr") is not None
+    }
+
+    def _enrich_with_hrr(row_dict: dict[str, Any]) -> dict[str, Any]:
+        d_iso = str(row_dict.get("date_iso") or "")
+        d_nxt = next_date_iso(d_iso) or ""
+        merged = list(hr_values_map.get(d_iso, ()))
+        if d_nxt and d_nxt in hr_values_map:
+            merged.extend(hr_values_map[d_nxt])
+        hrr = compute_activity_hrr(row_dict, merged or None, resting_hr=resting_by_date.get(d_iso))
+        return enrich_activity(row_dict, hr_zone_bounds=hr_bounds, hrr=hrr)
+
+    enriched_by_id: dict[str, dict[str, Any]] = {}
+    enriched_hist: list[dict[str, Any]] = []
+    for row in sport_hist_rows:
+        enr = _enrich_with_hrr(dict(row))
+        enriched_hist.append(enr)
+        enriched_by_id[str(enr.get("activity_id") or "")] = enr
+
     recent_activities: list[dict[str, Any]] = []
     for row in act_rows:
-        enriched = enrich_activity(dict(row), hr_zone_bounds=hr_bounds)
+        act_id = str(row["activity_id"] or "")
+        enriched = enriched_by_id.get(act_id) or _enrich_with_hrr(dict(row))
         dur_s = enriched.get("moving_duration_s") or enriched.get("duration_s")
         dist_m = enriched.get("distance_m")
+        easy_pct, hard_pct = _easy_hard_from_zones(enriched.get("hr_zones"))
+        hrr = enriched.get("hrr") if isinstance(enriched.get("hrr"), Mapping) else None
         item: dict[str, Any] = {
             "date_iso": enriched.get("date_iso"),
             "activity_type": enriched.get("activity_type"),
             "effort_tag": enriched.get("effort_tag"),
             "duration": _fmt_hm_from_seconds(dur_s),
             "distance_km": round(float(dist_m) / 1000.0, 2) if dist_m is not None else None,
+            "pace": _fmt_pace(enriched.get("avg_pace_sec_per_km")),
+            "cadence_spm": enriched.get("cadence_spm"),
+            "stride_cm": enriched.get("stride_length_cm"),
+            "climb_rate_m_per_h": enriched.get("vam_m_per_h"),
             "avg_hr": enriched.get("avg_hr"),
+            "max_hr": enriched.get("max_hr"),
+            "easy_pct": easy_pct,
+            "hard_pct": hard_pct,
+            "aerobic_te": enriched.get("aerobic_te"),
+            "anaerobic_te": enriched.get("anaerobic_te"),
             "training_load": enriched.get("training_load"),
             "diff_body_battery": enriched.get("diff_body_battery"),
+            "hrr_2m_bpm": hrr.get("hrr_2m_bpm") if hrr else None,
+            "hrr_rating": hrr.get("rating") if hrr else None,
+            "cooldown_detected": True if (hrr and hrr.get("cooldown_detected")) else None,
         }
         recent_activities.append(_compact_dict(item))
+
+    latest_training_raw = compute_sport_context(
+        enriched_hist,
+        today=target_today,
+        max_age_days=2,
+        pmc=pmc,
+        vo2_latest=vo2_latest,
+        daily_status=daily_status,
+        sleep_intel=si if "sleep" not in unavailable_domains else None,
+        hr_profile=insights.get("hr_profile"),
+    )
+    latest_training_ctx: dict[str, Any] | None = None
+    if latest_training_raw is not None:
+        lt_hrr = latest_training_raw.get("hrr") if isinstance(latest_training_raw.get("hrr"), Mapping) else None
+        lt_phys = latest_training_raw.get("physiology") if isinstance(latest_training_raw.get("physiology"), Mapping) else {}
+        prev_raw = latest_training_raw.get("prev_same_sport_avg")
+        prev_ctx: dict[str, Any] | None = None
+        if isinstance(prev_raw, Mapping):
+            prev_ctx = _compact_dict(
+                {
+                    "avg_hr": prev_raw.get("avg_hr"),
+                    "pace": _fmt_pace(prev_raw.get("avg_pace_sec_per_km")),
+                    "cadence_spm": prev_raw.get("cadence_spm"),
+                    "climb_rate_m_per_h": prev_raw.get("vam_m_per_h"),
+                    "hrr_2m_bpm": prev_raw.get("hrr_2m_bpm"),
+                }
+            )
+        phys_ctx: dict[str, Any] = _compact_dict(
+            lt_phys, ("ctl", "vo2_max", "vo2_category", "daily_status")
+        )
+        debt_lt = _fmt_sleep_debt_human(lt_phys.get("sleep_debt_7d_min"))
+        if debt_lt is not None:
+            phys_ctx["sleep_debt_7d"] = debt_lt
+        latest_training_ctx = _compact_dict(
+            {
+                "activity_id": latest_training_raw.get("activity_id"),
+                "date_iso": latest_training_raw.get("date_iso"),
+                "sport": latest_training_raw.get("sport"),
+                "activity_type": latest_training_raw.get("activity_type"),
+                "experience_stage": latest_training_raw.get("experience_stage"),
+                "sessions_90d": latest_training_raw.get("sessions_90d"),
+                "days_since_prev": latest_training_raw.get("days_since_prev"),
+                "prev_same_sport_avg": prev_ctx or None,
+                "duration": _fmt_hm_from_seconds(latest_training_raw.get("duration_s")),
+                "distance_km": (
+                    round(float(latest_training_raw["distance_m"]) / 1000.0, 2)
+                    if latest_training_raw.get("distance_m") is not None
+                    else None
+                ),
+                "pace": _fmt_pace(latest_training_raw.get("avg_pace_sec_per_km")),
+                "cadence_spm": latest_training_raw.get("cadence_spm"),
+                "stride_cm": latest_training_raw.get("stride_length_cm"),
+                "elevation_gain_m": latest_training_raw.get("elevation_gain_m"),
+                "climb_rate_m_per_h": latest_training_raw.get("vam_m_per_h"),
+                "avg_hr": latest_training_raw.get("avg_hr"),
+                "max_hr": latest_training_raw.get("max_hr"),
+                "pct_max_hr": latest_training_raw.get("pct_max_hr"),
+                "easy_pct": latest_training_raw.get("easy_pct"),
+                "hard_pct": latest_training_raw.get("hard_pct"),
+                "training_load": latest_training_raw.get("training_load"),
+                "aerobic_te": latest_training_raw.get("aerobic_te"),
+                "anaerobic_te": latest_training_raw.get("anaerobic_te"),
+                "effort_tag": latest_training_raw.get("effort_tag"),
+                "hrr_2m_bpm": lt_hrr.get("hrr_2m_bpm") if lt_hrr else None,
+                "hrr_rating": lt_hrr.get("rating") if lt_hrr else None,
+                "cooldown_detected": True if (lt_hrr and lt_hrr.get("cooldown_detected")) else None,
+                "calm_status": lt_hrr.get("calm_status") if lt_hrr else None,
+                "physiology": phys_ctx or None,
+            }
+        )
 
     def _humanize_medians(raw_med: Mapping[str, Any]) -> dict[str, Any]:
         out = {k: v for k, v in raw_med.items() if k != "sleep_seconds" and v is not None}
@@ -591,6 +738,8 @@ def build_analysis_context(
     profile_ctx = _compact_dict(prof, ("gender", "age_years"))
     if profile_ctx:
         ctx["profile"] = profile_ctx
+    if latest_training_ctx is not None:
+        ctx["latest_training"] = latest_training_ctx
     return ctx
 
 
@@ -609,6 +758,15 @@ def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[
     lang_label = language.strip().lower() or "en"
     raw_locked = ((context.get("today") or {}).get("daily_status") or {}).get("status")
     locked_status = _STATUS_LOOKUP.get(str(raw_locked or "").strip().lower(), "Moderate")
+    latest_tr = context.get("latest_training") if isinstance(context.get("latest_training"), Mapping) else None
+    lt_id = str(latest_tr.get("activity_id") or "") if latest_tr else ""
+    workout_schema = (
+        '{"activity_id": "' + lt_id + '", "date_iso": "...", "sport": "...", '
+        '"headline": "max 65 chars", "takeaway": "1-2 sentences calibrated to experience_stage", '
+        '"next_step": "1 specific next-session tip"}'
+        if latest_tr
+        else "null"
+    )
     system_prompt = (
         "You are a concise, practical personal recovery coach explaining Garmin health data to an everyday person. "
         "Analyze ONLY the summary provided; never invent missing metrics and never give medical diagnoses. "
@@ -622,6 +780,11 @@ def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[
         "CONSOLIDATED ACTIONS (MAX 2): Return at most 2 concise action bullets in actions — merge overlapping movement goals (training load + step count) into ONE daytime movement action, plus ONE recovery/sleep action. "
         "Avoid generic sleep-hygiene clichés (do NOT mention 'cool dark room', 'caffeine', or 'late meal'). "
         "INSIGHTS DRIVERS (1-3 items): Populate insights_drivers with structured root causes or multi-day correlations (used only on the Insights tab, not on Today). "
+        "SPORT COACHING RULE: If latest_training is absent, return \"workout_review\": null. "
+        "If latest_training is present, evaluate the workout STRICTLY relative to latest_training.experience_stage, physiology (CTL, VO2 max, sleep debt), and prev_same_sport_avg: "
+        "for 'first_in_archive' or 'returning', NEVER tell the user to run faster or hit elite norms (like 180 spm) — focus on HR/zone control, gentle early-stage form cues (e.g. lighter cadence/shorter stride), gradual progression, and recovery. "
+        "For 'regular', compare against prev_same_sport_avg. "
+        "If latest_training.hrr_2m_bpm is missing/null OR latest_training.cooldown_detected is true, do NOT comment on or criticize heart rate recovery. "
         "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
         "DATA COVERAGE RULE: If insights.data_coverage.unavailable_domains lists metrics (e.g., sleep, hrv, spo2), the user intentionally does not track them. Never treat their absence as an anomaly, never advise wearing the watch to sleep, and base your brief strictly on available metrics. "
         "Use plain language without unexplained acronyms (e.g., spell out 'heart rate variability (HRV)' the first time). "
@@ -631,7 +794,9 @@ def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[
         '"headline": "max 70 chars, strictly aligned with status", '
         '"rationale": "1-2 short sentences on trade-off/context, no raw stats dump", '
         '"actions": ["1 consolidated movement action (load + steps combined)", "1 recovery/sleep action"], '
-        '"insights_drivers": [{"metric": "sleep_debt|acwr|hrv|stress|vitals|steps|load", "title": "short <= 40 chars", "cause": "1 concise sentence explaining why/correlation", "detail": "optional short context"}]}'
+        '"insights_drivers": [{"metric": "sleep_debt|acwr|hrv|stress|vitals|steps|load", "title": "short <= 40 chars", "cause": "1 concise sentence explaining why/correlation", "detail": "optional short context"}], '
+        f'"workout_review": {workout_schema}'
+        "}"
     )
     user_prompt = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     return system_prompt, user_prompt
@@ -673,7 +838,39 @@ def _parse_insights_drivers(raw_drivers: Any) -> list[dict[str, str]]:
     return out
 
 
-def parse_brief_json(raw_text: str, *, expected_status: str | None = None) -> dict[str, Any]:
+def _parse_workout_review(
+    raw: Any,
+    *,
+    expected_workout_id: str | None = None,
+) -> dict[str, str] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    headline = _trim_headline(_humanize_large_sleep_minutes(str(raw.get("headline") or "").strip()), 65)
+    takeaway = _humanize_large_sleep_minutes(str(raw.get("takeaway") or "").strip())
+    next_step = _humanize_large_sleep_minutes(str(raw.get("next_step") or "").strip())
+    if not headline and not takeaway:
+        return None
+    act_id = (
+        expected_workout_id.strip()
+        if isinstance(expected_workout_id, str) and expected_workout_id.strip()
+        else str(raw.get("activity_id") or "").strip()
+    )
+    return {
+        "activity_id": act_id,
+        "date_iso": str(raw.get("date_iso") or "").strip(),
+        "sport": str(raw.get("sport") or "").strip().lower(),
+        "headline": headline,
+        "takeaway": takeaway,
+        "next_step": next_step,
+    }
+
+
+def parse_brief_json(
+    raw_text: str,
+    *,
+    expected_status: str | None = None,
+    expected_workout_id: str | None = None,
+) -> dict[str, Any]:
     """Parse and validate LLM brief JSON (schema v2 or legacy v1), stripping optional markdown fences."""
     cleaned = raw_text.strip()
     fence_match = _CODE_FENCE_RE.match(cleaned)
@@ -735,7 +932,11 @@ def parse_brief_json(raw_text: str, *, expected_status: str | None = None) -> di
         if not insights_drivers and isinstance(parsed.get("likely_causes"), list):
             insights_drivers = _parse_insights_drivers(parsed.get("likely_causes"))
 
-        return {
+        workout_review = _parse_workout_review(
+            parsed.get("workout_review"),
+            expected_workout_id=expected_workout_id,
+        )
+        out_v2: dict[str, Any] = {
             "schema_version": 2,
             "status": status,
             "status_badge": status_badge,
@@ -745,6 +946,11 @@ def parse_brief_json(raw_text: str, *, expected_status: str | None = None) -> di
             "insights_drivers": insights_drivers,
             "recommendation": actions,
         }
+        if workout_review is not None:
+            out_v2["workout_review"] = workout_review
+        elif "workout_review" in parsed:
+            out_v2["workout_review"] = None
+        return out_v2
 
     headline = _humanize_large_sleep_minutes(str(parsed.get("headline") or "").strip())
     raw_rec = parsed.get("recommendation")
@@ -854,6 +1060,7 @@ def call_llm(
     api_key: str = "",
     base_url: str = "",
     expected_status: str | None = None,
+    expected_workout_id: str | None = None,
     env: Mapping[str, str] | None = None,
     client: httpx.Client | None = None,
     timeout_s: float = 60.0,
@@ -955,7 +1162,11 @@ def call_llm(
             if owns_client:
                 http.close()
 
-        summary = parse_brief_json(raw_text, expected_status=expected_status)
+        summary = parse_brief_json(
+            raw_text,
+            expected_status=expected_status,
+            expected_workout_id=expected_workout_id,
+        )
         latency_ms = int(round((time.monotonic() - started) * 1000))
         cost_usd = estimate_cost_usd(norm_model, input_tokens, output_tokens, provider_cost=provider_cost)
         return LlmRunResult(
@@ -1053,6 +1264,7 @@ def run_daily_brief(
     )
     system_prompt, user_prompt = build_prompts(context, language=language)
     expected_status = ((context.get("today") or {}).get("daily_status") or {}).get("status")
+    expected_workout_id = ((context.get("latest_training") or {}).get("activity_id")) or None
     result = call_llm(
         provider=provider,
         model=model,
@@ -1061,6 +1273,7 @@ def run_daily_brief(
         api_key=api_key,
         base_url=base_url,
         expected_status=expected_status,
+        expected_workout_id=expected_workout_id,
         env=env,
         client=client,
     )
@@ -1098,6 +1311,7 @@ def compare_models(
     context = build_analysis_context(conn, window_days=window_days, today=today)
     system_prompt, user_prompt = build_prompts(context, language=language)
     expected_status = ((context.get("today") or {}).get("daily_status") or {}).get("status")
+    expected_workout_id = ((context.get("latest_training") or {}).get("activity_id")) or None
     results: list[LlmRunResult] = []
     for raw_spec in specs:
         cleaned = raw_spec.strip()
@@ -1112,6 +1326,7 @@ def compare_models(
             api_key=api_key,
             base_url=base_url if provider == default_provider.strip().lower() else "",
             expected_status=expected_status,
+            expected_workout_id=expected_workout_id,
             env=env,
             client=client,
         )
