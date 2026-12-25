@@ -278,6 +278,7 @@ def build_analysis_context(
     user_gender: str | None = None,
     user_birth_year: int | None = None,
     user_height_cm: float | None = None,
+    target_activity_id: str | None = None,
 ) -> dict[str, Any]:
     """Build compact, PII-free numeric context from local SQLite (no activity names or GPS)."""
     bounded_window = max(1, min(90, int(window_days)))
@@ -347,15 +348,31 @@ def build_analysis_context(
         (window_start, target_today.isoformat()),
     ).fetchall()
     history_90d_start = (target_today - dt.timedelta(days=95)).isoformat()
-    sport_hist_rows = conn.execute(
-        f"""
-        SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
-        FROM activities
-        WHERE date_iso BETWEEN ? AND ?
-        ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
-        """,
-        (history_90d_start, target_today.isoformat()),
-    ).fetchall()
+    sport_hist_rows = list(
+        conn.execute(
+            f"""
+            SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
+            FROM activities
+            WHERE date_iso BETWEEN ? AND ?
+            ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
+            """,
+            (history_90d_start, target_today.isoformat()),
+        ).fetchall()
+    )
+    target_id_clean = str(target_activity_id).strip() if target_activity_id else ""
+    if target_id_clean and not any(str(r["activity_id"] or "") == target_id_clean for r in sport_hist_rows):
+        extra_row = conn.execute(
+            f"""
+            SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
+            FROM activities
+            WHERE activity_id = ?
+            LIMIT 1
+            """,
+            (target_id_clean,),
+        ).fetchone()
+        if extra_row is None:
+            raise LookupError(f"Activity {target_id_clean} not found")
+        sport_hist_rows.insert(0, extra_row)
 
     insights, weight_goal_kg, hr_bounds = build_insights_bundle(
         conn,
@@ -636,6 +653,7 @@ def build_analysis_context(
     latest_training_raw = compute_sport_context(
         enriched_hist,
         today=target_today,
+        target_activity_id=target_id_clean or None,
         max_age_days=2,
         pmc=pmc,
         vo2_latest=vo2_latest,
@@ -1250,6 +1268,7 @@ def run_daily_brief(
     user_gender: str | None = None,
     user_birth_year: int | None = None,
     user_height_cm: float | None = None,
+    target_activity_id: str | None = None,
     env: Mapping[str, str] | None = None,
     client: httpx.Client | None = None,
 ) -> tuple[int, LlmRunResult]:
@@ -1261,6 +1280,7 @@ def run_daily_brief(
         user_gender=user_gender,
         user_birth_year=user_birth_year,
         user_height_cm=user_height_cm,
+        target_activity_id=target_activity_id,
     )
     system_prompt, user_prompt = build_prompts(context, language=language)
     expected_status = ((context.get("today") or {}).get("daily_status") or {}).get("status")

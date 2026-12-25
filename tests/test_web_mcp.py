@@ -38,15 +38,21 @@ EXPECTED_MCP_TOOLS = {
 }
 
 
-def _make_settings(data_dir: Path, mcp_api_key: str) -> Settings:
+def _make_settings(
+    data_dir: Path,
+    mcp_api_key: str = "",
+    *,
+    llm_provider: str = "none",
+    llm_model: str = "",
+) -> Settings:
     return Settings(
         garmin_api_key="unused-offline-key",
         garmin_api_key_expires_at="2027-12-01",
         mcp_api_key=mcp_api_key,
         data_dir=data_dir,
         sync_interval_minutes=60,
-        llm_provider="none",
-        llm_model="",
+        llm_provider=llm_provider,
+        llm_model=llm_model,
         llm_api_key="",
         llm_base_url="",
     )
@@ -250,8 +256,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=30", index_resp.text)
-                self.assertIn("app.css?v=27", index_resp.text)
+                self.assertIn("app.js?v=32", index_resp.text)
+                self.assertIn("app.css?v=29", index_resp.text)
                 self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
                 self.assertIn("hr-curve-stage", index_resp.text)
@@ -580,6 +586,111 @@ class TestWebAndMcp(unittest.TestCase):
                 r_cd = client.post("/api/sync")
                 self.assertEqual(r_cd.status_code, 429)
                 self.assertEqual(calls, [2])
+
+    def test_manual_brief_endpoint_and_workout_reviews_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today_iso = dt.date.today().isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO activities (
+                        activity_id, date_iso, activity_type, name, duration_s,
+                        distance_m, training_load, raw_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    ("run-42", today_iso, "running", "Morning Run", 1800.0, 4000.0, 50.0, "{}", "2026-12-25T10:00:00Z"),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO llm_runs (
+                        created_at, window_days, provider, model, prompt_hash,
+                        input_tokens, output_tokens, cost_usd, latency_ms, summary_json, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "2026-12-25T10:30:00Z",
+                        14,
+                        "openrouter",
+                        "deepseek/deepseek-chat",
+                        "h1",
+                        100,
+                        50,
+                        0.0002,
+                        400,
+                        json.dumps({"workout_review": {"activity_id": "run-42", "headline": "Old review"}}),
+                        "ok",
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO llm_runs (
+                        created_at, window_days, provider, model, prompt_hash,
+                        input_tokens, output_tokens, cost_usd, latency_ms, summary_json, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "2026-12-25T12:00:00Z",
+                        14,
+                        "openrouter",
+                        "deepseek/deepseek-chat",
+                        "h2",
+                        100,
+                        50,
+                        0.0002,
+                        400,
+                        json.dumps({"workout_review": {"activity_id": "run-42", "headline": "Latest review", "takeaway": "Solid effort", "next_step": "Easy jog"}}),
+                        "ok",
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            # 503 when LLM is disabled
+            app_disabled = create_app(_make_settings(data_dir, llm_provider="none", llm_model=""))
+            with TestClient(app_disabled) as client:
+                self.assertEqual(client.post("/api/brief").status_code, 503)
+                acts = client.get("/api/activities?days=30").json()
+                self.assertIn("workout_reviews", acts)
+                self.assertEqual(acts["workout_reviews"]["run-42"]["headline"], "Latest review")
+
+            # 200 on valid trigger (with target activity_id), 429 on immediate repeat
+            calls: list[str | None] = []
+
+            def fake_brief(_settings: Settings, *, target_activity_id: str | None = None) -> dict[str, Any]:
+                calls.append(target_activity_id)
+                if target_activity_id == "missing":
+                    raise LookupError("not found")
+                if target_activity_id == "quota":
+                    raise RuntimeError("HTTP 429: rate limit exceeded")
+                return {"llm_brief_status": "ok"}
+
+            app_ok = create_app(
+                _make_settings(data_dir, llm_provider="openrouter", llm_model="deepseek/deepseek-chat"),
+                brief_runner=fake_brief,
+                brief_cooldown_s=10.0,
+            )
+            with TestClient(app_ok) as client:
+                r_ok = client.post("/api/brief?activity_id=run-42")
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(r_ok.json()["status"], "ok")
+                self.assertEqual(calls, ["run-42"])
+                self.assertEqual(client.post("/api/brief").status_code, 429)
+                self.assertEqual(calls, ["run-42"])
+
+            app_err = create_app(
+                _make_settings(data_dir, llm_provider="openrouter", llm_model="deepseek/deepseek-chat"),
+                brief_runner=fake_brief,
+                brief_cooldown_s=0.0,
+            )
+            with TestClient(app_err) as client:
+                self.assertEqual(client.post("/api/brief?activity_id=missing").status_code, 404)
+                r_quota = client.post("/api/brief?activity_id=quota")
+                self.assertEqual(r_quota.status_code, 502)
+                self.assertIn("rate limit", r_quota.json()["detail"].lower())
 
     def test_serve_background_sync_backfills_empty_db_then_syncs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

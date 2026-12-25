@@ -3190,6 +3190,7 @@ def compute_sport_context(
     *,
     today: dt.date,
     sport_filter: str | None = None,
+    target_activity_id: str | None = None,
     max_age_days: int = 14,
     pmc: Mapping[str, Any] | None = None,
     vo2_latest: Mapping[str, Any] | None = None,
@@ -3197,26 +3198,41 @@ def compute_sport_context(
     sleep_intel: Mapping[str, Any] | None = None,
     hr_profile: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Build experience-aware context for the latest training activity (excludes walking/light hiking)."""
-    norm_filter = _normalize_pr_sport(sport_filter) if sport_filter else None
-    candidates: list[tuple[dt.date, str, Mapping[str, Any]]] = []
-    for act in enriched_activities:
-        if not is_training_activity(act):
-            continue
-        act_sport = _normalize_pr_sport(act.get("activity_type"))
-        if norm_filter and act_sport != norm_filter:
-            continue
-        act_day = _parse_date(act.get("date_iso"))
-        if act_day is None:
-            continue
-        if (today - act_day).days > max_age_days:
-            continue
-        sort_ts = str(act.get("start_time_local") or act.get("start_time_utc") or act.get("date_iso") or "")
-        candidates.append((act_day, sort_ts, act))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    target_day, target_ts, target = candidates[0]
+    """Build experience-aware context for the latest training activity (or a specific target_activity_id)."""
+    target_id_filter = str(target_activity_id).strip() if target_activity_id else ""
+    if target_id_filter:
+        matched: Mapping[str, Any] | None = None
+        for act in enriched_activities:
+            if str(act.get("activity_id") or "") == target_id_filter:
+                matched = act
+                break
+        if matched is None:
+            return None
+        target_day = _parse_date(matched.get("date_iso"))
+        if target_day is None:
+            return None
+        target_ts = str(matched.get("start_time_local") or matched.get("start_time_utc") or matched.get("date_iso") or "")
+        target = matched
+    else:
+        norm_filter = _normalize_pr_sport(sport_filter) if sport_filter else None
+        candidates: list[tuple[dt.date, str, Mapping[str, Any]]] = []
+        for act in enriched_activities:
+            if not is_training_activity(act):
+                continue
+            act_sport = _normalize_pr_sport(act.get("activity_type"))
+            if norm_filter and act_sport != norm_filter:
+                continue
+            act_day = _parse_date(act.get("date_iso"))
+            if act_day is None:
+                continue
+            if (today - act_day).days > max_age_days:
+                continue
+            sort_ts = str(act.get("start_time_local") or act.get("start_time_utc") or act.get("date_iso") or "")
+            candidates.append((act_day, sort_ts, act))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        target_day, target_ts, target = candidates[0]
     target_id = str(target.get("activity_id") or "")
     target_sport = _normalize_pr_sport(target.get("activity_type"))
 

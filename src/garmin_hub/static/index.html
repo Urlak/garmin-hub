@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=27" />
+  <link rel="stylesheet" href="/static/app.css?v=29" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=30" defer></script>
+  <script src="/static/app.js?v=32" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -678,6 +678,13 @@
             <span x-text="matchingWorkoutReview(displayedTrainingContext()) ? matchingWorkoutReview(displayedTrainingContext()).next_step : ''"></span>
           </div>
         </div>
+        <div x-show="displayedTrainingContext() && !matchingWorkoutReview(displayedTrainingContext())" style="margin-top:8px;">
+          <button type="button" class="activity-review-btn" :disabled="generatingBrief || syncing"
+                  @click="triggerManualBrief(displayedTrainingContext() ? displayedTrainingContext().activity_id : null)"
+                  x-text="(generatingBrief && (!generatingActivityId || generatingActivityId === String(displayedTrainingContext() && displayedTrainingContext().activity_id))) ? 'Generating AI review…' : 'Generate AI review'"></button>
+          <div class="activity-review-error" x-show="briefErrorFor(displayedTrainingContext() ? displayedTrainingContext().activity_id : '__top__')"
+               x-text="briefErrorFor(displayedTrainingContext() ? displayedTrainingContext().activity_id : '__top__')"></div>
+        </div>
       </article>
 
       <div class="card pr-strip tabular-nums" x-show="activityFilter !== 'All' && (sportPersonalBests().length > 0 || sportHrrBadge())">
@@ -805,6 +812,34 @@
                   <span>0m</span><span>+5m</span><span>+10m</span>
                 </div>
               </div>
+            </div>
+            <div style="grid-column:1 / -1;" x-show="activityWorkoutReview(a) || isTrainingActivity(a)">
+              <template x-if="activityWorkoutReview(a)">
+                <div>
+                  <button type="button" class="activity-review-btn"
+                          :aria-expanded="openActivityReviewId === String(a.activity_id) ? 'true' : 'false'"
+                          @click.stop="toggleActivityReview(a.activity_id)"
+                          x-text="openActivityReviewId === String(a.activity_id) ? 'Hide AI review ▴' : 'AI review ▾'"></button>
+                  <div class="workout-review-box" style="margin-top:8px;" x-show="openActivityReviewId === String(a.activity_id)">
+                    <div class="workout-review-head" x-text="activityWorkoutReview(a) ? activityWorkoutReview(a).headline : ''"></div>
+                    <p class="workout-review-text" x-show="activityWorkoutReview(a) && activityWorkoutReview(a).takeaway"
+                       x-text="activityWorkoutReview(a) ? activityWorkoutReview(a).takeaway : ''"></p>
+                    <div class="workout-review-next" x-show="activityWorkoutReview(a) && activityWorkoutReview(a).next_step">
+                      <strong>Next:</strong>
+                      <span x-text="activityWorkoutReview(a) ? activityWorkoutReview(a).next_step : ''"></span>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <template x-if="!activityWorkoutReview(a) && isTrainingActivity(a)">
+                <div>
+                  <button type="button" class="activity-review-btn" :disabled="generatingBrief || syncing"
+                          @click.stop="triggerManualBrief(a.activity_id)"
+                          x-text="(generatingBrief && generatingActivityId === String(a.activity_id)) ? 'Generating AI review…' : 'Generate AI review'"></button>
+                  <div class="activity-review-error" x-show="briefErrorFor(a.activity_id)"
+                       x-text="briefErrorFor(a.activity_id)"></div>
+                </div>
+              </template>
             </div>
           </div>
         </article>

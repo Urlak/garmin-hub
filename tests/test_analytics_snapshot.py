@@ -1547,6 +1547,12 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(ctx["days_since_prev"], 85)
         self.assertEqual(ctx["cadence_spm"], 162)
 
+        # Explicit target_activity_id bypasses max_age_days for older sessions
+        old_ctx = compute_sport_context(acts, today=today, max_age_days=14, target_activity_id="r-cd")
+        assert old_ctx is not None
+        self.assertEqual(old_ctx["activity_id"], "r-cd")
+        self.assertIsNone(compute_sport_context(acts, today=today, target_activity_id="missing"))
+
 
 if __name__ == "__main__":
     unittest.main()

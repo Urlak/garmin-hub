@@ -132,11 +132,56 @@ class BearerAuthMiddleware:
         await self._app(scope, receive, send)
 
 
+def _load_workout_reviews_by_activity(conn: Any, *, limit: int = 200) -> dict[str, dict[str, Any]]:
+    """Index the latest saved workout_review per activity_id from successful llm_runs."""
+    rows = conn.execute(
+        """
+        SELECT created_at, summary_json
+        FROM llm_runs
+        WHERE status = 'ok' AND summary_json IS NOT NULL
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    reviews: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            summary = json.loads(row["summary_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(summary, dict):
+            continue
+        wr = summary.get("workout_review")
+        if not isinstance(wr, dict):
+            continue
+        act_id = str(wr.get("activity_id") or "").strip()
+        if not act_id or act_id in reviews:
+            continue
+        reviews[act_id] = {**wr, "created_at": row["created_at"]}
+    return reviews
+
+
+def _format_brief_error_detail(exc: Exception) -> str:
+    """Turn raw LLM provider errors into clear, actionable user-facing messages."""
+    raw = f"{type(exc).__name__}: {exc}"[:360]
+    low = raw.lower()
+    if any(tok in low for tok in ("429", "rate limit", "quota", "credit", "insufficient", "limit exceeded")):
+        return f"Provider rate limit or quota exceeded: {raw}"
+    if any(tok in low for tok in ("401", "403", "api key", "unauthorized", "invalid key")):
+        return f"Provider auth error (check API key in .env): {raw}"
+    if any(tok in low for tok in ("timeout", "timed out", "connect")):
+        return f"AI provider unreachable or timed out: {raw}"
+    return f"AI provider error: {raw}"
+
+
 def create_app(
     settings: Settings,
     *,
     sync_runner: Callable[[Settings, str, int], dict[str, Any]] | None = None,
     sync_cooldown_s: float = 60.0,
+    brief_runner: Callable[..., dict[str, Any]] | None = None,
+    brief_cooldown_s: float = 10.0,
     background_sync: bool = False,
     backfill_runner: Callable[[Settings, str, int], dict[str, Any]] | None = None,
 ) -> FastAPI:
@@ -149,6 +194,7 @@ def create_app(
     snapshot_path = settings.data_dir / "garmin.json"
     _sync_lock = threading.Lock()
     _last_sync_at: float | None = None
+    _last_brief_at: float | None = None
     _stop_sync = threading.Event()
     _hrr_cache: dict[tuple[str, str, str, float | None], dict[str, Any] | None] = {}
     _hrr_cache_max = 500
@@ -425,6 +471,7 @@ def create_app(
                 """
             ).fetchall()
             hr_bounds = load_hr_zone_bounds(conn)
+            workout_reviews = _load_workout_reviews_by_activity(conn)
 
             row_dates = [str(r["date_iso"]) for r in rows if r["date_iso"]]
             hr_meta, resting_map = load_hr_meta_and_resting(conn, row_dates)
@@ -510,6 +557,7 @@ def create_app(
             "hrr_by_sport": hrr_by_sport,
             "latest_training_context": latest_training_context,
             "training_context_by_sport": training_context_by_sport,
+            "workout_reviews": workout_reviews,
         }
 
     @app.get("/api/briefs")
@@ -588,6 +636,58 @@ def create_app(
             _last_sync_at = time.monotonic()
             payload = dict(result) if isinstance(result, dict) else {}
             payload.pop("snapshot_path", None)
+            payload["status"] = "ok"
+            return JSONResponse(status_code=200, content=payload)
+        finally:
+            _sync_lock.release()
+
+    @app.post("/api/brief")
+    def post_brief(activity_id: str | None = Query(default=None)) -> JSONResponse:
+        nonlocal _last_brief_at
+        provider = settings.llm_provider.strip().lower()
+        if provider == "none" or not settings.llm_model.strip():
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "LLM is not configured — set LLM_PROVIDER and LLM_MODEL in .env"},
+            )
+        if not _sync_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={"detail": "Sync or another AI review is already running — try again in a moment"},
+            )
+        try:
+            now_mono = time.monotonic()
+            if _last_brief_at is not None and brief_cooldown_s > 0:
+                elapsed = now_mono - _last_brief_at
+                if elapsed < brief_cooldown_s:
+                    remaining = max(1, int(round(brief_cooldown_s - elapsed)))
+                    return JSONResponse(
+                        status_code=429,
+                        content={
+                            "detail": f"Please wait {remaining}s before generating another review",
+                            "retry_after_s": remaining,
+                        },
+                    )
+            target_id = activity_id.strip() if (activity_id and activity_id.strip()) else None
+            runner = brief_runner
+            if runner is None:
+                from garmin_hub.cli import run_manual_brief_cycle
+
+                runner = run_manual_brief_cycle
+            try:
+                if target_id is not None:
+                    result = runner(settings, target_activity_id=target_id)
+                else:
+                    result = runner(settings)
+            except LookupError:
+                return JSONResponse(status_code=404, content={"detail": "Activity not found"})
+            except Exception as exc:
+                return JSONResponse(
+                    status_code=502,
+                    content={"detail": _format_brief_error_detail(exc)},
+                )
+            _last_brief_at = time.monotonic()
+            payload = dict(result) if isinstance(result, dict) else {}
             payload["status"] = "ok"
             return JSONResponse(status_code=200, content=payload)
         finally:

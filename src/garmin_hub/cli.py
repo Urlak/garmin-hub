@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from garmin_hub.analytics import is_training_activity
 from garmin_hub.collector import backfill, reparse_all_from_raw, sync_recent
 from garmin_hub.config import Settings, load_settings, require_garmin_api_key
 from garmin_hub.db import (
@@ -137,9 +138,33 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
     }
 
 
-BRIEF_MAX_PER_DAY = 10
 BRIEF_NO_SLEEP_FALLBACK_HOUR = 12
 BRIEF_POST_WORKOUT_DELAY_MIN = 12
+
+
+def _reviewed_activity_ids(conn: Any, *, limit: int = 100) -> set[str]:
+    """Return activity_ids that already have a saved workout_review in successful llm_runs."""
+    rows = conn.execute(
+        """
+        SELECT summary_json FROM llm_runs
+        WHERE status = 'ok' AND summary_json IS NOT NULL
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    reviewed: set[str] = set()
+    for row in rows:
+        try:
+            summary = json.loads(row["summary_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(summary, dict):
+            continue
+        wr = summary.get("workout_review")
+        if isinstance(wr, dict) and wr.get("activity_id"):
+            reviewed.add(str(wr["activity_id"]))
+    return reviewed
 
 
 def _maybe_run_daily_brief(
@@ -148,10 +173,13 @@ def _maybe_run_daily_brief(
     *,
     now: dt.datetime | None = None,
     window_days: int = 14,
+    force: bool = False,
+    target_activity_id: str | None = None,
 ) -> LlmRunResult | None:
     """Run after every sync. Brief #1 once last night's sleep lands (noon fallback without it);
-    subsequent briefs run after each new workout finished after the previous brief and at least 12m ago
-    (so intraday HR lands). At most BRIEF_MAX_PER_DAY per local day."""
+    subsequent briefs run whenever a workout finishes >= 12m ago and either ended after the previous
+    brief or is a training activity still missing a saved workout_review. No hard daily cap.
+    When force=True, bypasses time/dedup gates."""
     provider = settings.llm_provider.strip().lower()
     if provider == "none" or not settings.llm_model.strip():
         return None
@@ -165,29 +193,45 @@ def _maybe_run_daily_brief(
     today_iso = local_now.date().isoformat()
     state = get_sync_state(conn)
     briefs_today = int(state.get("llm_briefs_today") or 1) if state.get("last_llm_brief_date") == today_iso else 0
-    if briefs_today >= BRIEF_MAX_PER_DAY:
-        return None
-    if briefs_today == 0:
-        row = conn.execute(
-            "SELECT sleep_seconds FROM daily_metrics WHERE date_iso = ?",
-            (today_iso,),
-        ).fetchone()
-        has_sleep = row is not None and row["sleep_seconds"] is not None and float(row["sleep_seconds"]) > 0
-        if not has_sleep and local_now.hour < BRIEF_NO_SLEEP_FALLBACK_HOUR:
-            return None
-    else:
-        new_workout = conn.execute(
-            """
-            SELECT 1 FROM activities
-            WHERE date_iso = ? AND duration_s IS NOT NULL AND start_time_utc IS NOT NULL
-              AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds') > datetime(?)
-              AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds', '+' || ? || ' minutes') <= datetime(?)
-            LIMIT 1
-            """,
-            (today_iso, state.get("last_llm_brief_at", ""), BRIEF_POST_WORKOUT_DELAY_MIN, now_utc_iso),
-        ).fetchone()
-        if new_workout is None:
-            return None
+    if not force:
+        if briefs_today == 0:
+            row = conn.execute(
+                "SELECT sleep_seconds FROM daily_metrics WHERE date_iso = ?",
+                (today_iso,),
+            ).fetchone()
+            has_sleep = row is not None and row["sleep_seconds"] is not None and float(row["sleep_seconds"]) > 0
+            if not has_sleep and local_now.hour < BRIEF_NO_SLEEP_FALLBACK_HOUR:
+                return None
+        else:
+            last_brief_at = state.get("last_llm_brief_at", "")
+            finished_after_last = conn.execute(
+                """
+                SELECT 1 FROM activities
+                WHERE date_iso = ? AND duration_s IS NOT NULL AND start_time_utc IS NOT NULL
+                  AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds') > datetime(?)
+                  AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds', '+' || ? || ' minutes') <= datetime(?)
+                LIMIT 1
+                """,
+                (today_iso, last_brief_at, BRIEF_POST_WORKOUT_DELAY_MIN, now_utc_iso),
+            ).fetchone()
+            should_run = finished_after_last is not None
+            if not should_run:
+                reviewed_ids = _reviewed_activity_ids(conn)
+                ready_today = conn.execute(
+                    """
+                    SELECT activity_id, activity_type, training_load, elevation_gain_m, max_hr
+                    FROM activities
+                    WHERE date_iso = ? AND duration_s IS NOT NULL AND start_time_utc IS NOT NULL
+                      AND datetime(start_time_utc, '+' || CAST(duration_s AS INTEGER) || ' seconds', '+' || ? || ' minutes') <= datetime(?)
+                    """,
+                    (today_iso, BRIEF_POST_WORKOUT_DELAY_MIN, now_utc_iso),
+                ).fetchall()
+                should_run = any(
+                    is_training_activity(dict(row)) and str(row["activity_id"]) not in reviewed_ids
+                    for row in ready_today
+                )
+            if not should_run:
+                return None
     _run_id, result = run_daily_brief(
         conn,
         provider=provider,
@@ -200,6 +244,7 @@ def _maybe_run_daily_brief(
         user_gender=settings.user_gender,
         user_birth_year=settings.user_birth_year,
         user_height_cm=settings.user_height_cm,
+        target_activity_id=target_activity_id,
     )
     if result.status == "ok":
         updated_at = _utc_now_iso()
@@ -210,10 +255,10 @@ def _maybe_run_daily_brief(
     return result
 
 
-def _brief_after_sync(conn: Any, settings: Settings) -> str | None:
+def _brief_after_sync(conn: Any, settings: Settings, *, force: bool = False) -> str | None:
     """Post-sync brief hook shared by background and manual sync; never fails the sync."""
     try:
-        llm_result = _maybe_run_daily_brief(conn, settings)
+        llm_result = _maybe_run_daily_brief(conn, settings, force=force)
         if llm_result is None:
             return None
         if llm_result.status == "ok":
@@ -254,6 +299,64 @@ def _brief_after_sync(conn: Any, settings: Settings) -> str | None:
     except Exception as exc:  # noqa: BLE001 — never fail sync cycle on LLM error
         print(f"[{_utc_now_iso()}] llm error: {_safe_error_text(exc)}", file=sys.stderr, flush=True)
         return "error"
+
+
+def run_manual_brief_cycle(
+    settings: Settings,
+    *,
+    window_days: int = 14,
+    target_activity_id: str | None = None,
+) -> dict[str, Any]:
+    """Force-generate an LLM brief (optionally targeting a specific activity_id) and rebuild garmin.json."""
+    conn = connect_db(_db_path(settings))
+    try:
+        init_db(conn)
+        llm_result = _maybe_run_daily_brief(
+            conn,
+            settings,
+            window_days=window_days,
+            force=True,
+            target_activity_id=target_activity_id,
+        )
+        if llm_result is None:
+            return {"status": "disabled", "llm_brief_status": None}
+        if llm_result.status == "ok":
+            insert_service_event(
+                conn,
+                ts_utc=_utc_now_iso(),
+                source="llm",
+                level="info",
+                event="llm_ok",
+                message=f"Daily brief generated ({llm_result.provider}:{llm_result.model})",
+                details={
+                    "provider": llm_result.provider,
+                    "model": llm_result.model,
+                    "cost_usd": llm_result.cost_usd,
+                    "latency_ms": llm_result.latency_ms,
+                },
+            )
+            conn.commit()
+            _rebuild_snapshot(conn, settings)
+            return {
+                "llm_brief_status": "ok",
+                "model": llm_result.model,
+                "cost_usd": llm_result.cost_usd,
+                "latency_ms": llm_result.latency_ms,
+            }
+        err_msg = str(llm_result.error_text or "LLM brief failed")[:500]
+        insert_service_event(
+            conn,
+            ts_utc=_utc_now_iso(),
+            source="llm",
+            level="error",
+            event="llm_error",
+            message=err_msg,
+            details={"provider": llm_result.provider, "model": llm_result.model},
+        )
+        conn.commit()
+        raise RuntimeError(err_msg)
+    finally:
+        conn.close()
 
 
 def _run_backfill(settings: Settings, api_key: str, days: int) -> dict[str, Any]:

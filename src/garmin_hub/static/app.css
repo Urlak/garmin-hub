@@ -2625,3 +2625,33 @@ button.trend-strip-card:hover {
   }
 }
 
+.activity-review-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--card-elev);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.activity-review-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.activity-review-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.activity-review-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--warning);
+  line-height: 1.35;
+}
+

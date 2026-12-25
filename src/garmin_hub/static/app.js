@@ -333,6 +333,11 @@ function garminHub() {
     activityRange: '90d',
     activityRanges: ['7d', '30d', '90d', 'all'],
     activitiesCache: {},
+    workoutReviewsByActivity: {},
+    openActivityReviewId: null,
+    generatingBrief: false,
+    generatingActivityId: null,
+    briefErrorByActivity: {},
     activityTypes: ['All'],
     activityFilter: 'All',
     expandedActivityId: null,
@@ -609,6 +614,7 @@ function garminHub() {
           cached.hrrBySport || {},
           cached.latestTrainingContext || null,
           cached.trainingContextBySport || {},
+          cached.workoutReviews || {},
         );
         return;
       }
@@ -626,10 +632,11 @@ function garminHub() {
         const hrrBySport = data.hrr_by_sport || {};
         const latestTrainingContext = data.latest_training_context || null;
         const trainingContextBySport = data.training_context_by_sport || {};
-        this.activitiesCache[key] = { items, prs, hrrBySport, latestTrainingContext, trainingContextBySport };
+        const workoutReviews = data.workout_reviews || {};
+        this.activitiesCache[key] = { items, prs, hrrBySport, latestTrainingContext, trainingContextBySport, workoutReviews };
         if (this._activitiesReqKey === key) {
           this.activityRange = key;
-          this._applyActivities(items, prs, hrrBySport, latestTrainingContext, trainingContextBySport);
+          this._applyActivities(items, prs, hrrBySport, latestTrainingContext, trainingContextBySport, workoutReviews);
         }
       } catch (_err) {
         // Non-fatal UI fetch error
@@ -640,12 +647,13 @@ function garminHub() {
       }
     },
 
-    _applyActivities(items, prs = null, hrrBySport = null, latestCtx = null, ctxBySport = null) {
+    _applyActivities(items, prs = null, hrrBySport = null, latestCtx = null, ctxBySport = null, workoutReviews = null) {
       this.activities = items;
       if (prs) this.activityPrs = prs;
       if (hrrBySport) this.activityHrrBySport = hrrBySport;
       this.latestTrainingContext = latestCtx;
       if (ctxBySport) this.trainingContextBySport = ctxBySport;
+      if (workoutReviews) this.workoutReviewsByActivity = workoutReviews;
       const types = new Set(['All']);
       for (const a of this.activities) {
         if (a.activity_type) types.add(a.activity_type);
@@ -734,16 +742,86 @@ function garminHub() {
 
     matchingWorkoutReview(ctx) {
       if (!ctx || !ctx.activity_id) return null;
+      const actId = String(ctx.activity_id);
+      if (this.workoutReviewsByActivity && this.workoutReviewsByActivity[actId]) {
+        return this.workoutReviewsByActivity[actId];
+      }
       const snapBrief = this.snapshot && this.snapshot.llm_brief ? this.snapshot.llm_brief : null;
       const latest = this.latestBrief();
       const candidates = [snapBrief, latest && latest.summary ? latest.summary : null];
       for (const br of candidates) {
         const wr = br && br.workout_review;
-        if (wr && typeof wr === 'object' && String(wr.activity_id || '') === String(ctx.activity_id)) {
+        if (wr && typeof wr === 'object' && String(wr.activity_id || '') === actId) {
           return wr;
         }
       }
       return null;
+    },
+
+    activityWorkoutReview(a) {
+      if (!a || !a.activity_id) return null;
+      return this.matchingWorkoutReview({ activity_id: a.activity_id });
+    },
+
+    isTrainingActivity(a) {
+      const sport = String((a && a.activity_type) || '').trim().toLowerCase();
+      if (!sport || sport === 'walking' || sport === 'casual_walking') return false;
+      if (sport === 'hiking') {
+        const load = Number(a.training_load || 0);
+        const elev = Number(a.elevation_gain_m || 0);
+        const maxHr = Number(a.max_hr || 0);
+        return !(load < 25 && elev < 150 && maxHr < 130);
+      }
+      return true;
+    },
+
+    briefErrorFor(id) {
+      const key = id ? String(id) : '__top__';
+      return (this.briefErrorByActivity && this.briefErrorByActivity[key]) || '';
+    },
+
+    toggleActivityReview(id) {
+      const key = String(id);
+      this.openActivityReviewId = this.openActivityReviewId === key ? null : key;
+    },
+
+    async triggerManualBrief(activityId = null) {
+      if (this.generatingBrief || this.syncing) return;
+      const key = activityId ? String(activityId) : '__top__';
+      this.generatingBrief = true;
+      this.generatingActivityId = activityId ? String(activityId) : null;
+      const nextErrs = { ...this.briefErrorByActivity };
+      delete nextErrs[key];
+      this.briefErrorByActivity = nextErrs;
+      const url = activityId
+        ? `/api/brief?activity_id=${encodeURIComponent(String(activityId))}`
+        : '/api/brief';
+      try {
+        const resp = await fetch(url, { method: 'POST', cache: 'no-store' });
+        let data = {};
+        try {
+          data = await resp.json();
+        } catch (_err) {
+          data = {};
+        }
+        if (!resp.ok) {
+          const msg = data.detail || `AI review failed (HTTP ${resp.status}).`;
+          this.briefErrorByActivity = { ...this.briefErrorByActivity, [key]: msg };
+          return;
+        }
+        await this.refreshData();
+        if (this.tab === 'activities') {
+          await this.loadActivities(true);
+        }
+        if (activityId) {
+          this.openActivityReviewId = String(activityId);
+        }
+      } catch (err) {
+        this.briefErrorByActivity = { ...this.briefErrorByActivity, [key]: `AI review failed: ${err.message}` };
+      } finally {
+        this.generatingBrief = false;
+        this.generatingActivityId = null;
+      }
     },
 
     sportHrrBadge() {

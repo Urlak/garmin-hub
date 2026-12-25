@@ -13,13 +13,14 @@ from unittest import mock
 
 import httpx
 
-from garmin_hub.cli import BRIEF_MAX_PER_DAY, _maybe_run_daily_brief, main as cli_main
+from garmin_hub.cli import _maybe_run_daily_brief, main as cli_main
 from garmin_hub.config import Settings
 from garmin_hub.db import (
     USER_TZ_OFFSET_KEY,
     connect_db,
     get_sync_state,
     init_db,
+    insert_llm_run,
     set_sync_state,
     upsert_activity,
     upsert_daily_metric,
@@ -383,6 +384,22 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                     # Sleep is in -> brief #1 immediately, no hour gate
                     self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime.combine(today, dt.time(5, 40))), fake_result)
                     set_sync_state(conn, "last_llm_brief_at", "2026-12-22T10:00:00Z", "2026-12-22T10:00:00Z")
+                    # Record saved workout_review for seeded morning run (act-99) so 09:00 check skips cleanly
+                    insert_llm_run(
+                        conn,
+                        created_at="2026-12-22T08:00:00Z",
+                        window_days=14,
+                        provider="openrouter",
+                        model="deepseek/deepseek-chat",
+                        prompt_hash="seed",
+                        input_tokens=100,
+                        output_tokens=50,
+                        cost_usd=0.0002,
+                        latency_ms=400,
+                        summary_json=json.dumps({"workout_review": {"activity_id": "act-99", "headline": "Seeded review"}}),
+                        status="ok",
+                        error_text=None,
+                    )
                     conn.commit()
 
                     # No new workout since brief #1 -> skipped
@@ -414,8 +431,8 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                     self.assertEqual(patched.call_count, 3)
                     self.assertEqual(get_sync_state(conn)["llm_briefs_today"], "3")
 
-                    # Daily cap reached -> skipped even with another workout
-                    set_sync_state(conn, "llm_briefs_today", str(BRIEF_MAX_PER_DAY), "2026-12-22T19:00:00Z")
+                    # No hard daily cap: even after 15 briefs today, a new finished workout still triggers
+                    set_sync_state(conn, "llm_briefs_today", "15", "2026-12-22T19:00:00Z")
                     set_sync_state(conn, "last_llm_brief_at", "2026-12-22T19:00:00Z", "2026-12-22T19:00:00Z")
                     upsert_activity(
                         conn,
@@ -424,9 +441,43 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                         "2026-12-22T19:25:00Z",
                     )
                     conn.commit()
-                    self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 19, 35, tzinfo=dt.UTC)))
-                    self.assertEqual(patched.call_count, 3)
-                    self.assertEqual(get_sync_state(conn)["llm_briefs_today"], str(BRIEF_MAX_PER_DAY))
+                    self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 19, 35, tzinfo=dt.UTC)), fake_result)
+                    self.assertEqual(patched.call_count, 4)
+                    self.assertEqual(get_sync_state(conn)["llm_briefs_today"], "16")
+
+                    # Training activity missing workout_review triggers even when last_llm_brief_at is later
+                    set_sync_state(conn, "last_llm_brief_at", "2026-12-22T23:00:00Z", "2026-12-22T23:00:00Z")
+                    upsert_activity(
+                        conn,
+                        {"activity_id": "run-missing", "activity_type": "running", "start_time_utc": "2026-12-22 14:00:00",
+                         "date_iso": today.isoformat(), "duration_s": 1200.0, "raw_json": "{}"},
+                        "2026-12-22T14:30:00Z",
+                    )
+                    conn.commit()
+                    self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 23, 5, tzinfo=dt.UTC)), fake_result)
+                    self.assertEqual(patched.call_count, 5)
+
+                    # Once workout_review is saved for that activity_id, repeat sync does NOT re-trigger
+                    insert_llm_run(
+                        conn,
+                        created_at="2026-12-22T23:06:00Z",
+                        window_days=14,
+                        provider="openrouter",
+                        model="deepseek/deepseek-chat",
+                        prompt_hash="abc",
+                        input_tokens=100,
+                        output_tokens=50,
+                        cost_usd=0.0002,
+                        latency_ms=500,
+                        summary_json=json.dumps({"workout_review": {"activity_id": "run-missing", "headline": "Good start"}}),
+                        status="ok",
+                        error_text=None,
+                    )
+                    conn.commit()
+                    self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 23, 10, tzinfo=dt.UTC)))
+                    # force=True always runs regardless of gates
+                    self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 23, 10, tzinfo=dt.UTC), force=True), fake_result)
+                    self.assertEqual(patched.call_count, 6)
             finally:
                 conn.close()
 
@@ -778,6 +829,39 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         parsed = parse_brief_json(raw_with_wr, expected_status="Moderate", expected_workout_id="act-99")
         self.assertEqual(parsed["workout_review"]["activity_id"], "act-99")
         self.assertLessEqual(len(parsed["workout_review"]["headline"]), 65)
+
+    def test_build_analysis_context_targets_old_activity_and_errors_on_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                old_day = (today - dt.timedelta(days=120)).isoformat()
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "old-run-1",
+                        "start_time_utc": f"{old_day} 07:00:00",
+                        "start_time_local": f"{old_day} 07:00:00",
+                        "date_iso": old_day,
+                        "activity_type": "running",
+                        "name": "PRIVATE OLD RUN",
+                        "duration_s": 1800.0,
+                        "distance_m": 4000.0,
+                        "avg_hr": 145.0,
+                        "training_load": 48.0,
+                        "raw_json": "{}",
+                    },
+                    f"{old_day}T08:00:00Z",
+                )
+                conn.commit()
+                ctx = build_analysis_context(conn, window_days=14, today=today, target_activity_id="old-run-1")
+                self.assertEqual(ctx["latest_training"]["activity_id"], "old-run-1")
+                self.assertNotIn("PRIVATE OLD RUN", json.dumps(ctx))
+                with self.assertRaises(LookupError):
+                    build_analysis_context(conn, window_days=14, today=today, target_activity_id="does-not-exist")
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

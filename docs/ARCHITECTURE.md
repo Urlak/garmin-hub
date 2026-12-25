@@ -77,7 +77,7 @@ flowchart LR
 - `vo2_max_records(date_iso PK, ...)` — sparse `vo2_max_running`, `vo2_max_cycling`, `vo2_max_generic`, `fitness_age`, `achievable_fitness_age`, `source_endpoint`, `updated_at`. Merged via `COALESCE`.
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
-- `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date` / `llm_briefs_today` / `last_llm_brief_at` (post-sync brief trigger: on sleep arrival or noon fallback, then after each new workout finished ≥12m ago, max 10/day), and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
+- `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date` / `llm_briefs_today` / `last_llm_brief_at` (event-driven post-sync brief trigger: on sleep arrival or noon fallback, then after any workout finished ≥12m ago or any today's training activity missing a saved `workout_review`; no hard daily cap), and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
 - `service_events(id PK, ts_utc, source, level, event, message, details_json)` — bounded operational event log (last 500 rows) recording `sync_ok`/`sync_warning`/`sync_error`/`auth_error`, and `llm_ok`/`llm_error`.
 
 ### Snapshot (`data/garmin.json`, schema v1)
@@ -95,8 +95,9 @@ flowchart LR
 - `GET /health` — liveness, `db_exists`, `snapshot_exists`, `stale`, `last_sync_ok_at`, `mcp_configured`.
 - `GET /garmin.json` — serves `data/garmin.json` (or builds on demand) with `Cache-Control: no-store`.
 - `GET /api/trends?days=30` — clamped `1..365`; returns enriched `daily` (`active_minutes`, `readiness_est`, `acwr`, `ctl`, `atl`, `tsb`, `weight_ema`, `total_kcal`, `wear_hours`, `hr_dip_pct`, `hr_nadir_offset_pct`, `floors_ascended`), `vo2_max`, `baselines`, `readiness`, `acwr`, `pmc`, `weight`, `insights`.
-- `GET /api/activities?days=90&activity_type=&limit=50` — recent workouts from SQLite + archive-wide conditional `prs` (`by_sport`, `pr_badges_by_activity`).
+- `GET /api/activities?days=90&activity_type=&limit=50` — recent workouts from SQLite + archive-wide conditional `prs` (`by_sport`, `pr_badges_by_activity`) + `workout_reviews` map (`activity_id → latest saved review`).
 - `GET /api/briefs?limit=14` — recent successful AI briefs from `llm_runs`.
+- `POST /api/brief[?activity_id=...]` — force-generate an LLM brief immediately (optionally targeting any past `activity_id` regardless of age; shares sync lock, 10s double-click cooldown, `503` if LLM disabled, `404` if activity missing, classified `502` on provider rate-limit/quota/auth errors).
 - `POST /mcp` — Streamable HTTP (`stateless_http=True`, `json_response=True`). Protected by `BearerAuthMiddleware`: returns `503` if `MCP_API_KEY` is unset (fail closed), `401` with `WWW-Authenticate: Bearer` on invalid/missing token. Mounted last at `/` to avoid `307` redirects.
   - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`.
 
