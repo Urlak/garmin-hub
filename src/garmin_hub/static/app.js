@@ -2284,6 +2284,7 @@ function garminHub() {
           : {
               label: cfg.seriesLabel || cfg.title,
               order: 1,
+              clip: false,
               data: values,
               showLine: !cfg.pointsOnly,
               borderColor: cfg.trendSeries ? hexToRgba(accent, 0.55) : accent,
@@ -2308,6 +2309,7 @@ function garminHub() {
             type: 'line',
             label: cfg.trendLabel || 'Trend',
             order: 0,
+            clip: false,
             data: cfg.trendSeries,
             borderColor: accent,
             borderWidth: 2.5,
@@ -2324,6 +2326,7 @@ function garminHub() {
             type: 'line',
             label: cfg.secondaryLabel || 'Fatigue',
             order: 0,
+            clip: false,
             data: cfg.secondarySeries,
             borderColor: cfg.secondaryColor || '#f5b942',
             borderWidth: 2,
@@ -2420,7 +2423,7 @@ function garminHub() {
             maintainAspectRatio: false,
             animation: animate ? { duration: 200 } : false,
             interaction: { mode: 'index', intersect: false },
-            layout: { padding: { left: 4, right: 4, top: 8, bottom: 2 } },
+            layout: { padding: { left: 6, right: 6, top: 10, bottom: 4 } },
             plugins: {
               legend: { display: false },
               tooltip: {
@@ -2472,6 +2475,7 @@ function garminHub() {
               y: {
                 position: 'right',
                 beginAtZero: cfg.type === 'bar',
+                grace: (cfg.type !== 'bar' && cfg.yMax === undefined) ? '10%' : undefined,
                 min: cfg.yMin !== undefined ? cfg.yMin : undefined,
                 max: cfg.yMax !== undefined ? cfg.yMax : undefined,
                 suggestedMin: cfg.yMin !== undefined ? undefined : suggestedMin,

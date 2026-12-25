@@ -250,7 +250,7 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=24", index_resp.text)
+                self.assertIn("app.js?v=25", index_resp.text)
                 self.assertIn("app.css?v=23", index_resp.text)
                 self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
