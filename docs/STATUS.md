@@ -45,7 +45,7 @@
 ## Key Decisions & Open Choices
 
 - **Single process (2026-12-24):** removed `worker` command/container; `serve` runs a daemon sync thread (30d backfill on empty DB, then `SYNC_INTERVAL_MINUTES`) so one command runs everything.
-- **Event-driven brief trigger (2026-12-24):** replaced `LLM_DAILY_HOUR` gate with one post-sync hook in `_run_sync_cycle` (background + `POST /api/sync`): brief #1 as soon as today's sleep lands (noon fallback without sleep), brief #2 only if a workout ends after brief #1; hard cap 2/day (`sync_state`: `last_llm_brief_date`, `llm_briefs_today`, `last_llm_brief_at`).
+- **Event-driven brief trigger (2026-12-24; cap raised 2026-12-25):** replaced `LLM_DAILY_HOUR` gate with one post-sync hook in `_run_sync_cycle` (background + `POST /api/sync`): brief #1 as soon as today's sleep lands (noon fallback without sleep), subsequent briefs after each new workout finished ≥12m ago; hard cap 10/day (`sync_state`: `last_llm_brief_date`, `llm_briefs_today`, `last_llm_brief_at`).
 - **`uv` & shareable onboarding (2026-12-24):** added `uv.lock` (locked `mcp==2.4.1`) and rewrote `README.md` / `.env.template` around one-command `uv run garmin-hub serve` plus an AI agent setup section (never paste keys in chat).
 - **Leftover `worker` cleanup (2026-12-24):** renamed service event source `"worker"` → `"sync"`, `worker_silent_after_hours` → `sync_silent_after_hours`, and status issue code `"worker_silent"` → `"sync_silent"`.
 

@@ -137,7 +137,7 @@ def _run_sync_cycle(settings: Settings, api_key: str, days: int) -> dict[str, An
     }
 
 
-BRIEF_MAX_PER_DAY = 2
+BRIEF_MAX_PER_DAY = 10
 BRIEF_NO_SLEEP_FALLBACK_HOUR = 12
 BRIEF_POST_WORKOUT_DELAY_MIN = 12
 
@@ -150,8 +150,8 @@ def _maybe_run_daily_brief(
     window_days: int = 14,
 ) -> LlmRunResult | None:
     """Run after every sync. Brief #1 once last night's sleep lands (noon fallback without it);
-    brief #2 only if a workout finished after brief #1 and at least 12m ago (so intraday HR lands).
-    At most BRIEF_MAX_PER_DAY per local day."""
+    subsequent briefs run after each new workout finished after the previous brief and at least 12m ago
+    (so intraday HR lands). At most BRIEF_MAX_PER_DAY per local day."""
     provider = settings.llm_provider.strip().lower()
     if provider == "none" or not settings.llm_model.strip():
         return None

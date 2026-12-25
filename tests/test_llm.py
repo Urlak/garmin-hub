@@ -13,7 +13,7 @@ from unittest import mock
 
 import httpx
 
-from garmin_hub.cli import _maybe_run_daily_brief, main as cli_main
+from garmin_hub.cli import BRIEF_MAX_PER_DAY, _maybe_run_daily_brief, main as cli_main
 from garmin_hub.config import Settings
 from garmin_hub.db import (
     USER_TZ_OFFSET_KEY,
@@ -401,17 +401,32 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                     # 17:55Z is +15m after end -> runs brief #2
                     self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 17, 55, tzinfo=dt.UTC)), fake_result)
 
-                    # Daily cap reached -> skipped even with another workout
+                    # Second workout after brief #2 triggers brief #3
+                    set_sync_state(conn, "last_llm_brief_at", "2026-12-22T18:00:00Z", "2026-12-22T18:00:00Z")
                     upsert_activity(
                         conn,
-                        {"activity_id": "act-101", "start_time_utc": "2099-01-01 00:00:00", "date_iso": today.isoformat(),
+                        {"activity_id": "act-101", "start_time_utc": "2026-12-22 18:10:00", "date_iso": today.isoformat(),
                          "duration_s": 600.0, "raw_json": "{}"},
-                        "2026-12-22T20:00:00Z",
+                        "2026-12-22T18:25:00Z",
                     )
                     conn.commit()
-                    self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=dt.datetime.combine(today, dt.time(20, 0))))
-                    self.assertEqual(patched.call_count, 2)
-                    self.assertEqual(get_sync_state(conn)["llm_briefs_today"], "2")
+                    self.assertIs(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 18, 35, tzinfo=dt.UTC)), fake_result)
+                    self.assertEqual(patched.call_count, 3)
+                    self.assertEqual(get_sync_state(conn)["llm_briefs_today"], "3")
+
+                    # Daily cap reached -> skipped even with another workout
+                    set_sync_state(conn, "llm_briefs_today", str(BRIEF_MAX_PER_DAY), "2026-12-22T19:00:00Z")
+                    set_sync_state(conn, "last_llm_brief_at", "2026-12-22T19:00:00Z", "2026-12-22T19:00:00Z")
+                    upsert_activity(
+                        conn,
+                        {"activity_id": "act-102", "start_time_utc": "2026-12-22 19:10:00", "date_iso": today.isoformat(),
+                         "duration_s": 600.0, "raw_json": "{}"},
+                        "2026-12-22T19:25:00Z",
+                    )
+                    conn.commit()
+                    self.assertIsNone(_maybe_run_daily_brief(conn, settings, now=dt.datetime(2026, 12, 22, 19, 35, tzinfo=dt.UTC)))
+                    self.assertEqual(patched.call_count, 3)
+                    self.assertEqual(get_sync_state(conn)["llm_briefs_today"], str(BRIEF_MAX_PER_DAY))
             finally:
                 conn.close()
 
