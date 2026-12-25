@@ -1916,3 +1916,127 @@ button {
     display: inline;
   }
 }
+
+/* Phase A: Day Energy Timeline, 7-Night Sleep Schedule, and Conditional PRs */
+.timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.timeline-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--card-elev);
+}
+
+.timeline-time {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.timeline-label {
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-impact {
+  text-align: right;
+  font-weight: 700;
+}
+
+.sleep-sched-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.sleep-sched-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 82px;
+  align-items: center;
+  gap: 8px;
+}
+
+.sleep-sched-day {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.sleep-sched-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.sleep-sched-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--c-sleep);
+  opacity: 0.9;
+}
+
+.sleep-sched-times {
+  font-size: 11px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sleep-sched-axis {
+  margin-top: 4px;
+  padding-left: 40px;
+  padding-right: 90px;
+}
+
+.pr-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.pr-strip-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.pr-strip-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.pr-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pr-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(45, 212, 143, 0.16);
+  color: var(--success);
+}
+

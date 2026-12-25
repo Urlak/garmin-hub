@@ -1,6 +1,6 @@
 # Status — `garmin-hub`
 
-**Active Phase:** Extended Analytics Phases 1–5 + UI Complete (committed & pushed) — optional Fitbod CSV integration & Phase 5 automated SQLite backup & optional Markdown export next
+**Active Phase:** Bevel-inspired Phase A UX Upgrades Complete — optional Phase B (habit tags / workout RPE), Fitbod CSV integration & Ops Phase 5 automated SQLite backup / Markdown export next
 
 ## Milestones
 
@@ -38,6 +38,7 @@
 - **Manual sync button & Body Fat % Fitness Age card (2026-12-23):** added `POST /api/sync` in `web.py` (2-day rolling sync + atomic `garmin.json` rebuild, `threading.Lock` returning `409` on overlap, `60s` cooldown returning `429`, `503` when `GARMIN_API_KEY` missing, DI `sync_runner` for offline tests); converted header `Last sync` pill into a clickable button with spinning refresh icon (`triggerSync()`, `syncing` / `syncNotice` banner); added `bodyFat` / `bodyFatPct` labels in `analytics.py` and FFM-preserving `Body composition (Body Fat %)` range card (`8%..35%+`) taking priority over `BMI` when Garmin supplies body fat %; bumped `?v=17`/`?v=18`.
 - **Mobile polish fixes (2026-12-23):** aligned BMI/Body Fat `target` label directly under the tick via absolute `left: targetPct%` (`.bmi-range-labels`); added vertical dashed tooltip crosshair and enlarged bordered hover dot on line charts with `displayColors: false` and `Readiness` tooltip label (no `(est.)`); moved Readiness `Avg` chip to top row beside `Optimal 75–100` with inline dashed swatch (`goalAlign: 'top'`); added mobile-only scroll auto-hide for `.header-top` using `transform` (`<= 639px`) keeping tabs sticky; shortened Training Form tile to `Fit X · Fresh +Y`; bumped `?v=18`/`?v=19`.
 - **Audit bug fixes & touch polish (2026-12-23):** removed duplicate `x-init="init()"` (Alpine 3 auto-runs `init()`, fixing doubled `/garmin.json` and `/api/trends` fetches); eliminated range/activities async empty/stale flashes (`setRange` awaits before switching, `activitiesLoading` + guarded `loadActivities`); fixed Resting HR delta vs 28d median (`−2 vs 28d` instead of `0 vs 28d`); clarified last night's Sleep Need legend; filtered pause-skewed walking cadence (`<50 spm`) / stride (`>130 cm`); labeled Training Form series `Fitness (42d)`, deduped `Near maintenance` on Weight, dropped redundant `flat-equiv.`, aligned `Sleep HR Dip (vs day)`, `pace-HR`, `debt (7d)`, and `Achievable` copy; added outside-tap/scroll tooltip dismiss, `theme-color` meta synced to theme toggle, `safe-area-inset-top`, 40px mobile `.icon-btn`, and `prefers-reduced-motion`; bumped `?v=19`/`?v=20`.
+- **Bevel-inspired Phase A UX upgrades (2026-12-24):** added 4 pure-data, zero-migration upgrades audited against real local Garmin coverage (92d, 45 activities): (A1) `compute_daily_load_target()` effort budget band + 7d on-target hit rate (`Readiness` & `Load Ratio` spotlights + PII-free `llm.py` context); (A2) `build_day_energy_timeline()` chronological `bodyBatteryActivityEvent` timeline with `bb_events_json` fallback (`Body battery` spotlight, no fake intraday curve); (A3) `compute_sleep_schedule_7d()` 7-night sleep schedule consistency bars + suggested bedtime window (`Insights → Sleep Intelligence`); (A4) `compute_activity_prs()` archive-wide conditional per-sport PR strip & `PR` card badges (`Activities`, gated to `>= 2` sessions, excl. strength, ready for Running/Cycling return). Bumped `app.css?v=22`, `app.js?v=23`. Verified `54/54` offline tests (`0.204s`), `node --check app.js`, and live browser QA across Desktop (`1280×800`) / Mobile (`390×844`) and Dark / Light themes including low-volume effort budget calibration fix (`4–10 load/day · 3/4d hit`).
 
 ## Key Decisions & Open Choices
 
@@ -66,9 +67,10 @@
 
 ## Exact Next Step
 
-Done on 2026-12-23: Extended Analytics Phases 1–5 + plain-English UI updates implemented, verified, committed, and pushed.
+Done on 2026-12-24: Bevel-inspired Phase A UX upgrades (`load_target` effort budget + calibration fix, `energy_timeline`, `schedule_7d`, conditional `activity_prs`) implemented and verified offline + in browser (restart any pre-existing port `8080` server to serve updated `/api/activities` `prs`).
 
 Remaining:
 
-1. Optional future Phase 6: Fitbod CSV import (`fitbod_sets`) for accurate strength volume/tonnage/1RM joined with Garmin physiology by `date_iso`.
-2. **Ops Phase 5:** automated `sqlite3 .backup`, optional read-only Markdown trends export, and Docker + Tailscale deployment.
+1. Optional Phase B: 1-tap daily habit tags + deterministic HRV/Sleep impact analysis (`daily_tags`), plus optional workout RPE/reflection notes (`activity_notes`).
+2. Optional future Phase 6: Fitbod CSV import (`fitbod_sets`) for accurate strength volume/tonnage/1RM joined with Garmin physiology by `date_iso`.
+3. **Ops Phase 5:** automated `sqlite3 .backup`, optional read-only Markdown trends export, and Docker + Tailscale deployment.

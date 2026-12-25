@@ -325,6 +325,7 @@ function garminHub() {
     today: {},
     trendsCache: {},
     activities: [],
+    activityPrs: { by_sport: {}, pr_badges_by_activity: {} },
     activityRange: '90d',
     activityRanges: ['7d', '30d', '90d', 'all'],
     activitiesCache: {},
@@ -563,7 +564,8 @@ function garminHub() {
       const key = targetRange || this.activityRange;
       if (!force && this.activitiesCache[key]) {
         this.activityRange = key;
-        this._applyActivities(this.activitiesCache[key]);
+        const cached = this.activitiesCache[key];
+        this._applyActivities(cached.items || cached, cached.prs || this.activityPrs);
         return;
       }
       const isAll = key === 'all';
@@ -576,10 +578,11 @@ function garminHub() {
         if (!resp.ok) return;
         const data = await resp.json();
         const items = data.activities || [];
-        this.activitiesCache[key] = items;
+        const prs = data.prs || { by_sport: {}, pr_badges_by_activity: {} };
+        this.activitiesCache[key] = { items, prs };
         if (this._activitiesReqKey === key) {
           this.activityRange = key;
-          this._applyActivities(items);
+          this._applyActivities(items, prs);
         }
       } catch (_err) {
         // Non-fatal UI fetch error
@@ -590,8 +593,9 @@ function garminHub() {
       }
     },
 
-    _applyActivities(items) {
+    _applyActivities(items, prs = null) {
       this.activities = items;
+      if (prs) this.activityPrs = prs;
       const types = new Set(['All']);
       for (const a of this.activities) {
         if (a.activity_type) types.add(a.activity_type);
@@ -600,6 +604,33 @@ function garminHub() {
       if (!this.activityTypes.includes(this.activityFilter)) {
         this.activityFilter = 'All';
       }
+    },
+
+    sportPersonalBests() {
+      if (!this.activityFilter || this.activityFilter === 'All') return [];
+      const norm = String(this.activityFilter).trim().toLowerCase();
+      const map = {
+        treadmill_running: 'running',
+        trail_running: 'running',
+        track_running: 'running',
+        indoor_cycling: 'cycling',
+        road_biking: 'cycling',
+        mountain_biking: 'cycling',
+        virtual_ride: 'cycling',
+      };
+      const sport = map[norm] || norm;
+      const list = (this.activityPrs && this.activityPrs.by_sport && this.activityPrs.by_sport[sport]) || [];
+      return list.map((item) => ({
+        ...item,
+        shortDate: item.date_iso ? this.formatShortDate(item.date_iso) : '',
+      }));
+    },
+
+    formatShortDate(dateIso) {
+      const parsed = new Date(`${String(dateIso).slice(0, 10)}T00:00:00`);
+      if (Number.isNaN(parsed.getTime())) return String(dateIso || '').slice(5);
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      return `${months[parsed.getMonth()]} ${parsed.getDate()}`;
     },
 
     async setActivityRange(nextRange) {
@@ -693,6 +724,20 @@ function garminHub() {
 
       if (a.route_shape) {
         chips.push({ key: 'route', text: a.route_shape, cls: 'route-chip', style: '' });
+      }
+      const prLabels = (
+        this.activityPrs
+        && this.activityPrs.pr_badges_by_activity
+        && this.activityPrs.pr_badges_by_activity[String(a.activity_id)]
+      ) || [];
+      if (prLabels.length > 0) {
+        chips.push({
+          key: 'pr',
+          text: 'PR',
+          title: prLabels.join(' · '),
+          cls: 'pr-badge',
+          style: '',
+        });
       }
       return chips;
     },
@@ -1073,6 +1118,77 @@ function garminHub() {
         return `~${Math.round(w.eta_days / 7)} wk`;
       }
       return '—';
+    },
+
+    todayLoadTarget() {
+      const lt = this.today && this.today.load_target;
+      if (!lt || lt.max_load === null || lt.max_load === undefined) return null;
+      const scaleMax = Math.max(Number(lt.scale_max) || 1, Number(lt.max_load) || 1, Number(lt.actual_load) || 0, 1);
+      const minLoad = Math.max(0, Number(lt.min_load) || 0);
+      const maxLoad = Math.max(minLoad, Number(lt.max_load) || 0);
+      const actual = Math.max(0, Number(lt.actual_load) || 0);
+      const statusColor = lt.status === 'on_target'
+        ? 'var(--success)'
+        : (lt.status === 'over' ? 'var(--warning)' : 'var(--primary)');
+      const badgeStyle = lt.band_label === 'Push day'
+        ? 'background:rgba(45,212,143,0.14);color:var(--success);'
+        : (lt.band_label === 'Recovery day'
+          ? 'background:rgba(245,185,66,0.14);color:var(--warning);'
+          : 'background:rgba(56,189,248,0.14);color:var(--primary);');
+      const tracked = Number(lt.tracked_days_7d) || 0;
+      const hitText = tracked > 0 ? ` · ${lt.days_on_target_7d}/${tracked}d hit` : '';
+      return {
+        bandLabel: lt.band_label || 'Steady day',
+        badgeStyle,
+        statusColor,
+        rightText: `${actual} / ${minLoad}–${maxLoad} load${hitText}`,
+        targetLabel: `Target ${minLoad}–${maxLoad}`,
+        scaleMax: String(Math.round(scaleMax)),
+        bandLeftPct: Math.max(0, Math.min(100, (minLoad / scaleMax) * 100)),
+        bandWidthPct: Math.max(4, Math.min(100, ((maxLoad - minLoad) / scaleMax) * 100)),
+        markerPct: Math.max(0, Math.min(100, (actual / scaleMax) * 100)),
+        ariaLabel: `Today load ${actual}, target ${minLoad} to ${maxLoad}`,
+      };
+    },
+
+    dayEnergyTimeline() {
+      const tl = this.today && this.today.energy_timeline;
+      if (!tl || !Array.isArray(tl.events) || tl.events.length === 0) return null;
+      const events = tl.events.slice(0, 8).map((ev) => {
+        let timeText = '—';
+        if (ev.start_hhmm && ev.end_hhmm) {
+          timeText = `${ev.start_hhmm}–${ev.end_hhmm}`;
+        } else if (ev.start_hhmm) {
+          timeText = ev.start_hhmm;
+        } else if (ev.duration_min !== null && ev.duration_min !== undefined) {
+          timeText = this.fmtMinutesHM(ev.duration_min);
+        }
+        const imp = ev.impact;
+        const impactText = imp === null || imp === undefined
+          ? '—'
+          : (imp > 0 ? `+${imp}` : (imp < 0 ? `−${Math.abs(imp)}` : '0'));
+        const tone = ev.type === 'ACTIVITY'
+          ? 'var(--primary)'
+          : (imp > 0 ? 'var(--success)' : (imp < 0 ? 'var(--warning)' : 'var(--text-muted)'));
+        return {
+          timeText,
+          label: ev.label || 'Event',
+          impactText,
+          tone,
+        };
+      });
+      const dateLabel = (!tl.is_today && tl.as_of_date) ? `Showing ${this.formatShortDate(tl.as_of_date)}` : '';
+      return { dateLabel, events };
+    },
+
+    sleepSchedule7d() {
+      const si = this.insights && this.insights.sleep_intelligence;
+      const sched = si && si.schedule_7d;
+      if (!sched || !Array.isArray(sched.nights) || sched.nights.length < 3) return null;
+      return {
+        ...sched,
+        suggestedLabel: `Aim ${sched.suggested_bed_start_hhmm}–${sched.suggested_bed_end_hhmm}`,
+      };
     },
 
     bbDriversSummary() {

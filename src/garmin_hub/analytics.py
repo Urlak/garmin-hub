@@ -2356,3 +2356,453 @@ def compute_cardio_and_load(
         "stress_balance_7d": stress_balance_7d,
         "bb_drivers_7d": bb_drivers_7d,
     }
+
+
+def _load_target_band(baseline: float, readiness_score: float | None) -> tuple[int, int, str]:
+    """Return (min_load, max_load, band_label) scaled by morning readiness."""
+    if readiness_score is not None and readiness_score < 45:
+        min_load = 0
+        max_load = max(5, int(round(baseline * 0.70)))
+        label = "Recovery day"
+    elif readiness_score is not None and readiness_score >= 75:
+        min_load = max(0, int(round(baseline * 0.85)))
+        max_load = max(min_load + 8, int(round(baseline * 1.75)))
+        label = "Push day"
+    else:
+        min_load = max(0, int(round(baseline * 0.60)))
+        max_load = max(min_load + 5, int(round(baseline * 1.35)))
+        label = "Steady day"
+    return min_load, max_load, label
+
+
+def compute_daily_load_target(
+    daily_rows: Sequence[Mapping[str, Any]],
+    activities: Sequence[Mapping[str, Any]],
+    readiness: Mapping[str, Any] | None,
+    pmc: Mapping[str, Any] | None,
+    *,
+    today: dt.date | None = None,
+) -> dict[str, Any] | None:
+    """Compute today's personalized Garmin Training Load target band and 7d hit rate."""
+    target_today = today if today is not None else dt.date.today()
+    daily_load, _fallback_count = _pmc_load_by_date(activities)
+
+    start_28d = target_today - dt.timedelta(days=27)
+    active_loads_28d = [
+        val
+        for day, val in daily_load.items()
+        if start_28d <= day <= target_today and val > 0
+    ]
+    ctl_raw = _as_float((pmc or {}).get("ctl"))
+    if len(active_loads_28d) < 3 and (ctl_raw is None or ctl_raw < 5.0):
+        return None
+
+    if ctl_raw is not None and ctl_raw >= 5.0:
+        baseline = ctl_raw
+    else:
+        med_load = _median_or_none(active_loads_28d)
+        baseline = max(4.0, float(med_load if med_load is not None else 4.0))
+
+    today_score = _as_float((readiness or {}).get("score"))
+    min_load, max_load, band_label = _load_target_band(baseline, today_score)
+    actual_load = int(round(daily_load.get(target_today, 0.0)))
+    status = "under" if actual_load < min_load else ("over" if actual_load > max_load else "on_target")
+    scale_max = max(int(round(max_load * 1.35)), actual_load, 10)
+
+    baselines = compute_baselines(daily_rows, today=target_today)
+    readiness_series = compute_daily_readiness_series(daily_rows, activities, baselines)
+    completed_dates = [(target_today - dt.timedelta(days=offset)).isoformat() for offset in range(7, 0, -1)]
+    pmc_series = compute_daily_pmc_series(activities, completed_dates)
+
+    days_on_target_7d = 0
+    tracked_days_7d = 0
+    for d_iso in completed_dates:
+        d_obj = _parse_date(d_iso)
+        if d_obj is None:
+            continue
+        day_load = float(daily_load.get(d_obj, 0.0))
+        day_score = _as_float(readiness_series.get(d_iso))
+        day_ctl = _as_float(pmc_series.get(d_iso, {}).get("ctl"))
+        day_base = day_ctl if (day_ctl is not None and day_ctl >= 5.0) else baseline
+        d_min, d_max, _ = _load_target_band(day_base, day_score)
+        if day_load <= 0 and not (d_min == 0 and day_score is not None):
+            continue
+        tracked_days_7d += 1
+        if d_min <= int(round(day_load)) <= d_max:
+            days_on_target_7d += 1
+
+    return {
+        "as_of_date": target_today.isoformat(),
+        "min_load": min_load,
+        "max_load": max_load,
+        "actual_load": actual_load,
+        "scale_max": scale_max,
+        "status": status,
+        "band_label": band_label,
+        "days_on_target_7d": days_on_target_7d,
+        "tracked_days_7d": tracked_days_7d,
+    }
+
+
+_BB_EVENT_LABELS: dict[str, str] = {
+    "SLEEP": "Sleep",
+    "ACTIVITY": "Workout",
+    "STRESS": "High stress",
+    "RECOVERY": "Rest",
+    "NAP": "Nap",
+}
+
+
+def _parse_bb_event_start_ms(raw_start: Any) -> float | None:
+    """Parse Garmin BB eventStartTimeGmt (ISO string or epoch s/ms) into UTC epoch ms."""
+    if raw_start is None or isinstance(raw_start, bool):
+        return None
+    if isinstance(raw_start, (int, float)):
+        val = float(raw_start)
+        if not math.isfinite(val):
+            return None
+        return val * 1000.0 if abs(val) < 1e11 else val
+    text = str(raw_start).strip()
+    if not text:
+        return None
+    norm = text.replace("Z", "+00:00")
+    try:
+        parsed = dt.datetime.fromisoformat(norm)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.timestamp() * 1000.0
+
+
+def _bb_tz_offset_minutes(raw_offset: Any, default_offset_minutes: int | None) -> int:
+    val = _as_float(raw_offset)
+    if val is not None:
+        return int(round(val / 60_000.0)) if abs(val) > 1000 else int(round(val))
+    return int(default_offset_minutes) if default_offset_minutes is not None else 0
+
+
+def build_day_energy_timeline(
+    raw_bb_payload: Any,
+    fallback_bb_events: Any = None,
+    *,
+    target_date_iso: str | None = None,
+    fallback_date_iso: str | None = None,
+    tz_offset_minutes: int | None = None,
+) -> dict[str, Any] | None:
+    """Build a chronological daily Body Battery event timeline from raw snapshots or fallback events."""
+    candidates: list[Mapping[str, Any]] = []
+    if isinstance(raw_bb_payload, Mapping):
+        candidates = [raw_bb_payload]
+    elif isinstance(raw_bb_payload, list):
+        candidates = [item for item in raw_bb_payload if isinstance(item, Mapping)]
+
+    chosen: Mapping[str, Any] | None = None
+    with_events = [
+        item for item in candidates
+        if isinstance(item.get("bodyBatteryActivityEvent"), list) and item.get("bodyBatteryActivityEvent")
+    ]
+    if target_date_iso:
+        for item in with_events:
+            if str(item.get("date") or "")[:10] == target_date_iso:
+                chosen = item
+                break
+    if chosen is None and with_events:
+        with_events_sorted = sorted(with_events, key=lambda item: str(item.get("date") or ""))
+        chosen = with_events_sorted[-1]
+
+    if chosen is not None:
+        as_of_date = str(chosen.get("date") or "")[:10] or (target_date_iso or "")
+        parsed_events: list[tuple[float, dict[str, Any]]] = []
+        for idx, evt in enumerate(chosen.get("bodyBatteryActivityEvent") or []):
+            if not isinstance(evt, Mapping):
+                continue
+            ev_type = str(evt.get("eventType") or "").upper().strip() or "OTHER"
+            label = _BB_EVENT_LABELS.get(ev_type, ev_type.replace("_", " ").title())
+            impact_raw = _as_float(evt.get("bodyBatteryImpact"))
+            impact = int(round(impact_raw)) if impact_raw is not None else None
+            dur_ms = _as_float(evt.get("durationInMilliseconds"))
+            duration_min = int(round(dur_ms / 60_000.0)) if (dur_ms is not None and dur_ms >= 0) else None
+            start_ms = _parse_bb_event_start_ms(evt.get("eventStartTimeGmt"))
+            offset_min = _bb_tz_offset_minutes(evt.get("timezoneOffset"), tz_offset_minutes)
+            start_hhmm: str | None = None
+            end_hhmm: str | None = None
+            if start_ms is not None:
+                start_hhmm = _fmt_local_hhmm(start_ms, offset_min)
+                if dur_ms is not None and dur_ms > 0:
+                    end_hhmm = _fmt_local_hhmm(start_ms + dur_ms, offset_min)
+            sort_key = start_ms if start_ms is not None else float(idx)
+            parsed_events.append(
+                (
+                    sort_key,
+                    {
+                        "type": ev_type,
+                        "label": label,
+                        "start_hhmm": start_hhmm,
+                        "end_hhmm": end_hhmm,
+                        "duration_min": duration_min,
+                        "impact": impact,
+                    },
+                )
+            )
+        if parsed_events:
+            parsed_events.sort(key=lambda pair: pair[0])
+            return {
+                "as_of_date": as_of_date,
+                "is_today": bool(target_date_iso and as_of_date == target_date_iso),
+                "events": [ev for _, ev in parsed_events],
+            }
+
+    fallback_list = _parse_json_field(fallback_bb_events) if isinstance(fallback_bb_events, str) else fallback_bb_events
+    if isinstance(fallback_list, list) and fallback_list:
+        fb_events: list[dict[str, Any]] = []
+        for evt in fallback_list:
+            if not isinstance(evt, Mapping):
+                continue
+            ev_type = str(evt.get("type") or "").upper().strip() or "OTHER"
+            impact_raw = _as_float(evt.get("impact"))
+            dur_raw = _as_float(evt.get("duration_min"))
+            fb_events.append(
+                {
+                    "type": ev_type,
+                    "label": _BB_EVENT_LABELS.get(ev_type, ev_type.replace("_", " ").title()),
+                    "start_hhmm": None,
+                    "end_hhmm": None,
+                    "duration_min": int(round(dur_raw)) if dur_raw is not None else None,
+                    "impact": int(round(impact_raw)) if impact_raw is not None else None,
+                }
+            )
+        if fb_events:
+            as_of_date = fallback_date_iso or target_date_iso or ""
+            return {
+                "as_of_date": as_of_date,
+                "is_today": bool(target_date_iso and as_of_date == target_date_iso),
+                "events": fb_events,
+            }
+
+    return None
+
+
+def _local_epoch_to_sleep_axis_min(raw_ts: Any) -> tuple[float, str] | None:
+    """Convert local-epoch s/ms sleep timestamp to (minutes_since_18:00, 'HH:MM')."""
+    ts_s = _to_epoch_seconds(raw_ts)
+    if ts_s is None:
+        return None
+    try:
+        parsed = dt.datetime.fromtimestamp(ts_s, tz=dt.UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+    clock_min = parsed.hour * 60 + parsed.minute + parsed.second / 60.0
+    # Noon-to-noon axis anchored at 18:00 so 23:30 (330) and 01:15 (435) stay contiguous.
+    axis_min = (clock_min - 18 * 60) % 1440.0
+    return axis_min, parsed.strftime("%H:%M")
+
+
+def _fmt_axis_hhmm(axis_min: float) -> str:
+    clock_min = int(round((axis_min + 18 * 60) % 1440.0)) % 1440
+    return f"{clock_min // 60:02d}:{clock_min % 60:02d}"
+
+
+def compute_sleep_schedule_7d(
+    daily_rows: Sequence[Mapping[str, Any]],
+    sleep_intel: Mapping[str, Any] | None = None,
+    *,
+    today: dt.date | None = None,
+) -> dict[str, Any] | None:
+    """Build 7-night sleep schedule consistency bars and suggested bedtime window."""
+    target_today = today if today is not None else dt.date.today()
+    rows_7d = _filter_window(daily_rows, today=target_today, days=7)
+    raw_nights: list[dict[str, Any]] = []
+    for row in sorted(rows_7d, key=lambda r: str(r.get("date_iso") or "")):
+        bed_pair = _local_epoch_to_sleep_axis_min(row.get("sleep_start_ts"))
+        wake_pair = _local_epoch_to_sleep_axis_min(row.get("sleep_end_ts"))
+        d_obj = _parse_date(row.get("date_iso"))
+        if bed_pair is None or wake_pair is None or d_obj is None:
+            continue
+        bed_min, bed_hhmm = bed_pair
+        wake_min, wake_hhmm = wake_pair
+        if wake_min <= bed_min:
+            wake_min += 1440.0
+        span_min = wake_min - bed_min
+        if span_min < 60.0 or span_min > 960.0:
+            continue
+        sleep_s = _as_float(row.get("sleep_seconds"))
+        dur_min = int(round(sleep_s / 60.0)) if (sleep_s is not None and sleep_s > 0) else int(round(span_min))
+        raw_nights.append(
+            {
+                "date_iso": d_obj.isoformat(),
+                "short_day": d_obj.strftime("%a"),
+                "bed_hhmm": bed_hhmm,
+                "wake_hhmm": wake_hhmm,
+                "bed_min": bed_min,
+                "wake_min": wake_min,
+                "duration_min": dur_min,
+            }
+        )
+
+    if len(raw_nights) < 3:
+        return None
+
+    axis_start = math.floor((min(n["bed_min"] for n in raw_nights) - 30.0) / 60.0) * 60.0
+    axis_end = math.ceil((max(n["wake_min"] for n in raw_nights) + 30.0) / 60.0) * 60.0
+    axis_span = max(240.0, axis_end - axis_start)
+
+    nights_out: list[dict[str, Any]] = []
+    for n in raw_nights:
+        left_pct = round(max(0.0, min(100.0, (n["bed_min"] - axis_start) / axis_span * 100.0)), 1)
+        width_pct = round(max(2.0, min(100.0 - left_pct, (n["wake_min"] - n["bed_min"]) / axis_span * 100.0)), 1)
+        nights_out.append(
+            {
+                "date_iso": n["date_iso"],
+                "short_day": n["short_day"],
+                "bed_hhmm": n["bed_hhmm"],
+                "wake_hhmm": n["wake_hhmm"],
+                "duration_min": n["duration_min"],
+                "left_pct": left_pct,
+                "width_pct": width_pct,
+            }
+        )
+
+    axis_labels = [
+        _fmt_axis_hhmm(axis_start),
+        _fmt_axis_hhmm(axis_start + axis_span / 3.0),
+        _fmt_axis_hhmm(axis_start + 2.0 * axis_span / 3.0),
+        _fmt_axis_hhmm(axis_end),
+    ]
+
+    median_bed = float(statistics.median(n["bed_min"] for n in raw_nights))
+    median_wake = float(statistics.median(n["wake_min"] for n in raw_nights))
+    need_raw = _as_float((sleep_intel or {}).get("next_sleep_need_min"))
+    target_sleep_min = int(round(need_raw)) if (need_raw is not None and 240.0 <= need_raw <= 720.0) else 480
+    target_bed = median_wake - target_sleep_min
+
+    return {
+        "nights": nights_out,
+        "axis_labels": axis_labels,
+        "median_bed_hhmm": _fmt_axis_hhmm(median_bed),
+        "median_wake_hhmm": _fmt_axis_hhmm(median_wake),
+        "suggested_bed_start_hhmm": _fmt_axis_hhmm(target_bed - 15.0),
+        "suggested_bed_end_hhmm": _fmt_axis_hhmm(target_bed + 15.0),
+        "target_sleep_min": target_sleep_min,
+    }
+
+
+def _normalize_pr_sport(raw_type: Any) -> str:
+    norm = str(raw_type or "").strip().lower()
+    if norm in {"treadmill_running", "trail_running", "track_running"}:
+        return "running"
+    if norm in {"indoor_cycling", "road_biking", "mountain_biking", "virtual_ride"}:
+        return "cycling"
+    return norm
+
+
+def _fmt_pace_min_per_km(duration_s: float, distance_m: float) -> str:
+    sec_per_km = duration_s / (distance_m / 1000.0)
+    mins = int(sec_per_km // 60)
+    secs = int(round(sec_per_km - mins * 60))
+    if secs == 60:
+        mins += 1
+        secs = 0
+    return f"{mins}:{secs:02d} /km"
+
+
+def compute_activity_prs(activities: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute per-sport Personal Bests when a sport has >= 2 activities (excluding strength)."""
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
+    for act in activities:
+        sport = _normalize_pr_sport(act.get("activity_type"))
+        if not sport or sport == "strength_training":
+            continue
+        if act.get("activity_id") is None:
+            continue
+        grouped.setdefault(sport, []).append(act)
+
+    by_sport: dict[str, list[dict[str, Any]]] = {}
+    pr_badges_by_activity: dict[str, list[str]] = {}
+
+    def _record(sport: str, key: str, label: str, value: str, act: Mapping[str, Any]) -> None:
+        aid = str(act["activity_id"])
+        by_sport.setdefault(sport, []).append(
+            {
+                "key": key,
+                "label": label,
+                "value": value,
+                "date_iso": str(act.get("date_iso") or ""),
+                "activity_id": aid,
+            }
+        )
+        pr_badges_by_activity.setdefault(aid, []).append(label)
+
+    for sport, items in grouped.items():
+        if len(items) < 2:
+            continue
+
+        if sport == "running":
+            runs_3k = [
+                a for a in items
+                if (_as_float(a.get("distance_m")) or 0) >= 3000.0 and (_as_float(a.get("duration_s")) or 0) > 0
+            ]
+            if runs_3k:
+                best = min(runs_3k, key=lambda a: float(a["duration_s"]) / float(a["distance_m"]))
+                _record(sport, "pace_3k", "Fastest pace (3K+)", _fmt_pace_min_per_km(float(best["duration_s"]), float(best["distance_m"])), best)
+            runs_5k = [
+                a for a in items
+                if (_as_float(a.get("distance_m")) or 0) >= 5000.0 and (_as_float(a.get("duration_s")) or 0) > 0
+            ]
+            if runs_5k:
+                best = min(runs_5k, key=lambda a: float(a["duration_s"]) / float(a["distance_m"]))
+                _record(sport, "pace_5k", "Fastest pace (5K+)", _fmt_pace_min_per_km(float(best["duration_s"]), float(best["distance_m"])), best)
+            with_dist = [a for a in items if (_as_float(a.get("distance_m")) or 0) > 0]
+            if with_dist:
+                best = max(with_dist, key=lambda a: float(a["distance_m"]))
+                _record(sport, "longest", "Longest run", f"{float(best['distance_m']) / 1000.0:.1f} km", best)
+            with_elev = [a for a in items if (_as_float(a.get("elevation_gain_m")) or 0) >= 20.0]
+            if with_elev:
+                best = max(with_elev, key=lambda a: float(a["elevation_gain_m"]))
+                _record(sport, "climb", "Biggest climb", f"+{int(round(float(best['elevation_gain_m'])))} m", best)
+
+        elif sport == "cycling":
+            with_dist = [a for a in items if (_as_float(a.get("distance_m")) or 0) > 0]
+            if with_dist:
+                best = max(with_dist, key=lambda a: float(a["distance_m"]))
+                _record(sport, "longest", "Longest ride", f"{float(best['distance_m']) / 1000.0:.1f} km", best)
+            rides_10k = [
+                a for a in items
+                if (_as_float(a.get("distance_m")) or 0) >= 10000.0 and (_as_float(a.get("duration_s")) or 0) > 0
+            ]
+            if rides_10k:
+                best = max(rides_10k, key=lambda a: float(a["distance_m"]) / float(a["duration_s"]))
+                speed_kmh = (float(best["distance_m"]) / 1000.0) / (float(best["duration_s"]) / 3600.0)
+                _record(sport, "speed_10k", "Fastest avg (10K+)", f"{speed_kmh:.1f} km/h", best)
+            with_elev = [a for a in items if (_as_float(a.get("elevation_gain_m")) or 0) >= 50.0]
+            if with_elev:
+                best = max(with_elev, key=lambda a: float(a["elevation_gain_m"]))
+                _record(sport, "climb", "Biggest climb", f"+{int(round(float(best['elevation_gain_m'])))} m", best)
+
+        elif sport == "walking":
+            with_dist = [a for a in items if (_as_float(a.get("distance_m")) or 0) > 0]
+            if with_dist:
+                best = max(with_dist, key=lambda a: float(a["distance_m"]))
+                _record(sport, "longest", "Longest walk", f"{float(best['distance_m']) / 1000.0:.1f} km", best)
+            with_elev = [a for a in items if (_as_float(a.get("elevation_gain_m")) or 0) >= 20.0]
+            if with_elev:
+                best = max(with_elev, key=lambda a: float(a["elevation_gain_m"]))
+                _record(sport, "climb", "Biggest climb", f"+{int(round(float(best['elevation_gain_m'])))} m", best)
+
+        elif sport == "floor_climbing":
+            with_elev = [a for a in items if (_as_float(a.get("elevation_gain_m")) or 0) > 0]
+            if with_elev:
+                best = max(with_elev, key=lambda a: float(a["elevation_gain_m"]))
+                _record(sport, "climb", "Biggest climb", f"+{int(round(float(best['elevation_gain_m'])))} m", best)
+            with_vam = [
+                a for a in items
+                if (_as_float(a.get("duration_s")) or 0) >= 300.0 and (_as_float(a.get("vam_m_per_h")) or 0) > 0
+            ]
+            if with_vam:
+                best = max(with_vam, key=lambda a: float(a["vam_m_per_h"]))
+                _record(sport, "vam", "Fastest climb rate", f"{int(round(float(best['vam_m_per_h'])))} m/h", best)
+
+    return {
+        "by_sport": by_sport,
+        "pr_badges_by_activity": pr_badges_by_activity,
+    }

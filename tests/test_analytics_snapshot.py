@@ -9,13 +9,16 @@ import unittest
 from pathlib import Path
 
 from garmin_hub.analytics import (
+    build_day_energy_timeline,
     build_nocturnal_hr_curve,
     compute_active_minutes,
     compute_activity_load,
+    compute_activity_prs,
     classify_vo2_max,
     compute_acwr,
     compute_baselines,
     compute_cardio_and_load,
+    compute_daily_load_target,
     compute_daily_pmc_series,
     compute_data_coverage,
     compute_daily_weight_ema_series,
@@ -24,6 +27,7 @@ from garmin_hub.analytics import (
     compute_pmc,
     compute_readiness,
     compute_sleep_intelligence,
+    compute_sleep_schedule_7d,
     compute_weight_analytics,
     compute_window_comparison,
     enrich_activity,
@@ -1121,6 +1125,172 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
                 )
             finally:
                 conn.close()
+
+    def test_compute_daily_load_target_scales_and_handles_sparse_history(self) -> None:
+        today = dt.date(2026, 12, 24)
+        self.assertIsNone(compute_daily_load_target([], [], None, None, today=today))
+
+        daily_rows = [
+            {
+                "date_iso": (today - dt.timedelta(days=i)).isoformat(),
+                "sleep_score": 82,
+                "hrv_last_night": 60.0,
+                "resting_hr": 50,
+                "body_battery_high": 90,
+                "body_battery_low": 35,
+                "stress_avg": 22,
+                "sleep_seconds": 8 * 3600,
+            }
+            for i in range(14, -1, -1)
+        ]
+        acts = [
+            {
+                "date_iso": (today - dt.timedelta(days=i)).isoformat(),
+                "training_load": 40.0,
+                "duration_s": 2400.0,
+            }
+            for i in range(1, 15, 2)
+        ]
+        acts.append({"date_iso": today.isoformat(), "training_load": 45.0, "duration_s": 2400.0})
+
+        rec = compute_daily_load_target(daily_rows, acts, {"score": 38}, {"ctl": 40.0}, today=today)
+        assert rec is not None
+        self.assertEqual(rec["band_label"], "Recovery day")
+        self.assertEqual(rec["min_load"], 0)
+        self.assertEqual(rec["status"], "over")
+
+        steady = compute_daily_load_target(daily_rows, acts, {"score": 60}, {"ctl": 40.0}, today=today)
+        assert steady is not None
+        self.assertEqual(steady["band_label"], "Steady day")
+        self.assertEqual(steady["status"], "on_target")
+        self.assertGreater(steady["tracked_days_7d"], 0)
+
+        push = compute_daily_load_target(daily_rows, acts, {"score": 88}, {"ctl": 40.0}, today=today)
+        assert push is not None
+        self.assertEqual(push["band_label"], "Push day")
+        self.assertGreater(push["max_load"], steady["max_load"])
+
+        # Low-volume week (~6.5 load/day) must NOT inflate target to 10-25/day or penalize rest days
+        light_acts = [
+            {"date_iso": (today - dt.timedelta(days=1)).isoformat(), "training_load": 6.0, "duration_s": 3000.0},
+            {"date_iso": (today - dt.timedelta(days=3)).isoformat(), "training_load": 7.0, "duration_s": 2400.0},
+            {"date_iso": (today - dt.timedelta(days=5)).isoformat(), "training_load": 8.0, "duration_s": 3600.0},
+        ]
+        light = compute_daily_load_target(daily_rows, light_acts, {"score": 60}, {"ctl": 6.5}, today=today)
+        assert light is not None
+        self.assertLessEqual(light["min_load"], 6)
+        self.assertLessEqual(light["max_load"], 15)
+        self.assertEqual(light["tracked_days_7d"], 3)
+        self.assertEqual(light["days_on_target_7d"], 3)
+
+    def test_build_day_energy_timeline_parses_raw_and_fallback(self) -> None:
+        raw_list = [
+            {
+                "date": "2026-12-22",
+                "bodyBatteryActivityEvent": [
+                    {
+                        "eventType": "ACTIVITY",
+                        "eventStartTimeGmt": "2026-12-22T23:00:00.0",
+                        "timezoneOffset": -18000000,
+                        "durationInMilliseconds": 3000000,
+                        "bodyBatteryImpact": -12,
+                    },
+                    {
+                        "eventType": "SLEEP",
+                        "eventStartTimeGmt": int(dt.datetime(2026, 12, 22, 5, 10, tzinfo=dt.UTC).timestamp() * 1000),
+                        "timezoneOffset": -18000000,
+                        "durationInMilliseconds": 28800000,
+                        "bodyBatteryImpact": 64,
+                    },
+                ],
+            },
+            {"date": "2026-12-23", "bodyBatteryActivityEvent": []},
+        ]
+        tl = build_day_energy_timeline(raw_list, target_date_iso="2026-12-23", tz_offset_minutes=-300)
+        assert tl is not None
+        self.assertEqual(tl["as_of_date"], "2026-12-22")
+        self.assertFalse(tl["is_today"])
+        self.assertEqual([e["type"] for e in tl["events"]], ["SLEEP", "ACTIVITY"])
+        self.assertEqual(tl["events"][0]["start_hhmm"], "00:10")
+        self.assertEqual(tl["events"][0]["end_hhmm"], "08:10")
+        self.assertEqual(tl["events"][0]["impact"], 64)
+        self.assertEqual(tl["events"][1]["start_hhmm"], "18:00")
+        self.assertEqual(tl["events"][1]["label"], "Workout")
+
+        fb = build_day_energy_timeline(
+            None,
+            json.dumps([{"type": "STRESS", "duration_min": 45, "impact": -8}]),
+            target_date_iso="2026-12-23",
+            fallback_date_iso="2026-12-23",
+        )
+        assert fb is not None
+        self.assertTrue(fb["is_today"])
+        self.assertEqual(fb["events"][0]["label"], "High stress")
+        self.assertIsNone(fb["events"][0]["start_hhmm"])
+        self.assertIsNone(build_day_energy_timeline(None, None))
+
+    def test_compute_sleep_schedule_7d_handles_midnight_wrap(self) -> None:
+        today = dt.date(2026, 12, 24)
+        self.assertIsNone(compute_sleep_schedule_7d([], None, today=today))
+
+        def _local_ms(d: dt.date, hh: int, mm: int) -> int:
+            return int(dt.datetime(d.year, d.month, d.day, hh, mm, tzinfo=dt.UTC).timestamp() * 1000)
+
+        rows = [
+            {
+                "date_iso": (today - dt.timedelta(days=3)).isoformat(),
+                "sleep_start_ts": _local_ms(today - dt.timedelta(days=4), 23, 30),
+                "sleep_end_ts": _local_ms(today - dt.timedelta(days=3), 7, 30),
+                "sleep_seconds": 8 * 3600,
+            },
+            {
+                "date_iso": (today - dt.timedelta(days=2)).isoformat(),
+                "sleep_start_ts": _local_ms(today - dt.timedelta(days=2), 1, 0),
+                "sleep_end_ts": _local_ms(today - dt.timedelta(days=2), 8, 30),
+                "sleep_seconds": 7 * 3600 + 30 * 60,
+            },
+            {
+                "date_iso": (today - dt.timedelta(days=1)).isoformat(),
+                "sleep_start_ts": _local_ms(today - dt.timedelta(days=2), 23, 45),
+                "sleep_end_ts": _local_ms(today - dt.timedelta(days=1), 7, 30),
+                "sleep_seconds": 7 * 3600 + 45 * 60,
+            },
+        ]
+        sched = compute_sleep_schedule_7d(rows, {"next_sleep_need_min": 480}, today=today)
+        assert sched is not None
+        self.assertEqual(len(sched["nights"]), 3)
+        self.assertEqual(sched["median_wake_hhmm"], "07:30")
+        self.assertEqual(sched["suggested_bed_start_hhmm"], "23:15")
+        self.assertEqual(sched["suggested_bed_end_hhmm"], "23:45")
+        # Post-midnight night (01:00) sits to the right of pre-midnight night (23:30)
+        self.assertGreater(sched["nights"][1]["left_pct"], sched["nights"][0]["left_pct"])
+
+    def test_compute_activity_prs_gates_single_session_and_supports_all_sports(self) -> None:
+        acts = [
+            # Single cycling ride -> must NOT generate PRs yet
+            {"activity_id": "c1", "date_iso": "2026-12-01", "activity_type": "cycling", "distance_m": 20000, "duration_s": 3600, "elevation_gain_m": 150},
+            # Two running activities (including treadmill normalization)
+            {"activity_id": "r1", "date_iso": "2026-12-02", "activity_type": "running", "distance_m": 5000, "duration_s": 1500, "elevation_gain_m": 30},
+            {"activity_id": "r2", "date_iso": "2026-12-05", "activity_type": "treadmill_running", "distance_m": 6000, "duration_s": 1680, "elevation_gain_m": 10},
+            # Two walking activities
+            {"activity_id": "w1", "date_iso": "2026-12-03", "activity_type": "walking", "distance_m": 4000, "duration_s": 2400, "elevation_gain_m": 15},
+            {"activity_id": "w2", "date_iso": "2026-12-04", "activity_type": "walking", "distance_m": 7500, "duration_s": 4200, "elevation_gain_m": 65},
+            # Two floor climbing sessions
+            {"activity_id": "f1", "date_iso": "2026-12-06", "activity_type": "floor_climbing", "distance_m": 0, "duration_s": 600, "elevation_gain_m": 80, "vam_m_per_h": 480},
+            {"activity_id": "f2", "date_iso": "2026-12-08", "activity_type": "floor_climbing", "distance_m": 0, "duration_s": 720, "elevation_gain_m": 120, "vam_m_per_h": 600},
+            # Strength training -> excluded
+            {"activity_id": "s1", "date_iso": "2026-12-07", "activity_type": "strength_training", "distance_m": 0, "duration_s": 3000},
+            {"activity_id": "s2", "date_iso": "2026-12-09", "activity_type": "strength_training", "distance_m": 0, "duration_s": 3200},
+        ]
+        prs = compute_activity_prs(acts)
+        self.assertNotIn("cycling", prs["by_sport"])
+        self.assertNotIn("strength_training", prs["by_sport"])
+        self.assertIn("running", prs["by_sport"])
+        self.assertIn("walking", prs["by_sport"])
+        self.assertIn("floor_climbing", prs["by_sport"])
+        self.assertIn("Longest walk", prs["pr_badges_by_activity"]["w2"])
+        self.assertIn("Fastest pace (5K+)", prs["pr_badges_by_activity"]["r2"])
+        self.assertIn("Biggest climb", prs["pr_badges_by_activity"]["f2"])
 
 
 if __name__ == "__main__":

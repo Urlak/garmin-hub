@@ -20,9 +20,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from garmin_hub import __version__
 from garmin_hub.analytics import (
     compute_active_minutes,
+    compute_activity_prs,
     compute_acwr,
     compute_baselines,
     compute_daily_acwr_series,
+    compute_daily_load_target,
     compute_daily_pmc_series,
     compute_daily_readiness_series,
     compute_daily_weight_ema_series,
@@ -346,14 +348,23 @@ def create_app(
             for row in daily_dicts
         ]
 
+        readiness_latest = compute_readiness(baseline_dicts, load_dicts, today=today, baselines=baselines)
+        pmc_latest = compute_pmc(load_dicts, today=today)
         return {
             "days": days,
             "daily": enriched_daily,
             "vo2_max": [dict(row) for row in vo2_rows],
             "baselines": baselines,
-            "readiness": compute_readiness(baseline_dicts, load_dicts, today=today, baselines=baselines),
+            "readiness": readiness_latest,
             "acwr": compute_acwr(load_dicts, today=today),
-            "pmc": compute_pmc(load_dicts, today=today),
+            "pmc": pmc_latest,
+            "load_target": compute_daily_load_target(
+                baseline_dicts,
+                load_dicts,
+                readiness_latest,
+                pmc_latest,
+                today=today,
+            ),
             "weight": compute_weight_analytics(
                 baseline_dicts,
                 today=today,
@@ -389,13 +400,21 @@ def create_app(
                 """,
                 params,
             ).fetchall()
+            all_pr_rows = conn.execute(
+                """
+                SELECT activity_id, date_iso, activity_type, duration_s, distance_m, elevation_gain_m, training_load, raw_json
+                FROM activities
+                """
+            ).fetchall()
             hr_bounds = load_hr_zone_bounds(conn)
         finally:
             conn.close()
+        enriched_all_for_prs = [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in all_pr_rows]
         return {
             "since": since,
             "count": len(rows),
             "activities": [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in rows],
+            "prs": compute_activity_prs(enriched_all_for_prs),
         }
 
     @app.get("/api/briefs")

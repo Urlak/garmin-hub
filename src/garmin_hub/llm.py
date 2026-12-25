@@ -22,6 +22,7 @@ from garmin_hub.analytics import (
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
+    compute_daily_load_target,
     compute_readiness,
     compute_weight_analytics,
     enrich_activity,
@@ -350,6 +351,12 @@ def build_analysis_context(
     if pmc.get("ctl") is not None or pmc.get("atl") is not None:
         today_ctx["pmc"] = _compact_dict(
             pmc, ("ctl", "atl", "tsb", "ramp_rate_7d", "ramp_warning", "form_status", "confidence")
+        )
+    load_target = compute_daily_load_target(daily_dicts, load_dicts, readiness, pmc, today=target_today)
+    if load_target is not None:
+        today_ctx["today_load_target"] = _compact_dict(
+            load_target,
+            ("min_load", "max_load", "actual_load", "status", "band_label", "days_on_target_7d", "tracked_days_7d"),
         )
     if weight:
         today_ctx["weight"] = _compact_dict(

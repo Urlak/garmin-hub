@@ -250,8 +250,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=22", index_resp.text)
-                self.assertIn("app.css?v=21", index_resp.text)
+                self.assertIn("app.js?v=23", index_resp.text)
+                self.assertIn("app.css?v=22", index_resp.text)
                 self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
                 self.assertIn("hr-curve-stage", index_resp.text)
@@ -604,6 +604,75 @@ class TestWebAndMcp(unittest.TestCase):
             with TestClient(app):
                 self.assertTrue(synced.wait(timeout=5))
             self.assertEqual(calls[:2], [("backfill", 30), ("sync", 4)])
+
+    def test_phase_a_snapshot_and_activities_prs_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = dt.date.today()
+                for i in range(6, -1, -1):
+                    d_iso = (today - dt.timedelta(days=i)).isoformat()
+                    d_prev = today - dt.timedelta(days=i + 1)
+                    d_curr = today - dt.timedelta(days=i)
+                    conn.execute(
+                        """
+                        INSERT INTO daily_metrics (
+                            date_iso, steps, resting_hr, hrv_last_night, sleep_score,
+                            sleep_seconds, sleep_start_ts, sleep_end_ts, body_battery_high,
+                            body_battery_low, body_battery_latest, stress_avg, bb_events_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            d_iso,
+                            8500,
+                            50,
+                            62.0,
+                            82,
+                            8 * 3600,
+                            int(dt.datetime(d_prev.year, d_prev.month, d_prev.day, 23, 30, tzinfo=dt.UTC).timestamp() * 1000),
+                            int(dt.datetime(d_curr.year, d_curr.month, d_curr.day, 7, 30, tzinfo=dt.UTC).timestamp() * 1000),
+                            90,
+                            35,
+                            60,
+                            20,
+                            json.dumps([{"type": "SLEEP", "duration_min": 480, "impact": 60}]),
+                            "2026-12-24T00:00:00Z",
+                        ),
+                    )
+                for idx, (offset, dist) in enumerate([(1, 4500.0), (3, 7200.0), (5, 5100.0)]):
+                    d_iso = (today - dt.timedelta(days=offset)).isoformat()
+                    conn.execute(
+                        """
+                        INSERT INTO activities (
+                            activity_id, date_iso, activity_type, name, duration_s,
+                            distance_m, elevation_gain_m, training_load, raw_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (f"wk-{idx}", d_iso, "walking", "Walk", 3600.0, dist, 30.0 + idx * 10, 35.0, "{}", "2026-12-24T00:00:00Z"),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            app = create_app(_make_settings(data_dir, mcp_api_key="test-key"))
+            with TestClient(app) as client:
+                snap = client.get("/garmin.json").json()
+                self.assertIn("load_target", snap["today"])
+                self.assertIn("energy_timeline", snap["today"])
+                self.assertIsNotNone(snap["today"]["load_target"])
+                self.assertIsNotNone(snap["today"]["energy_timeline"])
+                self.assertIsNotNone(snap["insights"]["sleep_intelligence"]["schedule_7d"])
+
+                acts_resp = client.get("/api/activities?days=30").json()
+                self.assertIn("prs", acts_resp)
+                self.assertIn("walking", acts_resp["prs"]["by_sport"])
+                self.assertIn("wk-1", acts_resp["prs"]["pr_badges_by_activity"])
+
+                trends_resp = client.get("/api/trends?days=7").json()
+                self.assertIn("load_target", trends_resp)
+                self.assertIsNotNone(trends_resp["load_target"])
 
 
 if __name__ == "__main__":

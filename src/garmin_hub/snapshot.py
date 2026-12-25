@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from garmin_hub.analytics import (
+    build_day_energy_timeline,
     build_nocturnal_hr_curve,
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
     compute_cardio_and_load,
     compute_daily_acwr_series,
+    compute_daily_load_target,
     compute_daily_pmc_series,
     compute_daily_readiness_series,
     compute_daily_weight_ema_series,
@@ -26,6 +28,7 @@ from garmin_hub.analytics import (
     compute_pmc,
     compute_readiness,
     compute_sleep_intelligence,
+    compute_sleep_schedule_7d,
     compute_weight_analytics,
     enrich_activity,
     has_core_daily_metrics,
@@ -307,6 +310,7 @@ def build_insights_bundle(
         vo2_dicts = [dict(r) for r in vo2_rows]
     sleep_intel = compute_sleep_intelligence(daily_dicts, today=today)
     sleep_intel["hr_curve"] = _load_sleep_hr_curve(conn, sleep_intel)
+    sleep_intel["schedule_7d"] = compute_sleep_schedule_7d(daily_dicts, sleep_intel, today=today)
     insights = {
         "data_coverage": compute_data_coverage(daily_dicts, vo2_dicts, activity_dicts, today=today),
         "health_signals": compute_health_signals(daily_dicts, today=today),
@@ -519,6 +523,22 @@ def build_snapshot(
     today_summary["readiness"] = readiness_latest
     today_summary["acwr"] = acwr_latest
     today_summary["pmc"] = pmc_latest
+    today_summary["load_target"] = compute_daily_load_target(
+        daily_dicts,
+        load_dicts,
+        readiness_latest,
+        pmc_latest,
+        today=target_today,
+    )
+    fallback_bb_events = latest_daily.get("bb_events_json") if latest_daily is not None else None
+    fallback_bb_date = str(latest_daily.get("date_iso") or "") if latest_daily is not None else None
+    today_summary["energy_timeline"] = build_day_energy_timeline(
+        _load_latest_raw_json(conn, "daily_body_battery"),
+        fallback_bb_events,
+        target_date_iso=target_today.isoformat(),
+        fallback_date_iso=fallback_bb_date,
+        tz_offset_minutes=tz_offset,
+    )
 
     return {
         "schema_version": SCHEMA_VERSION,

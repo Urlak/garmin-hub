@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=21" />
+  <link rel="stylesheet" href="/static/app.css?v=22" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=22" defer></script>
+  <script src="/static/app.js?v=23" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -266,6 +266,39 @@
             </div>
             <div class="meter-ends meta-label tabular-nums"><span>16</span><span>Healthy 18.5–25</span><span>35</span></div>
           </div>
+          <div class="driver-strip" x-show="(metric === 'readiness' || metric === 'load') && todayLoadTarget()">
+            <div class="meter-head tabular-nums" style="flex-wrap:wrap;gap:6px;">
+              <span style="display:flex;align-items:center;gap:6px;">
+                <span class="meta-label">Today's effort budget</span>
+                <span class="badge-chip" :style="todayLoadTarget() ? todayLoadTarget().badgeStyle : ''" x-text="todayLoadTarget() ? todayLoadTarget().bandLabel : ''"></span>
+              </span>
+              <span class="meta-label" :style="{ color: todayLoadTarget() ? todayLoadTarget().statusColor : '' }" x-text="todayLoadTarget() ? todayLoadTarget().rightText : ''"></span>
+            </div>
+            <div class="balance-track" role="img" :aria-label="todayLoadTarget() ? todayLoadTarget().ariaLabel : ''">
+              <div class="ratio-optimal" :style="{ left: (todayLoadTarget() ? todayLoadTarget().bandLeftPct : 0) + '%', width: (todayLoadTarget() ? todayLoadTarget().bandWidthPct : 0) + '%' }"></div>
+              <div class="balance-marker" :style="{ left: (todayLoadTarget() ? todayLoadTarget().markerPct : 0) + '%', background: todayLoadTarget() ? todayLoadTarget().statusColor : 'var(--primary)' }"></div>
+            </div>
+            <div class="meter-ends meta-label tabular-nums">
+              <span>0</span>
+              <span x-text="todayLoadTarget() ? todayLoadTarget().targetLabel : ''"></span>
+              <span x-text="todayLoadTarget() ? todayLoadTarget().scaleMax : ''"></span>
+            </div>
+          </div>
+          <div class="driver-strip" x-show="metric === 'body_battery' && dayEnergyTimeline()">
+            <div class="meter-head">
+              <span class="section-eyebrow" style="margin:0;">Day energy timeline</span>
+              <span class="meta-label tabular-nums" x-show="dayEnergyTimeline() && dayEnergyTimeline().dateLabel" x-text="dayEnergyTimeline() ? dayEnergyTimeline().dateLabel : ''"></span>
+            </div>
+            <div class="timeline-list">
+              <template x-for="(ev, idx) in (dayEnergyTimeline() ? dayEnergyTimeline().events : [])" :key="'mtle-' + idx">
+                <div class="timeline-row tabular-nums">
+                  <span class="timeline-time meta-label" x-text="ev.timeText"></span>
+                  <span class="timeline-label" x-text="ev.label"></span>
+                  <span class="timeline-impact" :style="{ color: ev.tone }" x-text="ev.impactText"></span>
+                </div>
+              </template>
+            </div>
+          </div>
           <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
             <div class="section-eyebrow">7d energy drivers</div>
             <div class="chip-row">
@@ -415,6 +448,39 @@
           </div>
           <div class="meter-ends meta-label tabular-nums"><span>16</span><span>Healthy 18.5–25</span><span>35</span></div>
         </div>
+        <div class="driver-strip" x-show="(metric === 'readiness' || metric === 'load') && todayLoadTarget()">
+          <div class="meter-head tabular-nums" style="flex-wrap:wrap;gap:6px;">
+            <span style="display:flex;align-items:center;gap:6px;">
+              <span class="meta-label">Today's effort budget</span>
+              <span class="badge-chip" :style="todayLoadTarget() ? todayLoadTarget().badgeStyle : ''" x-text="todayLoadTarget() ? todayLoadTarget().bandLabel : ''"></span>
+            </span>
+            <span class="meta-label" :style="{ color: todayLoadTarget() ? todayLoadTarget().statusColor : '' }" x-text="todayLoadTarget() ? todayLoadTarget().rightText : ''"></span>
+          </div>
+          <div class="balance-track" role="img" :aria-label="todayLoadTarget() ? todayLoadTarget().ariaLabel : ''">
+            <div class="ratio-optimal" :style="{ left: (todayLoadTarget() ? todayLoadTarget().bandLeftPct : 0) + '%', width: (todayLoadTarget() ? todayLoadTarget().bandWidthPct : 0) + '%' }"></div>
+            <div class="balance-marker" :style="{ left: (todayLoadTarget() ? todayLoadTarget().markerPct : 0) + '%', background: todayLoadTarget() ? todayLoadTarget().statusColor : 'var(--primary)' }"></div>
+          </div>
+          <div class="meter-ends meta-label tabular-nums">
+            <span>0</span>
+            <span x-text="todayLoadTarget() ? todayLoadTarget().targetLabel : ''"></span>
+            <span x-text="todayLoadTarget() ? todayLoadTarget().scaleMax : ''"></span>
+          </div>
+        </div>
+        <div class="driver-strip" x-show="metric === 'body_battery' && dayEnergyTimeline()">
+          <div class="meter-head">
+            <span class="section-eyebrow" style="margin:0;">Day energy timeline</span>
+            <span class="meta-label tabular-nums" x-show="dayEnergyTimeline() && dayEnergyTimeline().dateLabel" x-text="dayEnergyTimeline() ? dayEnergyTimeline().dateLabel : ''"></span>
+          </div>
+          <div class="timeline-list">
+            <template x-for="(ev, idx) in (dayEnergyTimeline() ? dayEnergyTimeline().events : [])" :key="'dtle-' + idx">
+              <div class="timeline-row tabular-nums">
+                <span class="timeline-time meta-label" x-text="ev.timeText"></span>
+                <span class="timeline-label" x-text="ev.label"></span>
+                <span class="timeline-impact" :style="{ color: ev.tone }" x-text="ev.impactText"></span>
+              </div>
+            </template>
+          </div>
+        </div>
         <div class="driver-strip" x-show="metric === 'body_battery' && bbDriversSummary().length > 0">
           <div class="section-eyebrow">7d energy drivers</div>
           <div class="chip-row">
@@ -473,6 +539,19 @@
         </div>
       </div>
 
+      <div class="card pr-strip tabular-nums" x-show="activityFilter !== 'All' && sportPersonalBests().length > 0">
+        <div class="pr-strip-title meta-label">Personal bests</div>
+        <div class="pr-strip-items">
+          <template x-for="pr in sportPersonalBests()" :key="'pr-' + pr.key">
+            <div class="pr-item">
+              <span class="meta-label" x-text="pr.label"></span>
+              <strong x-text="pr.value"></strong>
+              <span class="meta-label" style="font-size:11px;" x-show="pr.shortDate" x-text="pr.shortDate"></span>
+            </div>
+          </template>
+        </div>
+      </div>
+
       <div class="card empty-state" x-show="activitiesLoading && filteredActivities().length === 0">Loading activities…</div>
       <div class="card empty-state" x-show="!activitiesLoading && filteredActivities().length === 0" x-text="activityRange === 'all' ? 'No activities found in the last 365 days.' : 'No activities found in the last ' + activityRange + '.'"></div>
 
@@ -483,7 +562,7 @@
               <div style="min-width:0;flex:1;">
                 <div class="activity-top">
                   <template x-for="chip in activityHeaderChips(a)" :key="a.activity_id + '-' + chip.key">
-                    <span :class="chip.cls" :style="chip.style" x-text="chip.text"></span>
+                    <span :class="chip.cls" :style="chip.style" :title="chip.title || null" x-text="chip.text"></span>
                   </template>
                 </div>
                 <div class="activity-name" x-text="a.name || 'Workout'"></div>
@@ -736,6 +815,28 @@
             <span x-text="overnightHrCurve() ? overnightHrCurve().bedTime : ''"></span>
             <span x-text="overnightHrCurve() ? overnightHrCurve().midLabel : 'Midpoint'"></span>
             <span x-text="overnightHrCurve() ? overnightHrCurve().wakeTime : ''"></span>
+          </div>
+        </div>
+        <div class="driver-strip" x-show="sleepSchedule7d()">
+          <div class="meter-head" style="flex-wrap:wrap;gap:6px;">
+            <span class="brief-section-label" style="margin:0;">7-night sleep schedule</span>
+            <span class="badge-chip" style="background:rgba(56,189,248,0.14);color:var(--primary);" x-text="sleepSchedule7d() ? sleepSchedule7d().suggestedLabel : ''"></span>
+          </div>
+          <div class="sleep-sched-list tabular-nums">
+            <template x-for="n in (sleepSchedule7d() ? sleepSchedule7d().nights : [])" :key="'ss-' + n.date_iso">
+              <div class="sleep-sched-row">
+                <span class="sleep-sched-day meta-label" x-text="n.short_day"></span>
+                <div class="sleep-sched-track" aria-hidden="true">
+                  <div class="sleep-sched-bar" :style="{ left: n.left_pct + '%', width: n.width_pct + '%' }" :title="n.bed_hhmm + '–' + n.wake_hhmm"></div>
+                </div>
+                <span class="sleep-sched-times meta-label" x-text="n.bed_hhmm + '–' + n.wake_hhmm"></span>
+              </div>
+            </template>
+          </div>
+          <div class="meter-ends meta-label tabular-nums sleep-sched-axis">
+            <template x-for="(lbl, idx) in (sleepSchedule7d() ? sleepSchedule7d().axis_labels : [])" :key="'ssl-' + idx">
+              <span x-text="lbl"></span>
+            </template>
           </div>
         </div>
         <p class="spotlight-note" x-text="sleepIntelNote()"></p>

@@ -588,6 +588,33 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertNotIn("birthDate", json.dumps(ctx))
         self.assertNotIn("SECRET HOME NEIGHBORHOOD RUN", json.dumps(ctx))
 
+    def test_context_includes_today_load_target_when_history_sufficient(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                for idx, offset in enumerate((2, 4, 6)):
+                    d_iso = (today - dt.timedelta(days=offset)).isoformat()
+                    conn.execute(
+                        """
+                        INSERT INTO activities (
+                            activity_id, date_iso, activity_type, name, duration_s,
+                            distance_m, training_load, raw_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (f"lt-{idx}", d_iso, "walking", "PRIVATE ROUTE NAME", 2400.0, 4000.0, 40.0, "{}", "2026-12-22T00:00:00Z"),
+                    )
+                conn.commit()
+                ctx = build_analysis_context(conn, window_days=14, today=today)
+            finally:
+                conn.close()
+
+        self.assertIn("today_load_target", ctx["today"])
+        self.assertIn("min_load", ctx["today"]["today_load_target"])
+        self.assertIn("max_load", ctx["today"]["today_load_target"])
+        self.assertNotIn("PRIVATE ROUTE NAME", json.dumps(ctx))
+
 
 if __name__ == "__main__":
     unittest.main()
