@@ -2030,10 +2030,10 @@ function garminHub() {
           const med28Hrv = med28.hrv_last_night;
           let vs28Text = '—';
           if (hrvCur !== null && hrvCur !== undefined && med28Hrv !== null && med28Hrv !== undefined) {
-            const diffMs = Math.round(Number(hrvCur) - Number(med28Hrv));
-            const pctStr = b.hrv_delta_pct !== null && b.hrv_delta_pct !== undefined
-              ? ` (${diffMs > 0 ? '+' : ''}${Math.round(Number(b.hrv_delta_pct))}%)`
-              : '';
+            const diffRaw = Number(hrvCur) - Number(med28Hrv);
+            const diffMs = Math.round(diffRaw);
+            const pct = Number(med28Hrv) > 0 ? Math.round((diffRaw / Number(med28Hrv)) * 100) : null;
+            const pctStr = pct !== null ? ` (${pct > 0 ? '+' : (pct < 0 ? '−' : '')}${Math.abs(pct)}%)` : '';
             vs28Text = `${diffMs > 0 ? '+' : (diffMs < 0 ? '−' : '')}${Math.abs(diffMs)} ms${pctStr}`;
           }
           const pointColors = nightlyVals.map((v, idx) => {
@@ -2062,7 +2062,7 @@ function garminHub() {
             legend: '',
             stats: [
               { label: 'Corridor', value: hrvLow && hrvHigh ? `${Math.round(hrvLow)}–${Math.round(hrvHigh)} ms` : '—' },
-              { label: '7d weekly', value: t.hrv_weekly_avg ? `${Number(t.hrv_weekly_avg).toFixed(1)} ms` : '—' },
+              { label: '7d weekly', value: t.hrv_weekly_avg ? `${Number(t.hrv_weekly_avg).toFixed(1).replace(/\.0$/, '')} ms` : '—' },
               { label: '28d median', value: med28Hrv ? `${Math.round(med28Hrv)} ms` : '—' },
               { label: 'vs 28d', value: vs28Text },
             ],
@@ -2483,7 +2483,12 @@ function garminHub() {
                   font: { size: 12, weight: '600' },
                   maxTicksLimit: 4,
                   padding: 8,
-                  callback: (val) => (val >= 1000 ? `${Math.round(val / 1000)}k` : val),
+                  callback: (val) => {
+                    const n = Number(val);
+                    if (!Number.isFinite(n)) return val;
+                    if (Math.abs(n) >= 1000) return `${Math.round(n / 1000)}k`;
+                    return Math.abs(n - Math.round(n)) < 1e-6 ? String(Math.round(n)) : Number(n.toFixed(1)).toString();
+                  },
                 },
               },
             },
