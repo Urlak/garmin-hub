@@ -584,7 +584,7 @@
             </div>
             <div x-show="latestBrief() && latestBrief().summary && latestBrief().summary.likely_causes && latestBrief().summary.likely_causes.length">
               <button type="button" class="reasons-toggle-btn" :aria-expanded="reasonsOpen ? 'true' : 'false'" @click="reasonsOpen = !reasonsOpen"
-                      x-text="reasonsOpen ? 'Hide possible reasons ▲' : ('Why? · ' + (latestBrief().summary.likely_causes.length) + ' possible reasons ▾')"></button>
+                      x-text="reasonsOpen ? 'Hide possible reasons ▲' : ('Why? · ' + (latestBrief() && latestBrief().summary && latestBrief().summary.likely_causes ? latestBrief().summary.likely_causes.length : 0) + ' possible reasons ▾')"></button>
               <ul class="cause-list" style="margin-top:6px;" x-show="reasonsOpen">
                 <template x-for="cause in (latestBrief() && latestBrief().summary ? latestBrief().summary.likely_causes || [] : [])" :key="'bc-' + cause">
                   <li x-text="cause"></li>
@@ -699,7 +699,7 @@
           </div>
         </div>
         <div class="stale-note" x-show="insights.sleep_intelligence && insights.sleep_intelligence.is_stale_sleep"
-             x-text="'Showing last synced night · ' + (insights.sleep_intelligence.as_of_date || '')"></div>
+             x-text="'Showing last synced night · ' + (insights.sleep_intelligence && insights.sleep_intelligence.as_of_date || '')"></div>
         <div class="driver-strip" x-show="sleepWeakChips().length > 0">
           <div class="brief-section-label">What lowered sleep quality</div>
           <div class="chip-row">
