@@ -8,7 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/app.css?v=23" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=25" defer></script>
+  <script src="/static/app.js?v=26" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -833,7 +833,7 @@
         <div class="driver-strip" x-show="sleepSchedule7d()">
           <div class="meter-head" style="flex-wrap:wrap;gap:6px;">
             <span class="brief-section-label" style="margin:0;">7-night sleep schedule</span>
-            <span class="badge-chip" style="background:rgba(56,189,248,0.14);color:var(--primary);" x-text="sleepSchedule7d() ? sleepSchedule7d().suggestedLabel : ''"></span>
+            <span class="badge-chip" style="background:rgba(56,189,248,0.14);color:var(--primary);" :title="sleepSchedule7d() ? sleepSchedule7d().suggestedTitle : null" x-text="sleepSchedule7d() ? sleepSchedule7d().suggestedLabel : ''"></span>
           </div>
           <div class="sleep-sched-list tabular-nums">
             <template x-for="n in (sleepSchedule7d() ? sleepSchedule7d().nights : [])" :key="'ss-' + n.date_iso">

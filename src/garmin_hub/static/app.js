@@ -1187,7 +1187,8 @@ function garminHub() {
       if (!sched || !Array.isArray(sched.nights) || sched.nights.length < 3) return null;
       return {
         ...sched,
-        suggestedLabel: `Aim ${sched.suggested_bed_start_hhmm}–${sched.suggested_bed_end_hhmm}`,
+        suggestedLabel: `Bedtime ${sched.suggested_bed_start_hhmm}–${sched.suggested_bed_end_hhmm}`,
+        suggestedTitle: `Based on ${sched.median_wake_hhmm} median wake & ${this.fmtMinutesHM(sched.target_sleep_min)} sleep need`,
       };
     },
 
