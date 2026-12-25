@@ -102,7 +102,7 @@ Turn on a short, plain-English daily summary by setting these in `.env`:
 - `LLM_API_KEY` (or provider-specific `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`; not needed for `ollama`).
 - `LLM_LANGUAGE` — output language (default: `en`).
 
-When enabled, briefs run automatically after a sync once last night's sleep arrives (with a noon fallback if you didn't wear your watch overnight), and once more after a new workout finishes — at most **2 briefs per day**.
+When enabled, briefs run automatically after a sync once last night's sleep arrives (with a noon fallback if you didn't wear your watch overnight), after each new workout finishes (≥12m delay), or whenever a today's training session does not yet have a saved review — with no hard daily cap. Past training cards in **Activities** keep their saved **AI review** behind a toggle button and offer **Generate AI review** for any earlier session.
 
 ### Profile Overrides
 
