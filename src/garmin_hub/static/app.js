@@ -833,11 +833,6 @@ function garminHub() {
       return '—';
     },
 
-    zoneColor(zone) {
-      const map = { 1: 'var(--z1)', 2: 'var(--z2)', 3: 'var(--z3)', 4: 'var(--z4)', 5: 'var(--z5)' };
-      return map[zone] || 'var(--z1)';
-    },
-
     fmtEnergyDrain(val) {
       if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
       const n = Math.round(Number(val));
@@ -881,11 +876,6 @@ function garminHub() {
         return { level: 3, muted: false, label: 'Hard', sub: `${val} pts`, color: 'var(--warning)' };
       }
       return { level: 4, muted: false, label: 'Very hard', sub: `${val} pts`, color: 'var(--error)' };
-    },
-
-    fmtRelativeEffort(a) {
-      const m = this.fmtEffortMeter(a);
-      return m ? `${m.label} · ${m.sub}` : '';
     },
 
     fmtGapDistance(a) {
@@ -1235,30 +1225,6 @@ function garminHub() {
       };
     },
 
-    latestHrNadirOffset() {
-      const t = this.today || {};
-      if (t.hr_nadir_offset_pct !== null && t.hr_nadir_offset_pct !== undefined) {
-        return Number(t.hr_nadir_offset_pct);
-      }
-      const last7 = (this.snapshot.series && Array.isArray(this.snapshot.series.last_7d))
-        ? this.snapshot.series.last_7d
-        : [];
-      for (let i = last7.length - 1; i >= 0; i -= 1) {
-        const v = last7[i] && last7[i].hr_nadir_offset_pct;
-        if (v !== null && v !== undefined) return Number(v);
-      }
-      return null;
-    },
-
-    fmtHrNadirTiming() {
-      const off = this.latestHrNadirOffset();
-      if (off === null || !Number.isFinite(off)) return '';
-      const pct = Math.round(off * 100);
-      if (off < 0.45) return `Lowest HR early in sleep (${pct}%) · strong recovery`;
-      if (off <= 0.7) return `Lowest HR mid-sleep (${pct}%) · normal`;
-      return `Lowest HR late in sleep (${pct}%) · delayed wind-down`;
-    },
-
     headerSubtitle() {
       const d = this.today.date_iso;
       return d ? `Latest · ${d}` : 'Personal API';
@@ -1423,19 +1389,6 @@ function garminHub() {
     isDaytimeOnly() {
       const dc = this.insights && this.insights.data_coverage;
       return Boolean(dc && dc.wear_pattern === 'daytime_only');
-    },
-
-    vitalsSummaryNote() {
-      const hs = this.insights && this.insights.health_signals;
-      if (!hs || hs.status === 'no_data' || hs.available_count === 0) {
-        return 'No biomarkers tracked yet.';
-      }
-      const total = hs.total_count || (Array.isArray(hs.signals) ? hs.signals.length : 5);
-      const avail = hs.available_count !== undefined ? hs.available_count : total;
-      if (avail >= total) {
-        return `All ${total} biomarkers are within your 28-day baseline.`;
-      }
-      return `All ${avail} tracked biomarkers are within your 28-day baseline.`;
     },
 
     rebuildCards() {
@@ -2621,18 +2574,6 @@ function garminHub() {
       return 'background:rgba(245,185,66,0.16);color:var(--warning);';
     },
 
-    cardioHeadline() {
-      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
-      if (!zm) return '—';
-      return `${Math.round(zm.easy_pct)}% Easy · ${Math.round(zm.hard_pct)}% Hard`;
-    },
-
-    cardioSubline() {
-      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
-      if (!zm) return '';
-      return `${this.fmtMinutesHM(zm.total_min)} logged in 30 days · Target: ~80% easy / 20% hard`;
-    },
-
     fitnessAgeGap() {
       const fa = this.insights.fitness_age;
       if (!fa || fa.chronological_age === null || fa.chronological_age === undefined) return '—';
@@ -2640,15 +2581,6 @@ function garminHub() {
       if (Math.abs(diff) < 0.1) return 'Matches age';
       const abs = Math.abs(diff).toFixed(1);
       return diff < 0 ? `${abs} yr younger` : `${abs} yr older`;
-    },
-
-    fitnessAgeGapColor() {
-      const fa = this.insights.fitness_age;
-      if (!fa || fa.chronological_age === null || fa.chronological_age === undefined) return 'var(--text)';
-      const diff = fa.fitness_age - fa.chronological_age;
-      if (diff <= -0.1) return 'var(--success)';
-      if (diff >= 0.1) return 'var(--warning)';
-      return 'var(--text)';
     },
 
     fitnessAgeScale() {
@@ -2856,37 +2788,12 @@ function garminHub() {
       return { cards, onTarget };
     },
 
-    zoneMixSummary() {
-      const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
-      if (!zm) return 'No zone data in 30d';
-      return `${Math.round(zm.easy_pct)}% easy / ${Math.round(zm.hard_pct)}% hard · ${this.fmtMinutesHM(zm.total_min)}`;
-    },
-
     cardioBalanceHint() {
       const zm = this.insights.cardio_load && this.insights.cardio_load.zone_mix_30d;
       if (!zm) return '';
       if (zm.easy_pct >= 88) return 'Mostly easy — room for 1 harder session/week';
       if (zm.easy_pct >= 72) return 'Well balanced (close to 80/20 sweet spot)';
       return 'Intensity-heavy — add more easy recovery time';
-    },
-
-    cardioEffText() {
-      const ce = this.insights.cardio_load && this.insights.cardio_load.cardio_efficiency;
-      if (!ce) return '—';
-      const delta = ce.delta_pct !== null && ce.delta_pct !== undefined ? ` (${ce.delta_pct > 0 ? '+' : ''}${ce.delta_pct}%)` : '';
-      return `${ce.current_30d.toFixed(2)}${delta}`;
-    },
-
-    monotonyText() {
-      const cl = this.insights.cardio_load;
-      if (!cl || cl.monotony_7d === null || cl.monotony_7d === undefined) return '—';
-      return `${cl.monotony_7d.toFixed(2)} / ${cl.strain_7d ?? '—'}`;
-    },
-
-    stressBalanceText() {
-      const sb = this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
-      if (!sb || (sb.rest_pct === null && sb.high_pct === null)) return '—';
-      return `${sb.rest_pct !== null ? Math.round(sb.rest_pct) + '%' : '—'} / ${sb.high_pct !== null ? Math.round(sb.high_pct) + '%' : '—'}`;
     },
 
     latestBrief() {
@@ -3147,14 +3054,6 @@ function garminHub() {
       return `${ce.delta_pct > 0 ? '+' : ''}${ce.delta_pct}% steady`;
     },
 
-    loadVarietyLabel() {
-      const m = this.insights.cardio_load && this.insights.cardio_load.monotony_7d;
-      if (m === null || m === undefined) return '—';
-      if (m < 1.5) return 'Good';
-      if (m <= 2.0) return 'Moderate';
-      return 'Monotonous';
-    },
-
     highStressLabel() {
       const sb = this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
       if (!sb || sb.high_pct === null || sb.high_pct === undefined) return '—';
@@ -3165,28 +3064,6 @@ function garminHub() {
       const sb = this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
       if (!sb || sb.rest_pct === null || sb.rest_pct === undefined) return '';
       return `Rest: ${Math.round(sb.rest_pct)}% of day`;
-    },
-
-    weeklyOrStreakTitle() {
-      const st = this.insights.cardio_load && this.insights.cardio_load.streaks;
-      return st && st.step_goal_days >= 1 ? 'Step streak' : 'Weekly active';
-    },
-
-    weeklyActiveOrStreakLabel() {
-      const cl = this.insights.cardio_load;
-      if (!cl) return '—';
-      if (cl.streaks && cl.streaks.step_goal_days >= 1) {
-        return `${cl.streaks.step_goal_days}d in a row`;
-      }
-      const wi = cl.weekly_intensity;
-      if (!wi || wi.minutes === null || wi.minutes === undefined) return '—';
-      return `${this.fmtMinutesHM(wi.minutes)} / ${this.fmtMinutesHM(wi.goal_min)}`;
-    },
-
-    streakText() {
-      const st = this.insights.cardio_load && this.insights.cardio_load.streaks;
-      if (!st) return '—';
-      return `${st.step_goal_days}d steps`;
     },
 
     briefBadgeStyle(brief) {
@@ -3250,10 +3127,5 @@ function garminHub() {
       return `${avgHr ? Math.round(avgHr) : '—'}/${maxHr ? Math.round(maxHr) : '—'}`;
     },
 
-    fmtSigned(val) {
-      if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
-      const n = Math.round(Number(val));
-      return n > 0 ? `+${n}` : `${n}`;
-    },
   };
 }

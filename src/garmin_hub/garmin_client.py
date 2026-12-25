@@ -126,6 +126,10 @@ class GarminClientWrapper:
         client = self._ensure_client()
         return self._call(client.get_heart_rate_zones)
 
+    def get_user_profile_settings(self) -> Any:
+        client = self._ensure_client()
+        return self._call(client.get_user_profile_settings)
+
     def search_activities(
         self,
         *,

@@ -105,12 +105,6 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.container {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 0 12px;
-}
-
 /* Sticky Header */
 .app-header {
   position: sticky;
@@ -399,21 +393,6 @@ button {
 }
 
 /* Ring Strip */
-.ring-strip-wrap {
-  position: relative;
-}
-
-.ring-strip-wrap::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 4px;
-  width: 24px;
-  pointer-events: none;
-  background: linear-gradient(to right, transparent, var(--bg));
-}
-
 .ring-strip {
   display: flex;
   gap: 8px;
@@ -686,11 +665,6 @@ button {
   box-shadow: 0 0 0 1px var(--primary);
 }
 
-.trend-card.tile-warn,
-.trend-card.tile-alert {
-  border-color: var(--border);
-}
-
 .tile-top-row {
   display: flex;
   align-items: center;
@@ -821,12 +795,6 @@ button {
   display: block;
 }
 
-.trend-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
 /* Brief callouts */
 .brief-section-label {
   font-size: 12px;
@@ -834,26 +802,6 @@ button {
   letter-spacing: 0.01em;
   color: var(--text-muted);
   margin-bottom: 3px;
-}
-
-.brief-facts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.brief-fact-card {
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg);
-}
-
-.brief-fact-val {
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--text);
 }
 
 .reasons-toggle-btn {
@@ -1008,16 +956,6 @@ button {
   gap: 10px;
 }
 
-.cardio-summary-box {
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .signal-card-row {
   display: flex;
   flex-direction: column;
@@ -1135,35 +1073,6 @@ button {
   color: var(--warning);
 }
 
-.brief-details {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
-.brief-meta-row {
-  font-size: 11.5px;
-  opacity: 0.85;
-}
-
-.detail-toggle-btn {
-  padding: 3px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.detail-toggle-btn:hover {
-  border-color: var(--text-dim);
-  color: var(--text);
-}
-
 .history-row {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -1211,34 +1120,6 @@ button {
   margin: 0;
   font-size: 14.5px;
   font-weight: 700;
-}
-
-.signal-list,
-.lever-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.signal-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg);
-}
-
-.signal-row.is-flagged {
-  border-color: var(--warning);
-  background: rgba(245, 185, 66, 0.08);
-}
-
-.signal-right {
-  text-align: right;
-  flex-shrink: 0;
 }
 
 .link-btn {
@@ -1416,27 +1297,12 @@ button {
   gap: 4px 10px;
 }
 
-.zone-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .zone-bar {
   height: 7px;
   border-radius: 999px;
   overflow: hidden;
   display: flex;
   background: var(--border);
-}
-
-.zone-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
 }
 
 .activity-details {
@@ -1513,10 +1379,6 @@ button {
 
   .app-main {
     padding: 18px 20px 40px;
-  }
-
-  .ring-strip-wrap::after {
-    display: none;
   }
 
   .ring-strip {

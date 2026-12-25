@@ -718,6 +718,7 @@ class TestDbAndCollector(unittest.TestCase):
 
         inner.get_daily_steps = flaky_steps  # type: ignore[method-assign]
         inner.get_daily_vo2_max = throttled_vo2  # type: ignore[method-assign]
+        inner.get_user_profile_settings = lambda: {"userData": {"height": 178.0}}  # type: ignore[attr-defined]
 
         wrapper = GarminClientWrapper(
             "fake-key",
@@ -731,9 +732,11 @@ class TestDbAndCollector(unittest.TestCase):
         with wrapper as client:
             steps = client.get_daily_steps("2026-12-20", "2026-12-21")
             vo2 = client.get_daily_vo2_max("2026-12-01", "2026-12-21")
+            profile = client.get_user_profile_settings()
 
         self.assertEqual(steps, [{"calendarDate": "2026-12-21", "totalSteps": 1000}])
         self.assertEqual(vo2, [])
+        self.assertEqual(profile, {"userData": {"height": 178.0}})
         self.assertEqual(auth.refresh_calls, 1)
         self.assertEqual(inner.tokens_seen, ["tok-1"])
         self.assertEqual(sleeps, [0.5, 1.0])
