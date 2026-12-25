@@ -20,6 +20,7 @@ from garmin_hub.analytics import (
     compute_cardio_and_load,
     compute_daily_load_target,
     compute_daily_pmc_series,
+    compute_daily_status,
     compute_data_coverage,
     compute_daily_weight_ema_series,
     compute_health_signals,
@@ -1291,6 +1292,109 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertIn("Longest walk", prs["pr_badges_by_activity"]["w2"])
         self.assertIn("Fastest pace (5K+)", prs["pr_badges_by_activity"]["r2"])
         self.assertIn("Biggest climb", prs["pr_badges_by_activity"]["f2"])
+
+    def test_compute_daily_status_all_enums_and_daytime_only(self) -> None:
+        today = dt.date(2026, 12, 25)
+
+        # Empty DB -> Moderate fallback (never falsely Push)
+        empty_res = compute_daily_status([], {}, {}, {"status": "no_data"}, {}, {}, today=today)
+        self.assertEqual(empty_res["status"], "Moderate")
+
+        # Rest: alert vitals or high ACWR or very low sleep score
+        rest_acwr = compute_daily_status(
+            [{"date_iso": today.isoformat(), "sleep_score": 76, "stress_avg": 25}],
+            {"ratio": 1.62},
+            {"sleep_debt_7d_min": 0},
+            {"status": "ok"},
+            {"unavailable_domains": []},
+            {"hrv_delta_pct": 0.0},
+            today=today,
+        )
+        self.assertEqual(rest_acwr["status"], "Rest")
+        self.assertEqual(rest_acwr["badge_tone"], "red")
+
+        rest_debt = compute_daily_status(
+            [{"date_iso": today.isoformat(), "sleep_score": 60, "hrv_status": "BALANCED", "stress_avg": 30}],
+            {"ratio": 0.9},
+            {"sleep_debt_7d_min": -600},
+            {"status": "ok"},
+            {"unavailable_domains": []},
+            {"hrv_delta_pct": -2.0},
+            today=today,
+        )
+        self.assertEqual(rest_debt["status"], "Rest")
+
+        # Take it easy: moderate sleep debt or watch vital or elevated stress
+        easy = compute_daily_status(
+            [{"date_iso": today.isoformat(), "sleep_score": 75, "hrv_status": "BALANCED", "stress_avg": 28}],
+            {"ratio": 0.72},
+            {"sleep_debt_7d_min": -320},
+            {"status": "ok"},
+            {"unavailable_domains": []},
+            {"hrv_delta_pct": 0.0},
+            today=today,
+        )
+        self.assertEqual(easy["status"], "Take it easy")
+        self.assertEqual(easy["badge_tone"], "yellow")
+
+        # Push: clean recovery markers
+        push = compute_daily_status(
+            [{"date_iso": today.isoformat(), "sleep_score": 86, "hrv_status": "BALANCED", "stress_avg": 22}],
+            {"ratio": 1.02},
+            {"sleep_debt_7d_min": 20},
+            {"status": "ok"},
+            {"unavailable_domains": []},
+            {"hrv_delta_pct": 4.0},
+            today=today,
+        )
+        self.assertEqual(push["status"], "Push")
+        self.assertEqual(push["badge_tone"], "green")
+
+        # Moderate: mixed signals not triggering Take it easy or Push
+        mod = compute_daily_status(
+            [{"date_iso": today.isoformat(), "sleep_score": 74, "hrv_status": "BALANCED", "stress_avg": 32}],
+            {"ratio": 1.20},
+            {"sleep_debt_7d_min": -140},
+            {"status": "ok"},
+            {"unavailable_domains": []},
+            {"hrv_delta_pct": -4.0},
+            today=today,
+        )
+        self.assertEqual(mod["status"], "Moderate")
+        self.assertEqual(mod["badge_tone"], "blue")
+
+        # Daytime-only wear ignores unavailable sleep/hrv domains
+        daytime = compute_daily_status(
+            [{"date_iso": today.isoformat(), "sleep_score": 30, "hrv_status": "POOR", "stress_avg": 24}],
+            {"ratio": 1.0},
+            {"sleep_debt_7d_min": -900},
+            {"status": "ok"},
+            {"unavailable_domains": ["sleep", "hrv"]},
+            {"hrv_delta_pct": -40.0},
+            today=today,
+        )
+        self.assertEqual(daytime["status"], "Push")
+        self.assertIsNone(daytime["inputs"]["sleep_score"])
+        self.assertIsNone(daytime["inputs"]["sleep_debt_7d_min"])
+        self.assertIsNone(daytime["inputs"]["hrv_status"])
+
+        # Snapshot wires today.daily_status
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                upsert_daily_metric(
+                    conn,
+                    today.isoformat(),
+                    {"sleep_score": 84, "hrv_status": "BALANCED", "stress_avg": 24, "steps": 6000},
+                    "2026-12-25T12:00:00Z",
+                )
+                conn.commit()
+                snap = build_snapshot(conn, today=today)
+            finally:
+                conn.close()
+        self.assertIn("daily_status", snap["today"])
+        self.assertIn(snap["today"]["daily_status"]["status"], ("Rest", "Take it easy", "Moderate", "Push"))
 
 
 if __name__ == "__main__":

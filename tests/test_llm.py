@@ -615,6 +615,89 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertIn("max_load", ctx["today"]["today_load_target"])
         self.assertNotIn("PRIVATE ROUTE NAME", json.dumps(ctx))
 
+    def test_time_of_day_remaining_budget_and_prompt_status_invariant(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                set_sync_state(conn, USER_TZ_OFFSET_KEY, "-300", "2026-12-22T12:00:00Z")
+                # Remove today's activity so actual_load = 0, keep prior days so load_target exists
+                conn.execute("DELETE FROM activities WHERE date_iso = ?", (today.isoformat(),))
+                for idx, offset in enumerate((1, 3, 5)):
+                    d_iso = (today - dt.timedelta(days=offset)).isoformat()
+                    conn.execute(
+                        """
+                        INSERT INTO activities (
+                            activity_id, date_iso, activity_type, name, duration_s,
+                            distance_m, training_load, raw_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (f"tod-{idx}", d_iso, "walking", "PRIVATE WALK", 2400.0, 4000.0, 40.0, "{}", "2026-12-22T00:00:00Z"),
+                    )
+                conn.commit()
+                # 11:00 local (-05:00) = 16:00 UTC -> before evening
+                morning_ctx = build_analysis_context(
+                    conn,
+                    window_days=14,
+                    today=today,
+                    now=dt.datetime(2026, 12, 22, 16, 0, tzinfo=dt.UTC),
+                )
+                # 19:30 local (-05:00) = 00:30 UTC next day -> evening
+                evening_ctx = build_analysis_context(
+                    conn,
+                    window_days=14,
+                    today=today,
+                    now=dt.datetime(2026, 12, 23, 0, 30, tzinfo=dt.UTC),
+                )
+            finally:
+                conn.close()
+
+        self.assertTrue(morning_ctx["time_of_day"]["is_before_evening"])
+        self.assertEqual(morning_ctx["time_of_day"]["period"], "morning")
+        self.assertEqual(morning_ctx["today"]["today_load_target"]["status"], "remaining_budget")
+        self.assertIn("remaining_min", morning_ctx["today"]["today_load_target"])
+        self.assertIn("daily_status", morning_ctx["today"])
+
+        self.assertFalse(evening_ctx["time_of_day"]["is_before_evening"])
+        self.assertEqual(evening_ctx["time_of_day"]["period"], "evening")
+        self.assertEqual(evening_ctx["today"]["today_load_target"]["status"], "under")
+
+        sys_prompt, _ = build_prompts(morning_ctx, language="en")
+        locked = morning_ctx["today"]["daily_status"]["status"]
+        self.assertIn(f'"{locked}"', sys_prompt)
+        self.assertIn("remaining_budget", sys_prompt)
+        self.assertIn("insights_drivers", sys_prompt)
+
+    def test_parse_brief_json_v2_locks_status_trims_and_caps(self) -> None:
+        raw_v2 = json.dumps(
+            {
+                "status": "Push",  # conflicts with expected_status="Take it easy"
+                "headline": "Take a calm recovery walk today and protect tonight's sleep window carefully",
+                "rationale": "Sleep debt outweighs low recent training load, so easy movement beats pushing.",
+                "actions": [
+                    "Walk 30-40 min easy to cover both steps and movement goal",
+                    "Wind down 30 min earlier tonight for extra sleep",
+                    "Extra third action must be dropped",
+                ],
+                "insights_drivers": [
+                    {"metric": "sleep_debt", "title": "Accumulated debt", "cause": "Short nights stacked up.", "detail": "696 min short"},
+                    {"metric": "acwr", "title": "Low load", "cause": "Lighter week than baseline.", "detail": ""},
+                    {"metric": "stress", "title": "Mild stress", "cause": "Afternoon spikes.", "detail": ""},
+                    {"metric": "extra", "title": "Dropped", "cause": "Should be capped.", "detail": ""},
+                ],
+            }
+        )
+        parsed = parse_brief_json(raw_v2, expected_status="Take it easy")
+        self.assertEqual(parsed["schema_version"], 2)
+        self.assertEqual(parsed["status"], "Take it easy")
+        self.assertEqual(parsed["status_badge"], "yellow")
+        self.assertLessEqual(len(parsed["headline"]), 70)
+        self.assertEqual(len(parsed["actions"]), 2)
+        self.assertEqual(parsed["recommendation"], parsed["actions"])
+        self.assertEqual(len(parsed["insights_drivers"]), 3)
+        self.assertIn("11h 36m", parsed["insights_drivers"][0]["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

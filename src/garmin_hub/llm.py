@@ -18,11 +18,13 @@ from urllib.parse import urlparse
 import httpx
 
 from garmin_hub.analytics import (
+    DAILY_STATUS_VALUES,
     classify_vo2_max,
     compute_active_minutes,
     compute_acwr,
     compute_baselines,
     compute_daily_load_target,
+    compute_daily_status,
     compute_readiness,
     compute_weight_analytics,
     enrich_activity,
@@ -30,7 +32,7 @@ from garmin_hub.analytics import (
     has_core_daily_metrics,
     select_latest_vo2_max,
 )
-from garmin_hub.db import insert_llm_run, user_today
+from garmin_hub.db import insert_llm_run, user_now, user_today
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, build_insights_bundle
 
 SUPPORTED_PROVIDERS = (
@@ -99,6 +101,13 @@ _DAILY_CONTEXT_FIELDS = (
 )
 
 _VALID_BADGES = frozenset({"green", "yellow", "red"})
+_STATUS_TO_BADGE: dict[str, str] = {
+    "Rest": "red",
+    "Take it easy": "yellow",
+    "Moderate": "green",
+    "Push": "green",
+}
+_STATUS_LOOKUP: dict[str, str] = {s.lower(): s for s in DAILY_STATUS_VALUES}
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL | re.IGNORECASE)
 _LARGE_MINUTES_RE = re.compile(
     r"(?<![A-Za-z0-9/])([+-−]?)\s*(\d{3,4})\s*(?:min(?:utes?|s)?)\b(?!\s*(?:/\s*(?:wk|week|d|day)|per\s+(?:wk|week|day)))",
@@ -256,13 +265,30 @@ def build_analysis_context(
     *,
     window_days: int = 14,
     today: dt.date | None = None,
+    now: dt.datetime | None = None,
     user_gender: str | None = None,
     user_birth_year: int | None = None,
     user_height_cm: float | None = None,
 ) -> dict[str, Any]:
     """Build compact, PII-free numeric context from local SQLite (no activity names or GPS)."""
     bounded_window = max(1, min(90, int(window_days)))
-    target_today = today if today is not None else user_today(conn)
+    local_now = user_now(conn, now=now)
+    local_hour = local_now.hour
+    is_before_evening = local_hour < 18
+    if local_hour < 12:
+        period = "morning"
+    elif local_hour < 15:
+        period = "midday"
+    elif local_hour < 18:
+        period = "afternoon"
+    else:
+        period = "evening"
+    time_of_day = {
+        "local_hour": local_hour,
+        "period": period,
+        "is_before_evening": is_before_evening,
+    }
+    target_today = today if today is not None else local_now.date()
     baseline_start = (target_today - dt.timedelta(days=max(bounded_window, 90) - 1)).isoformat()
     window_start = (target_today - dt.timedelta(days=bounded_window - 1)).isoformat()
     acwr_load_start = (target_today - dt.timedelta(days=max(bounded_window, 90) + 60)).isoformat()
@@ -354,10 +380,33 @@ def build_analysis_context(
         )
     load_target = compute_daily_load_target(daily_dicts, load_dicts, readiness, pmc, today=target_today)
     if load_target is not None:
-        today_ctx["today_load_target"] = _compact_dict(
+        lt_ctx = _compact_dict(
             load_target,
             ("min_load", "max_load", "actual_load", "status", "band_label", "days_on_target_7d", "tracked_days_7d"),
         )
+        if is_before_evening and load_target.get("status") == "under":
+            actual_val = int(load_target.get("actual_load") or 0)
+            min_val = int(load_target.get("min_load") or 0)
+            max_val = int(load_target.get("max_load") or 0)
+            lt_ctx["status"] = "remaining_budget"
+            lt_ctx["remaining_min"] = max(0, min_val - actual_val)
+            lt_ctx["remaining_max"] = max(0, max_val - actual_val)
+            lt_ctx["note"] = "day in progress — 0 or partial load is remaining daily budget, not an anomaly"
+        today_ctx["today_load_target"] = lt_ctx
+    daily_status = compute_daily_status(
+        daily_dicts,
+        acwr,
+        insights["sleep_intelligence"],
+        insights["health_signals"],
+        insights["data_coverage"],
+        baselines,
+        today=target_today,
+    )
+    today_ctx["daily_status"] = {
+        "status": daily_status["status"],
+        "badge_tone": daily_status["badge_tone"],
+        "reasons": daily_status["reasons"],
+    }
     if weight:
         today_ctx["weight"] = _compact_dict(
             weight,
@@ -531,6 +580,7 @@ def build_analysis_context(
 
     ctx: dict[str, Any] = {
         "as_of_date": target_today.isoformat(),
+        "time_of_day": time_of_day,
         "window_days": bounded_window,
         "today": today_ctx,
         "baselines": baselines_ctx,
@@ -544,35 +594,87 @@ def build_analysis_context(
     return ctx
 
 
+def _trim_headline(text: str, max_len: int = 70) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    cutoff = cleaned[: max_len - 1]
+    if " " in cutoff:
+        cutoff = cutoff.rsplit(" ", 1)[0]
+    return cutoff.rstrip(" ,;:—-") + "…"
+
+
 def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[str, str]:
-    """Return compact (system_prompt, user_prompt) requesting plain-English structured JSON."""
+    """Return compact (system_prompt, user_prompt) requesting strict schema v2 JSON."""
     lang_label = language.strip().lower() or "en"
+    raw_locked = ((context.get("today") or {}).get("daily_status") or {}).get("status")
+    locked_status = _STATUS_LOOKUP.get(str(raw_locked or "").strip().lower(), "Moderate")
     system_prompt = (
-        "You are a clear, practical personal recovery coach explaining Garmin health data to an everyday person. "
+        "You are a concise, practical personal recovery coach explaining Garmin health data to an everyday person. "
         "Analyze ONLY the summary provided; never invent missing metrics and never give medical diagnoses. "
-        "Use plain language without unexplained acronyms (e.g., say 'heart rate variability (HRV)' or 'resting heart rate' the first time). "
-        "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), "
-        "like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
-        "DATA COVERAGE RULE: If insights.data_coverage.unavailable_domains lists metrics (e.g., sleep, hrv, spo2), the user intentionally does not track them (e.g., does not wear the watch overnight). Never treat their absence as an anomaly, never advise wearing the watch to sleep, and base your brief strictly on the available daytime and activity metrics. "
-        "STYLE RULE: Be ultra-concise and scannable — no filler paragraphs and no generic sleep-hygiene lectures (do NOT mention 'cool dark room', 'caffeine', or 'late meal' in the action list). "
-        "NEVER list normal in-range metrics (such as balanced HRV) or incomplete morning step counts inside whats_off. "
-        "Each bullet in whats_off must include the concrete number and baseline; each bullet in recommendation must be a single short action line prefixed with a short topic (e.g. 'Load:', 'Tonight:', 'Watch:'). "
+        f"STATUS INVARIANT: Today's daily status is pre-computed deterministically by the backend as \"{locked_status}\". "
+        f"You MUST return \"status\": \"{locked_status}\" verbatim. NEVER write a headline, rationale, or action that contradicts \"{locked_status}\" "
+        "(for example, never suggest pushing hard when status is \"Take it easy\" or \"Rest\"). "
+        "TIME-OF-DAY RULE: When time_of_day.is_before_evening is true, current-day actual_load = 0 or status \"remaining_budget\" and low intraday steps are remaining daily budget, NEVER an anomaly or warning. "
+        "NO RAW-NUMBER RECITATION: The UI already shows micro-visuals for load ratio (ACWR), 7-day steps vs 28-day median, and sleep debt/score. "
+        "In rationale, write 1-2 short sentences explaining the trade-off/context (e.g., why low load plus accumulated sleep debt calls for easy movement rather than pushing). "
+        "Do NOT recite tabular stats (like '26.8 vs 46.2' or '7-day avg vs 28-day median') in rationale. "
+        "CONSOLIDATED ACTIONS (MAX 2): Return at most 2 concise action bullets in actions — merge overlapping movement goals (training load + step count) into ONE daytime movement action, plus ONE recovery/sleep action. "
+        "Avoid generic sleep-hygiene clichés (do NOT mention 'cool dark room', 'caffeine', or 'late meal'). "
+        "INSIGHTS DRIVERS (1-3 items): Populate insights_drivers with structured root causes or multi-day correlations (used only on the Insights tab, not on Today). "
+        "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
+        "DATA COVERAGE RULE: If insights.data_coverage.unavailable_domains lists metrics (e.g., sleep, hrv, spo2), the user intentionally does not track them. Never treat their absence as an anomaly, never advise wearing the watch to sleep, and base your brief strictly on available metrics. "
+        "Use plain language without unexplained acronyms (e.g., spell out 'heart rate variability (HRV)' the first time). "
         f"Write all user-facing strings in language '{lang_label}'. "
         "Return ONLY valid JSON with this exact schema:\n"
-        '{"headline": "short <= 80 char plain-English takeaway", '
-        '"status_badge": "green|yellow|red", '
-        '"whats_off": ["2-3 short bullets of real deviations with number + baseline, or empty array if all normal"], '
-        '"likely_causes": ["up to 3 short everyday non-medical possible causes, or empty array if all normal"], '
-        '"recommendation": ["2-3 short one-line action bullets prefixed like Load:/Tonight:/Watch:"], '
-        '"deviations": [], '
-        '"watch_outs": ["up to 2 short cautions in human units, or empty array"]}'
+        '{"status": "' + locked_status + '", '
+        '"headline": "max 70 chars, strictly aligned with status", '
+        '"rationale": "1-2 short sentences on trade-off/context, no raw stats dump", '
+        '"actions": ["1 consolidated movement action (load + steps combined)", "1 recovery/sleep action"], '
+        '"insights_drivers": [{"metric": "sleep_debt|acwr|hrv|stress|vitals|steps|load", "title": "short <= 40 chars", "cause": "1 concise sentence explaining why/correlation", "detail": "optional short context"}]}'
     )
     user_prompt = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     return system_prompt, user_prompt
 
 
-def parse_brief_json(raw_text: str) -> dict[str, Any]:
-    """Parse and validate structured LLM brief JSON, stripping optional markdown fences."""
+def _parse_insights_drivers(raw_drivers: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_drivers, list):
+        return []
+    allowed_metrics = {"sleep_debt", "acwr", "hrv", "stress", "vitals", "steps", "load", "sleep", "general"}
+    out: list[dict[str, str]] = []
+    for item in raw_drivers:
+        if len(out) >= 3:
+            break
+        if isinstance(item, Mapping):
+            raw_metric = str(item.get("metric") or "general").strip().lower()
+            metric = raw_metric if raw_metric in allowed_metrics else "general"
+            title = _humanize_large_sleep_minutes(str(item.get("title") or "").strip())[:48]
+            cause = _humanize_large_sleep_minutes(str(item.get("cause") or "").strip())
+            detail = _humanize_large_sleep_minutes(str(item.get("detail") or "").strip())
+            if not title and not cause:
+                continue
+            out.append(
+                {
+                    "metric": metric,
+                    "title": title or metric.replace("_", " ").capitalize(),
+                    "cause": cause,
+                    "detail": detail,
+                }
+            )
+        elif isinstance(item, str) and item.strip():
+            out.append(
+                {
+                    "metric": "general",
+                    "title": "Driver",
+                    "cause": _humanize_large_sleep_minutes(item.strip()),
+                    "detail": "",
+                }
+            )
+    return out
+
+
+def parse_brief_json(raw_text: str, *, expected_status: str | None = None) -> dict[str, Any]:
+    """Parse and validate LLM brief JSON (schema v2 or legacy v1), stripping optional markdown fences."""
     cleaned = raw_text.strip()
     fence_match = _CODE_FENCE_RE.match(cleaned)
     if fence_match:
@@ -585,6 +687,64 @@ def parse_brief_json(raw_text: str) -> dict[str, Any]:
 
     if not isinstance(parsed, dict):
         raise ValueError("LLM brief JSON must be an object")
+
+    norm_expected = (
+        _STATUS_LOOKUP.get(expected_status.strip().lower())
+        if isinstance(expected_status, str) and expected_status.strip()
+        else None
+    )
+    is_v2 = (
+        parsed.get("schema_version") == 2
+        or "actions" in parsed
+        or "rationale" in parsed
+        or "insights_drivers" in parsed
+        or norm_expected is not None
+    )
+
+    if is_v2:
+        raw_headline = _humanize_large_sleep_minutes(str(parsed.get("headline") or "").strip())
+        headline = _trim_headline(raw_headline, 70)
+        if not headline:
+            raise ValueError("LLM brief JSON missing non-empty 'headline'")
+
+        raw_actions = parsed.get("actions")
+        if raw_actions is None:
+            raw_actions = parsed.get("recommendation")
+        if isinstance(raw_actions, list):
+            actions = [
+                _humanize_large_sleep_minutes(str(item).strip())
+                for item in raw_actions
+                if str(item).strip()
+            ][:2]
+        elif isinstance(raw_actions, str) and raw_actions.strip():
+            actions = [_humanize_large_sleep_minutes(raw_actions.strip())]
+        else:
+            actions = []
+        if not actions:
+            raise ValueError("LLM brief JSON missing non-empty 'actions'")
+
+        if norm_expected is not None:
+            status = norm_expected
+        else:
+            raw_status = str(parsed.get("status") or "").strip().lower()
+            status = _STATUS_LOOKUP.get(raw_status, "Moderate")
+        status_badge = _STATUS_TO_BADGE.get(status, "green")
+
+        rationale = _humanize_large_sleep_minutes(str(parsed.get("rationale") or "").strip())
+        insights_drivers = _parse_insights_drivers(parsed.get("insights_drivers"))
+        if not insights_drivers and isinstance(parsed.get("likely_causes"), list):
+            insights_drivers = _parse_insights_drivers(parsed.get("likely_causes"))
+
+        return {
+            "schema_version": 2,
+            "status": status,
+            "status_badge": status_badge,
+            "headline": headline,
+            "rationale": rationale,
+            "actions": actions,
+            "insights_drivers": insights_drivers,
+            "recommendation": actions,
+        }
 
     headline = _humanize_large_sleep_minutes(str(parsed.get("headline") or "").strip())
     raw_rec = parsed.get("recommendation")
@@ -693,6 +853,7 @@ def call_llm(
     user_prompt: str,
     api_key: str = "",
     base_url: str = "",
+    expected_status: str | None = None,
     env: Mapping[str, str] | None = None,
     client: httpx.Client | None = None,
     timeout_s: float = 60.0,
@@ -794,7 +955,7 @@ def call_llm(
             if owns_client:
                 http.close()
 
-        summary = parse_brief_json(raw_text)
+        summary = parse_brief_json(raw_text, expected_status=expected_status)
         latency_ms = int(round((time.monotonic() - started) * 1000))
         cost_usd = estimate_cost_usd(norm_model, input_tokens, output_tokens, provider_cost=provider_cost)
         return LlmRunResult(
@@ -891,6 +1052,7 @@ def run_daily_brief(
         user_height_cm=user_height_cm,
     )
     system_prompt, user_prompt = build_prompts(context, language=language)
+    expected_status = ((context.get("today") or {}).get("daily_status") or {}).get("status")
     result = call_llm(
         provider=provider,
         model=model,
@@ -898,6 +1060,7 @@ def run_daily_brief(
         user_prompt=user_prompt,
         api_key=api_key,
         base_url=base_url,
+        expected_status=expected_status,
         env=env,
         client=client,
     )
@@ -934,6 +1097,7 @@ def compare_models(
     """Run the identical compact prompt across multiple candidate models for cost/quality comparison."""
     context = build_analysis_context(conn, window_days=window_days, today=today)
     system_prompt, user_prompt = build_prompts(context, language=language)
+    expected_status = ((context.get("today") or {}).get("daily_status") or {}).get("status")
     results: list[LlmRunResult] = []
     for raw_spec in specs:
         cleaned = raw_spec.strip()
@@ -947,6 +1111,7 @@ def compare_models(
             user_prompt=user_prompt,
             api_key=api_key,
             base_url=base_url if provider == default_provider.strip().lower() else "",
+            expected_status=expected_status,
             env=env,
             client=client,
         )
@@ -970,7 +1135,7 @@ def format_comparison_table(results: Sequence[LlmRunResult]) -> str:
         cost = f"{res.cost_usd:.5f}" if res.cost_usd is not None else "—"
         latency = f"{res.latency_ms}ms"
         if res.status == "ok" and res.summary:
-            badge = res.summary.get("status_badge", "")
+            badge = res.summary.get("status") or res.summary.get("status_badge", "")
             headline = str(res.summary.get("headline", ""))[:46]
             detail = f"[{badge}] {headline}"
         else:

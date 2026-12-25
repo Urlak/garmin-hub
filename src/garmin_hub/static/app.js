@@ -310,6 +310,7 @@ function garminHub() {
     ranges: ['7d', '30d', '90d'],
     loadChartMode: 'form',
     aiExpanded: false,
+    briefNumbersOpen: false,
     signalsExpanded: false,
     spotlightHelpOpen: false,
     insightHelpOpen: false,
@@ -502,6 +503,40 @@ function garminHub() {
         this.$nextTick(() => requestAnimationFrame(() => this.drawSpotlight(false)));
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+
+    _metricToInsightSection(metric) {
+      const m = String(metric || '').trim().toLowerCase();
+      if (m === 'sleep' || m === 'sleep_debt') return this.isDomainAvailable('sleep') ? 'sleep' : 'vitals';
+      if (m === 'vitals' || m === 'hrv' || m === 'stress') return 'vitals';
+      if (m === 'acwr' || m === 'load' || m === 'steps') return 'cardio';
+      if (m === 'fitness' || m === 'vo2' || m === 'weight') return 'fitness';
+      return this._pickInitialInsightSection();
+    },
+
+    async openInsightsFocused() {
+      const drivers = this.insightsDrivers();
+      const targetSection = drivers.length > 0
+        ? this._metricToInsightSection(drivers[0].metric)
+        : this._pickInitialInsightSection();
+      this.tab = 'insights';
+      this.insightSection = targetSection;
+      this.insightHelpOpen = false;
+      if (this.briefs.length === 0) {
+        await this.loadBriefs();
+      }
+      this.$nextTick(() => {
+        const el = document.getElementById('insights-drivers');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    },
+
+    focusDriverSection(metric) {
+      this.setInsightSection(this._metricToInsightSection(metric));
+      this.$nextTick(() => {
+        const el = document.getElementById('insights-detail-anchor');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
     },
 
     async selectMetric(id, scrollToChart) {
@@ -1576,7 +1611,25 @@ function garminHub() {
         : recovery.filter((item) => item.id !== 'sleep');
 
       const flGoal = t.floors_goal || 10;
-      this.activityBars = [
+      const bars = [];
+      const ltToday = t.load_target;
+      if (ltToday && ltToday.max_load !== null && ltToday.max_load !== undefined && Number(ltToday.max_load) > 0) {
+        const lMin = Math.max(0, Number(ltToday.min_load) || 0);
+        const lMax = Math.max(lMin, Number(ltToday.max_load) || 0);
+        const lAct = Math.max(0, Number(ltToday.actual_load) || 0);
+        const lColor = ltToday.status === 'on_target'
+          ? 'var(--success)'
+          : (ltToday.status === 'over' ? 'var(--warning)' : 'var(--c-load)');
+        bars.push({
+          id: 'load',
+          label: 'Load',
+          valueText: String(Math.round(lAct)),
+          goalText: `${Math.round(lMin)}–${Math.round(lMax)}`,
+          pct: Math.max(0, Math.min(100, lMax > 0 ? Math.round((lAct / lMax) * 100) : 0)),
+          color: lColor,
+        });
+      }
+      bars.push(
         {
           id: 'steps',
           label: 'Steps',
@@ -1601,7 +1654,8 @@ function garminHub() {
           pct: Math.max(0, Math.min(100, floors !== null && floors !== undefined ? Math.round((floors / flGoal) * 100) : 0)),
           color: 'var(--c-floors)',
         },
-      ];
+      );
+      this.activityBars = bars;
       this.dailyRings = [...this.recoveryCards];
 
       const w = t.weight;
@@ -2538,12 +2592,129 @@ function garminHub() {
       this.openSignalHelp = { ...this.openSignalHelp, [key]: !this.openSignalHelp[key] };
     },
 
+    _statusToTone(status) {
+      const s = String(status || '').trim().toLowerCase();
+      if (s === 'rest' || s === 'red') return 'red';
+      if (s === 'take it easy' || s === 'yellow') return 'yellow';
+      if (s === 'push') return 'green';
+      if (s === 'moderate') return 'blue';
+      if (s === 'green') return 'green';
+      return 'blue';
+    },
+
+    _statusFromBadge(badge) {
+      const b = String(badge || '').trim().toLowerCase();
+      if (b === 'red') return 'Rest';
+      if (b === 'yellow') return 'Take it easy';
+      if (b === 'green') return 'Moderate';
+      return null;
+    },
+
+    normalizeBrief(rawBrief) {
+      const b = rawBrief && typeof rawBrief === 'object' ? rawBrief : null;
+      const ds = (this.today && this.today.daily_status) || null;
+      const liveStatus = ds && ds.status ? ds.status : null;
+      const isV2 = Boolean(b && (b.schema_version === 2 || Array.isArray(b.actions) || (typeof b.rationale === 'string' && b.rationale.trim())));
+      const briefDate = b && b.created_at ? this._localDateKey(b.created_at) : '';
+      const todayKey = (this.today && this.today.date_iso) ? String(this.today.date_iso) : this._localDateKey(new Date().toISOString());
+      const isTodayBrief = Boolean(briefDate && briefDate === todayKey);
+
+      let status = liveStatus;
+      if (isV2 && b.status && (!liveStatus || isTodayBrief)) {
+        status = b.status;
+      } else if (!status && b) {
+        status = b.status || this._statusFromBadge(b.status_badge) || 'Moderate';
+      }
+      if (!status) status = 'Moderate';
+
+      const statusTone = this._statusToTone(status);
+      const legacyWhatsOff = b ? this.briefBullets(b.whats_off) : [];
+      const rationale = b
+        ? (isV2 && b.rationale
+          ? String(b.rationale).trim()
+          : (legacyWhatsOff.length > 0 ? legacyWhatsOff.slice(0, 2).join(' · ') : ''))
+        : (ds && Array.isArray(ds.reasons) && ds.reasons.length ? ds.reasons.join(' · ') : '');
+
+      const rawActions = b
+        ? (Array.isArray(b.actions) && b.actions.length > 0 ? b.actions : this.briefBullets(b.recommendation))
+        : [];
+      const actions = rawActions.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 2);
+
+      let drivers = [];
+      if (b && Array.isArray(b.insights_drivers) && b.insights_drivers.length > 0) {
+        drivers = b.insights_drivers
+          .map((d) => {
+            if (d && typeof d === 'object') {
+              return {
+                metric: String(d.metric || 'general').toLowerCase(),
+                title: String(d.title || 'Driver').trim(),
+                cause: String(d.cause || '').trim(),
+                detail: String(d.detail || '').trim(),
+              };
+            }
+            const txt = String(d || '').trim();
+            return txt ? { metric: 'general', title: 'Driver', cause: txt, detail: '' } : null;
+          })
+          .filter(Boolean)
+          .slice(0, 3);
+      } else if (b && Array.isArray(b.likely_causes) && b.likely_causes.length > 0) {
+        drivers = b.likely_causes
+          .map((c) => {
+            const txt = String(c || '').trim();
+            if (!txt) return null;
+            const low = txt.toLowerCase();
+            let metric = 'general';
+            if (low.includes('sleep') || low.includes('rem') || low.includes('bedtime')) metric = 'sleep_debt';
+            else if (low.includes('hrv') || low.includes('heart rate') || low.includes('spo2') || low.includes('breath')) metric = 'hrv';
+            else if (low.includes('stress')) metric = 'stress';
+            else if (low.includes('load') || low.includes('workout') || low.includes('step')) metric = 'acwr';
+            return { metric, title: metric === 'sleep_debt' ? 'Sleep pattern' : (metric === 'hrv' ? 'Recovery marker' : (metric === 'stress' ? 'Stress load' : (metric === 'acwr' ? 'Training load' : 'Possible factor'))), cause: txt, detail: '' };
+          })
+          .filter(Boolean)
+          .slice(0, 3);
+      }
+      if (drivers.length === 0 && ds && Array.isArray(ds.reasons) && ds.reasons.length > 0) {
+        drivers = ds.reasons.slice(0, 3).map((r) => {
+          const low = String(r || '').toLowerCase();
+          let metric = 'general';
+          if (low.includes('sleep')) metric = 'sleep_debt';
+          else if (low.includes('load') || low.includes('acwr')) metric = 'acwr';
+          else if (low.includes('hrv')) metric = 'hrv';
+          else if (low.includes('stress')) metric = 'stress';
+          else if (low.includes('vital')) metric = 'vitals';
+          return { metric, title: metric === 'sleep_debt' ? 'Sleep recovery' : (metric === 'acwr' ? 'Training load' : (metric === 'hrv' ? 'HRV trend' : (metric === 'stress' ? 'Daytime stress' : (metric === 'vitals' ? 'Vitals check' : 'Status driver')))), cause: String(r), detail: '' };
+        });
+      }
+
+      return {
+        isV2,
+        hasBrief: Boolean(b),
+        status,
+        statusTone,
+        headline: b && b.headline ? String(b.headline) : 'Daily brief not generated yet',
+        rationale,
+        actions,
+        drivers,
+        legacyWhatsOff,
+        created_at: b ? b.created_at : null,
+        model: b ? b.model : '',
+      };
+    },
+
+    todayBriefView() {
+      return this.normalizeBrief(this.snapshot && this.snapshot.llm_brief ? this.snapshot.llm_brief : null);
+    },
+
     briefBadgeLabel(brief) {
-      if (!brief || !brief.status_badge) return 'AI Coach';
+      if (!brief) {
+        const ds = this.today && this.today.daily_status;
+        return ds && ds.status ? ds.status : 'Moderate';
+      }
+      if (brief.status) return brief.status;
       if (brief.status_badge === 'green') return 'Good to push';
       if (brief.status_badge === 'yellow') return 'Take it easy';
-      if (brief.status_badge === 'red') return 'Recovery focus';
-      return brief.status_badge;
+      if (brief.status_badge === 'red') return 'Rest';
+      return brief.status_badge || 'Moderate';
     },
 
     briefBullets(val) {
@@ -2554,6 +2725,315 @@ function garminHub() {
         return [val.trim()];
       }
       return [];
+    },
+
+    todayAcwrMicro() {
+      const acwr = (this.today && this.today.acwr) || {};
+      const ratio = acwr.ratio !== null && acwr.ratio !== undefined ? Number(acwr.ratio) : null;
+      if (ratio === null || !Number.isFinite(ratio)) {
+        return {
+          valueText: '—',
+          statusText: 'Building (<14d)',
+          markerPct: null,
+          color: 'var(--text-muted)',
+          subText: acwr.acute_7d !== undefined ? `7d ${Math.round(acwr.acute_7d)}` : 'Need 14d load',
+        };
+      }
+      const clamped = Math.max(0, Math.min(2.0, ratio));
+      let color = 'var(--success)';
+      let statusText = 'Optimal';
+      if (ratio < 0.8) { color = 'var(--primary)'; statusText = 'Low'; }
+      else if (ratio > 1.5) { color = 'var(--error)'; statusText = 'High'; }
+      else if (ratio > 1.3) { color = 'var(--warning)'; statusText = 'Elevated'; }
+      return {
+        valueText: `${ratio.toFixed(2)}×`,
+        statusText,
+        markerPct: (clamped / 2.0) * 100,
+        color,
+        subText: 'Optimal 0.8–1.3×',
+      };
+    },
+
+    todayStepsMicro() {
+      const rows = (this.snapshot && this.snapshot.series && Array.isArray(this.snapshot.series.last_7d))
+        ? this.snapshot.series.last_7d.slice(-7)
+        : [];
+      const b = (this.snapshot && this.snapshot.baselines) || {};
+      const med28 = b.medians_28d && b.medians_28d.steps ? Number(b.medians_28d.steps) : null;
+      const avg7 = b.steps_7d_avg !== null && b.steps_7d_avg !== undefined ? Number(b.steps_7d_avg) : null;
+      const todayIso = this.today && this.today.date_iso ? String(this.today.date_iso) : '';
+
+      const values = rows.map((r) => (r && r.steps !== null && r.steps !== undefined ? Number(r.steps) : 0));
+      const maxVal = Math.max(1000, med28 || 0, ...values);
+      const count = Math.max(7, rows.length || 7);
+      const bars = [];
+      for (let i = 0; i < count; i += 1) {
+        const row = rows[i] || null;
+        const val = row && row.steps !== null && row.steps !== undefined ? Number(row.steps) : 0;
+        const heightPct = val > 0 ? Math.max(6, Math.min(100, (val / maxVal) * 100)) : 4;
+        const isToday = Boolean(row && row.date_iso === todayIso);
+        const meetsMed = med28 ? val >= med28 : val >= 7000;
+        bars.push({
+          heightPct: heightPct.toFixed(1),
+          fill: isToday ? 'rgba(56,189,248,0.42)' : (meetsMed ? 'var(--c-steps)' : 'rgba(148,163,184,0.55)'),
+          dashed: isToday,
+        });
+      }
+      const medBottomPct = med28 !== null && med28 > 0
+        ? Math.max(4, Math.min(96, (med28 / maxVal) * 100)).toFixed(1)
+        : null;
+      return {
+        valueText: avg7 !== null && Number.isFinite(avg7) ? `${this.fmtK(avg7)}/d` : '—',
+        subText: med28 !== null && med28 > 0 ? `vs ${this.fmtK(med28)} med` : '7d average',
+        bars,
+        medBottomPct,
+      };
+    },
+
+    todaySleepMicro() {
+      if (!this.isDomainAvailable('sleep')) return null;
+      const si = (this.insights && this.insights.sleep_intelligence) || {};
+      const debt = si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min !== undefined ? Number(si.sleep_debt_7d_min) : null;
+      const score = this.today && this.today.sleep_score !== null && this.today.sleep_score !== undefined
+        ? Math.round(Number(this.today.sleep_score))
+        : null;
+      const absDebt = debt !== null && debt < 0 ? Math.abs(debt) : 0;
+      const pct = Math.max(4, Math.min(100, debt !== null ? (debt >= 0 ? 100 : Math.max(8, 100 - (absDebt / 720) * 100)) : 50));
+      let color = 'var(--success)';
+      let valueText = 'On track';
+      if (debt === null) { valueText = '—'; color = 'var(--text-muted)'; }
+      else if (debt <= -480) { valueText = `−${this.fmtMinutesHM(absDebt)}`; color = 'var(--error)'; }
+      else if (debt <= -180) { valueText = `−${this.fmtMinutesHM(absDebt)}`; color = 'var(--warning)'; }
+      else if (debt < 0) { valueText = `−${this.fmtMinutesHM(absDebt)}`; color = 'var(--c-sleep)'; }
+      else if (debt > 0) { valueText = `+${this.fmtMinutesHM(debt)}`; color = 'var(--success)'; }
+      return {
+        valueText,
+        scoreText: score !== null ? `Score ${score}` : 'No score',
+        scoreColor: this.scoreColor(score),
+        barPct: pct,
+        color,
+      };
+    },
+
+    todayStressMicro() {
+      const s = this.today && this.today.stress_avg !== null && this.today.stress_avg !== undefined
+        ? Math.round(Number(this.today.stress_avg))
+        : null;
+      const pct = s !== null ? Math.max(4, Math.min(100, s)) : 0;
+      const color = s === null ? 'var(--text-muted)' : (s >= 45 ? 'var(--error)' : (s >= 35 ? 'var(--warning)' : 'var(--success)'));
+      return {
+        valueText: s !== null ? String(s) : '—',
+        statusText: s === null ? 'No data' : (s >= 45 ? 'High' : (s >= 35 ? 'Moderate' : 'Low')),
+        barPct: pct,
+        color,
+      };
+    },
+
+    briefEvidenceRows() {
+      const t = this.today || {};
+      const b = (this.snapshot && this.snapshot.baselines) || {};
+      const acwr = t.acwr || {};
+      const si = (this.insights && this.insights.sleep_intelligence) || {};
+      const ds = t.daily_status || {};
+      const rows = [];
+      if (acwr.acute_7d !== undefined && acwr.chronic_28d_weekly !== undefined) {
+        rows.push({
+          label: 'Load (7d vs 28d/wk)',
+          value: `${Number(acwr.acute_7d).toFixed(1)} vs ${Number(acwr.chronic_28d_weekly).toFixed(1)}`,
+        });
+      }
+      if (b.steps_7d_avg !== null && b.steps_7d_avg !== undefined) {
+        const med = b.medians_28d && b.medians_28d.steps ? this.fmtInt(b.medians_28d.steps) : '—';
+        rows.push({
+          label: 'Steps (7d avg vs 28d med)',
+          value: `${this.fmtInt(b.steps_7d_avg)} vs ${med}`,
+        });
+      }
+      if (this.isDomainAvailable('sleep')) {
+        const debtTxt = si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min !== undefined
+          ? this.fmtSignedMin(si.sleep_debt_7d_min)
+          : '—';
+        const scoreTxt = t.sleep_score !== null && t.sleep_score !== undefined ? `${Math.round(t.sleep_score)}/100` : '—';
+        rows.push({
+          label: 'Sleep debt (7d) · Score',
+          value: `${debtTxt} · ${scoreTxt}`,
+        });
+      }
+      if (this.isDomainAvailable('hrv') && (t.hrv_last_night !== null && t.hrv_last_night !== undefined)) {
+        const delta = b.hrv_delta_pct !== null && b.hrv_delta_pct !== undefined
+          ? ` (${b.hrv_delta_pct > 0 ? '+' : '−'}${Math.abs(Math.round(b.hrv_delta_pct))}% vs 28d)`
+          : '';
+        rows.push({
+          label: 'HRV last night',
+          value: `${Math.round(t.hrv_last_night)} ms${delta}`,
+        });
+      }
+      if (t.stress_avg !== null && t.stress_avg !== undefined) {
+        rows.push({
+          label: 'Stress avg',
+          value: String(Math.round(t.stress_avg)),
+        });
+      }
+      if (Array.isArray(ds.reasons) && ds.reasons.length > 0) {
+        rows.push({
+          label: 'Status rule',
+          value: ds.reasons.join(' · '),
+        });
+      }
+      return rows;
+    },
+
+    insightsDrivers() {
+      const latest = this.latestBrief();
+      const source = latest && latest.summary ? latest.summary : (this.snapshot && this.snapshot.llm_brief ? this.snapshot.llm_brief : null);
+      return this.normalizeBrief(source).drivers;
+    },
+
+    insightsDriverSourceLabel() {
+      const latest = this.latestBrief();
+      const src = latest || (this.snapshot && this.snapshot.llm_brief ? this.snapshot.llm_brief : null);
+      if (src && src.created_at) return this.formatBriefTime(src.created_at);
+      return 'Live status rules';
+    },
+
+    insightsSleepDebtTrend() {
+      if (!this.isDomainAvailable('sleep')) return null;
+      const rows = (this.snapshot && this.snapshot.series && Array.isArray(this.snapshot.series.last_7d))
+        ? this.snapshot.series.last_7d.slice(-7)
+        : [];
+      if (rows.length === 0) return null;
+      const deltas = rows.map((r) => {
+        if (!r || !r.sleep_seconds) return { label: r ? String(r.date_iso || '').slice(5) : '', deltaMin: null };
+        const need = Number(r.sleep_need_min) > 0 ? Number(r.sleep_need_min) : 480;
+        return {
+          label: String(r.date_iso || '').slice(8),
+          deltaMin: Math.round(Number(r.sleep_seconds) / 60 - need),
+        };
+      });
+      const maxAbs = Math.max(60, ...deltas.map((d) => (d.deltaMin !== null ? Math.abs(d.deltaMin) : 0)));
+      const bars = deltas.map((d) => {
+        if (d.deltaMin === null) return { ...d, hasData: false, heightPct: 0, isPos: true, title: 'No sleep data' };
+        return {
+          ...d,
+          hasData: true,
+          heightPct: Math.max(6, Math.min(100, (Math.abs(d.deltaMin) / maxAbs) * 100)),
+          isPos: d.deltaMin >= 0,
+          title: `${d.label}: ${this.fmtSignedMin(d.deltaMin)} vs need`,
+        };
+      });
+      const si = (this.insights && this.insights.sleep_intelligence) || {};
+      const total = si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min !== undefined
+        ? this.fmtSignedMin(si.sleep_debt_7d_min)
+        : '—';
+      const tone = si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min <= -240
+        ? 'var(--warning)'
+        : (si.sleep_debt_7d_min !== null && si.sleep_debt_7d_min < 0 ? 'var(--c-sleep)' : 'var(--success)');
+      return { bars, totalText: total, tone };
+    },
+
+    insightsSleepStressPattern() {
+      const rows = (this.snapshot && this.snapshot.series && Array.isArray(this.snapshot.series.last_7d))
+        ? this.snapshot.series.last_7d
+        : [];
+      const items = [];
+      if (this.isDomainAvailable('sleep')) {
+        const remVals = [];
+        const deepVals = [];
+        for (const r of rows) {
+          const total = r && r.sleep_seconds ? Number(r.sleep_seconds) : 0;
+          if (total <= 0) continue;
+          if (r.rem_sleep_seconds !== null && r.rem_sleep_seconds !== undefined) remVals.push((Number(r.rem_sleep_seconds) / total) * 100);
+          if (r.deep_sleep_seconds !== null && r.deep_sleep_seconds !== undefined) deepVals.push((Number(r.deep_sleep_seconds) / total) * 100);
+        }
+        const avgRem = remVals.length ? Math.round(remVals.reduce((a, b) => a + b, 0) / remVals.length) : null;
+        const avgDeep = deepVals.length ? Math.round(deepVals.reduce((a, b) => a + b, 0) / deepVals.length) : null;
+        if (avgRem !== null) {
+          items.push({
+            label: 'REM (7d avg)',
+            valueText: `${avgRem}%`,
+            normText: 'Norm 20–25%',
+            pct: Math.min(100, (avgRem / 35) * 100),
+            normLeftPct: (20 / 35) * 100,
+            normWidthPct: (5 / 35) * 100,
+            color: avgRem < 18 ? 'var(--warning)' : 'var(--c-sleep)',
+            target: 'sleep',
+          });
+        }
+        if (avgDeep !== null) {
+          items.push({
+            label: 'Deep (7d avg)',
+            valueText: `${avgDeep}%`,
+            normText: 'Norm 15–20%',
+            pct: Math.min(100, (avgDeep / 35) * 100),
+            normLeftPct: (15 / 35) * 100,
+            normWidthPct: (5 / 35) * 100,
+            color: avgDeep < 13 ? 'var(--warning)' : 'var(--primary)',
+            target: 'sleep',
+          });
+        }
+      }
+      const sb = this.insights && this.insights.cardio_load && this.insights.cardio_load.stress_balance_7d;
+      const highPct = sb && sb.high_pct !== null && sb.high_pct !== undefined ? Math.round(Number(sb.high_pct)) : null;
+      if (highPct !== null) {
+        items.push({
+          label: 'High stress (7d)',
+          valueText: `${highPct}%`,
+          normText: 'Aim <20%',
+          pct: Math.min(100, (highPct / 40) * 100),
+          normLeftPct: 0,
+          normWidthPct: (20 / 40) * 100,
+          color: highPct >= 25 ? 'var(--warning)' : 'var(--success)',
+          target: 'vitals',
+        });
+      }
+      return items.length > 0 ? items : null;
+    },
+
+    insightsLoadTrajectory() {
+      const rows = (this.snapshot && this.snapshot.series && Array.isArray(this.snapshot.series.last_30d))
+        ? this.snapshot.series.last_30d
+        : [];
+      const atlSeries = rows.map((r) => (r && r.atl !== null && r.atl !== undefined ? Number(r.atl) : null));
+      const ctlSeries = rows.map((r) => (r && r.ctl !== null && r.ctl !== undefined ? Number(r.ctl) : null));
+      const valid = [...atlSeries, ...ctlSeries].filter((v) => v !== null && Number.isFinite(v));
+      if (valid.length < 3) return null;
+      const maxVal = Math.max(10, ...valid);
+      const minVal = 0;
+      const w = 180;
+      const h = 48;
+      const pad = 3;
+      const toPoints = (arr) => {
+        const pts = [];
+        for (let i = 0; i < arr.length; i += 1) {
+          const v = arr[i];
+          if (v === null || !Number.isFinite(v)) continue;
+          const x = arr.length === 1 ? w / 2 : (i / (arr.length - 1)) * w;
+          const y = h - pad - ((v - minVal) / (maxVal - minVal)) * (h - pad * 2);
+          pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+        }
+        return pts.join(' ');
+      };
+      const lastAtl = [...atlSeries].reverse().find((v) => v !== null && Number.isFinite(v));
+      const lastCtl = [...ctlSeries].reverse().find((v) => v !== null && Number.isFinite(v));
+      return {
+        atlPoints: toPoints(atlSeries),
+        ctlPoints: toPoints(ctlSeries),
+        atlText: lastAtl !== undefined ? lastAtl.toFixed(0) : '—',
+        ctlText: lastCtl !== undefined ? lastCtl.toFixed(0) : '—',
+        ratioText: this.today && this.today.acwr && this.today.acwr.ratio !== null && this.today.acwr.ratio !== undefined
+          ? `${Number(this.today.acwr.ratio).toFixed(2)}× ratio`
+          : 'Building',
+      };
+    },
+
+    briefHistoryDetails(b) {
+      const s = (b && b.summary) || {};
+      const actions = Array.isArray(s.actions) && s.actions.length > 0 ? s.actions : this.briefBullets(s.recommendation);
+      return {
+        rationale: typeof s.rationale === 'string' ? s.rationale.trim() : '',
+        actions,
+        watchOuts: Array.isArray(s.watch_outs) ? s.watch_outs : [],
+      };
     },
 
     formatBriefTime(iso) {
@@ -3193,10 +3673,12 @@ function garminHub() {
     },
 
     briefBadgeStyle(brief) {
-      const badge = brief ? brief.status_badge : '';
-      if (badge === 'green') return 'background:rgba(45,212,143,0.16);color:var(--success);';
-      if (badge === 'yellow') return 'background:rgba(245,185,66,0.16);color:var(--warning);';
-      if (badge === 'red') return 'background:rgba(244,91,105,0.16);color:var(--error);';
+      const tone = brief && brief.status
+        ? this._statusToTone(brief.status)
+        : (brief && brief.status_badge ? this._statusToTone(brief.status_badge) : this._statusToTone(this.today && this.today.daily_status ? this.today.daily_status.status : ''));
+      if (tone === 'green') return 'background:rgba(45,212,143,0.16);color:var(--success);';
+      if (tone === 'yellow') return 'background:rgba(245,185,66,0.16);color:var(--warning);';
+      if (tone === 'red') return 'background:rgba(244,91,105,0.16);color:var(--error);';
       return 'background:rgba(56,189,248,0.16);color:var(--primary);';
     },
 

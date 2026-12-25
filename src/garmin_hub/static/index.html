@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=23" />
+  <link rel="stylesheet" href="/static/app.css?v=25" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=26" defer></script>
+  <script src="/static/app.js?v=28" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -91,45 +91,136 @@
 
     <!-- TODAY TAB -->
     <section x-show="!loading && tab === 'today'" class="today-grid">
-      <div class="today-left">
-        <!-- Collapsible Summary Strip (Top Priority) -->
-        <div class="card ai-strip">
-          <button class="ai-strip-btn" :aria-expanded="aiExpanded ? 'true' : 'false'" @click="aiExpanded = !aiExpanded">
-            <div class="ai-strip-left">
-              <span class="badge-chip" :style="briefBadgeStyle(snapshot.llm_brief)" x-text="briefBadgeLabel(snapshot.llm_brief)"></span>
-              <span class="ai-headline" x-text="snapshot.llm_brief ? snapshot.llm_brief.headline : 'Configure LLM_PROVIDER in .env to enable daily briefs'"></span>
+      <!-- Full-width Tactical Morning Brief + Micro-Visual Strip -->
+      <article class="card brief-banner" aria-label="Daily brief">
+        <div class="brief-banner-grid">
+          <div class="brief-banner-main">
+            <div class="brief-banner-top">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+                <span class="badge-chip" :style="briefBadgeStyle(todayBriefView())" x-text="todayBriefView().status"></span>
+                <span class="meta-label tabular-nums"
+                      :title="todayBriefView().model || ''"
+                      x-text="todayBriefView().created_at ? formatBriefTime(todayBriefView().created_at) : 'Live status'"></span>
+              </div>
+              <button type="button" class="link-btn brief-insights-link" @click="openInsightsFocused()">Open Insights →</button>
             </div>
-            <span class="meta-label" style="flex-shrink:0;" x-text="aiExpanded ? 'Hide ▲' : 'Summary ▼'"></span>
+
+            <div class="brief-banner-headline" x-text="todayBriefView().headline"></div>
+            <p class="brief-banner-rationale" x-show="todayBriefView().rationale" x-text="todayBriefView().rationale"></p>
+
+            <ul class="brief-actions-list" x-show="todayBriefView().actions.length > 0">
+              <template x-for="(act, idx) in todayBriefView().actions" :key="'ba-' + idx">
+                <li class="brief-action-item">
+                  <span class="brief-action-num tabular-nums" aria-hidden="true" x-text="idx + 1"></span>
+                  <span x-text="act"></span>
+                </li>
+              </template>
+            </ul>
+            <p class="brief-banner-rationale" x-show="!todayBriefView().hasBrief">Configure <code>LLM_PROVIDER</code> + <code>LLM_MODEL</code> in <code>.env</code> and run <code>garmin-hub analyze</code> to generate a daily brief.</p>
+          </div>
+
+          <div class="brief-banner-visuals" aria-label="Key recovery visuals">
+            <!-- 1. ACWR / Load range bar -->
+            <button type="button" class="micro-card" @click="selectMetric('load', true)" aria-label="Show load chart">
+              <div class="micro-head">
+                <span class="micro-label">Load ratio</span>
+                <span class="micro-val tabular-nums" :style="{ color: todayAcwrMicro().color }" x-text="todayAcwrMicro().valueText"></span>
+              </div>
+              <div class="micro-track" aria-hidden="true">
+                <div class="micro-optimal" style="left:40%;width:25%;"></div>
+                <div class="micro-marker" x-show="todayAcwrMicro().markerPct !== null"
+                     :style="{ left: (todayAcwrMicro().markerPct || 0) + '%', background: todayAcwrMicro().color }"></div>
+              </div>
+              <div class="micro-sub tabular-nums">
+                <span x-text="todayAcwrMicro().statusText"></span>
+                <span x-text="todayAcwrMicro().subText"></span>
+              </div>
+            </button>
+
+            <!-- 2. 7-day Steps mini bar chart -->
+            <button type="button" class="micro-card" @click="selectMetric('steps', true)" aria-label="Show steps chart">
+              <div class="micro-head">
+                <span class="micro-label">7d Steps</span>
+                <span class="micro-val tabular-nums" x-text="todayStepsMicro().valueText"></span>
+              </div>
+              <div class="mini-steps-chart" role="img" aria-label="7-day steps bars with 28-day median line">
+                <template x-for="(bar, i) in todayStepsMicro().bars" :key="'sb-' + i">
+                  <div class="mini-steps-col">
+                    <div class="mini-steps-bar"
+                         :class="{ 'is-today': bar.dashed }"
+                         :style="{ height: bar.heightPct + '%', background: bar.fill }"></div>
+                  </div>
+                </template>
+                <div class="mini-steps-med-line"
+                     x-show="todayStepsMicro().medBottomPct !== null"
+                     :style="{ bottom: (todayStepsMicro().medBottomPct || 0) + '%' }"
+                     aria-hidden="true"></div>
+              </div>
+              <div class="micro-sub tabular-nums">
+                <span x-text="todayStepsMicro().subText"></span>
+                <span>28d line</span>
+              </div>
+            </button>
+
+            <!-- 3. Sleep debt / recovery (or Stress fallback for daytime-only wear) -->
+            <button type="button" class="micro-card micro-card-sleep" x-show="todaySleepMicro()" @click="selectMetric('sleep', true)" aria-label="Show sleep chart">
+              <div class="micro-head">
+                <span class="micro-label">Sleep debt</span>
+                <span class="micro-val tabular-nums" :style="{ color: todaySleepMicro() ? todaySleepMicro().color : '' }" x-text="todaySleepMicro() ? todaySleepMicro().valueText : '—'"></span>
+              </div>
+              <div class="micro-track" aria-hidden="true">
+                <div class="micro-fill" :style="{ width: (todaySleepMicro() ? todaySleepMicro().barPct : 0) + '%', background: todaySleepMicro() ? todaySleepMicro().color : 'var(--c-sleep)' }"></div>
+              </div>
+              <div class="micro-sub tabular-nums">
+                <span>Last night</span>
+                <span class="micro-pill" :style="{ color: todaySleepMicro() ? todaySleepMicro().scoreColor : 'var(--text-muted)' }" x-text="todaySleepMicro() ? todaySleepMicro().scoreText : '—'"></span>
+              </div>
+            </button>
+
+            <button type="button" class="micro-card micro-card-sleep" x-show="!todaySleepMicro()" @click="selectMetric('stress', true)" aria-label="Show stress chart">
+              <div class="micro-head">
+                <span class="micro-label">Stress avg</span>
+                <span class="micro-val tabular-nums" :style="{ color: todayStressMicro().color }" x-text="todayStressMicro().valueText"></span>
+              </div>
+              <div class="micro-track" aria-hidden="true">
+                <div class="micro-fill" :style="{ width: todayStressMicro().barPct + '%', background: todayStressMicro().color }"></div>
+              </div>
+              <div class="micro-sub tabular-nums">
+                <span x-text="todayStressMicro().statusText"></span>
+                <span>0–100 scale</span>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div class="brief-numbers-wrap">
+          <button type="button" class="brief-numbers-toggle"
+                  :aria-expanded="briefNumbersOpen ? 'true' : 'false'"
+                  @click="briefNumbersOpen = !briefNumbersOpen">
+            <span x-text="briefNumbersOpen ? 'Hide numbers ▲' : 'Numbers ▾'"></span>
           </button>
-          <div class="ai-body" x-show="aiExpanded">
-            <div x-show="snapshot.llm_brief && briefBullets(snapshot.llm_brief.whats_off).length > 0">
-              <div class="brief-section-label">What's off</div>
+          <div class="brief-numbers-panel" x-show="briefNumbersOpen">
+            <div class="brief-evidence-grid tabular-nums">
+              <template x-for="row in briefEvidenceRows()" :key="'ev-' + row.label">
+                <div class="brief-evidence-item">
+                  <span class="meta-label" x-text="row.label"></span>
+                  <strong x-text="row.value"></strong>
+                </div>
+              </template>
+            </div>
+            <div x-show="todayBriefView().legacyWhatsOff.length > 0" style="margin-top:8px;">
+              <div class="brief-section-label">Legacy brief notes</div>
               <ul class="brief-bullet-list">
-                <template x-for="item in (snapshot.llm_brief ? briefBullets(snapshot.llm_brief.whats_off) : [])" :key="'so-' + item">
+                <template x-for="item in todayBriefView().legacyWhatsOff" :key="'lo-' + item">
                   <li x-text="item"></li>
                 </template>
               </ul>
             </div>
-            <div class="brief-plan-box">
-              <div class="brief-section-label">Plan for today</div>
-              <template x-if="snapshot.llm_brief && briefBullets(snapshot.llm_brief.recommendation).length > 0">
-                <ul class="brief-bullet-list">
-                  <template x-for="item in briefBullets(snapshot.llm_brief.recommendation)" :key="'sp-' + item">
-                    <li x-text="item"></li>
-                  </template>
-                </ul>
-              </template>
-              <p class="brief-body-text" x-show="!snapshot.llm_brief">Configure LLM_PROVIDER + LLM_MODEL in .env and run garmin-hub analyze or compare-llm.</p>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <span class="meta-label tabular-nums"
-                    :title="snapshot.llm_brief ? (snapshot.llm_brief.model || '') : ''"
-                    x-text="snapshot.llm_brief ? formatBriefTime(snapshot.llm_brief.created_at) : 'Not configured yet'"></span>
-              <button class="link-btn" @click="setTab('insights')">Open Insights →</button>
-            </div>
           </div>
         </div>
+      </article>
 
+      <div class="today-left">
         <!-- Hero Body Battery -->
         <button class="card hero-card" :class="{ 'is-selected': metric === 'body_battery' }" :aria-label="'Body battery ' + fmtInt(today.body_battery_latest) + ', show chart'" :aria-pressed="metric === 'body_battery' ? 'true' : 'false'" @click="selectMetric('body_battery', false)">
           <svg viewBox="0 0 74 74" width="74" height="74" aria-hidden="true" style="flex-shrink:0;">
@@ -645,63 +736,113 @@
       <div class="toolbar-head">
         <div>
           <h2 class="page-title">Insights</h2>
-          <div class="meta-label">Daily summary and health checks</div>
+          <div class="meta-label">7–30 day patterns, root causes, and baselines</div>
           <div class="meta-label" x-show="isDaytimeOnly()">Daytime-only wear detected — overnight sleep &amp; HRV metrics are hidden.</div>
         </div>
       </div>
 
-      <!-- Single Latest AI Brief -->
-      <div class="card empty-state" x-show="!latestBrief()">
-        No AI briefs yet. Configure <code>LLM_PROVIDER</code> + <code>LLM_MODEL</code> in <code>.env</code> and run <code>garmin-hub analyze</code> or <code>compare-llm</code>.
-      </div>
-
-      <article class="card brief-card" x-show="latestBrief()">
+      <!-- Expanded Root-Cause Drivers (replaces duplicated Morning Brief) -->
+      <article id="insights-drivers" class="card insight-card insight-pad">
         <div class="brief-head">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span class="badge-chip" :style="briefBadgeStyle(latestBrief() ? latestBrief().summary : null)" x-text="briefBadgeLabel(latestBrief() ? latestBrief().summary : null)"></span>
-            <strong class="tabular-nums" style="font-size:13px;" x-text="latestBrief() ? formatBriefTime(latestBrief().created_at) : ''"></strong>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 class="insight-title">Why today looks this way</h3>
+            <span class="badge-chip" :style="briefBadgeStyle(todayBriefView())" x-text="todayBriefView().status"></span>
           </div>
-          <span class="meta-label tabular-nums" :title="latestBrief() ? fmtBriefMeta(latestBrief()) : ''" x-text="latestBrief() ? formatDate(latestBrief().created_at).slice(0, 10) : ''"></span>
+          <span class="meta-label tabular-nums" x-text="insightsDriverSourceLabel()"></span>
         </div>
-        <div style="font-size:16px;font-weight:700;line-height:1.3;" x-text="latestBrief() && latestBrief().summary ? latestBrief().summary.headline : 'Daily Brief'"></div>
-        <div class="brief-grid">
-          <div class="brief-left" x-show="latestBrief() && latestBrief().summary && (briefBullets(latestBrief().summary.whats_off).length > 0 || (latestBrief().summary.likely_causes && latestBrief().summary.likely_causes.length))">
-            <div x-show="latestBrief() && latestBrief().summary && briefBullets(latestBrief().summary.whats_off).length > 0">
-              <div class="brief-section-label">What's off</div>
-              <ul class="brief-bullet-list">
-                <template x-for="item in (latestBrief() && latestBrief().summary ? briefBullets(latestBrief().summary.whats_off) : [])" :key="'io-' + item">
-                  <li x-text="item"></li>
-                </template>
-              </ul>
-            </div>
-            <div x-show="latestBrief() && latestBrief().summary && latestBrief().summary.likely_causes && latestBrief().summary.likely_causes.length">
-              <button type="button" class="reasons-toggle-btn" :aria-expanded="reasonsOpen ? 'true' : 'false'" @click="reasonsOpen = !reasonsOpen"
-                      x-text="reasonsOpen ? 'Hide possible reasons ▲' : ('Why? · ' + (latestBrief() && latestBrief().summary && latestBrief().summary.likely_causes ? latestBrief().summary.likely_causes.length : 0) + ' possible reasons ▾')"></button>
-              <ul class="cause-list" style="margin-top:6px;" x-show="reasonsOpen">
-                <template x-for="cause in (latestBrief() && latestBrief().summary ? latestBrief().summary.likely_causes || [] : [])" :key="'bc-' + cause">
-                  <li x-text="cause"></li>
-                </template>
-              </ul>
-            </div>
-          </div>
-          <div class="brief-plan-box">
-            <div class="brief-section-label">Plan for today</div>
-            <ul class="brief-bullet-list" x-show="latestBrief() && latestBrief().summary && briefBullets(latestBrief().summary.recommendation).length > 0">
-              <template x-for="item in (latestBrief() && latestBrief().summary ? briefBullets(latestBrief().summary.recommendation) : [])" :key="'ip-' + item">
-                <li x-text="item"></li>
-              </template>
-            </ul>
-          </div>
-        </div>
-        <div class="chip-row" x-show="latestBrief() && latestBrief().summary && briefBullets(latestBrief().summary.whats_off).length === 0 && latestBrief().summary.watch_outs && latestBrief().summary.watch_outs.length">
-          <template x-for="w in (latestBrief() && latestBrief().summary ? latestBrief().summary.watch_outs || [] : [])" :key="'bw-' + w">
-            <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
+
+        <div class="drivers-grid" x-show="insightsDrivers().length > 0">
+          <template x-for="(drv, idx) in insightsDrivers()" :key="'drv-' + idx">
+            <button type="button" class="driver-detail-card" @click="focusDriverSection(drv.metric)">
+              <div class="driver-detail-top">
+                <span class="driver-metric-tag" x-text="drv.metric.replace('_', ' ')"></span>
+                <span class="meta-label" aria-hidden="true">→</span>
+              </div>
+              <div class="driver-detail-title" x-text="drv.title"></div>
+              <div class="driver-detail-cause" x-text="drv.cause"></div>
+              <div class="meta-label" style="font-size:11.5px;" x-show="drv.detail" x-text="drv.detail"></div>
+            </button>
           </template>
+        </div>
+
+        <div class="meta-label" x-show="insightsDrivers().length === 0">
+          No drivers recorded yet. Run <code>garmin-hub analyze</code> to generate structured multi-day root causes.
+        </div>
+      </article>
+
+      <!-- 7–30 Day Trends & Baseline Comparisons -->
+      <article class="card insight-card insight-pad" x-show="insightsSleepDebtTrend() || insightsSleepStressPattern() || insightsLoadTrajectory()">
+        <div class="brief-head">
+          <h3 class="insight-title">7–30 Day Trends vs. Baseline</h3>
+          <span class="meta-label">Click a trend to open its breakdown</span>
+        </div>
+        <div class="trends-strip-grid">
+          <!-- 7d Sleep Debt Accumulation -->
+          <button type="button" class="trend-strip-card" x-show="insightsSleepDebtTrend()" @click="focusDriverSection('sleep')">
+            <div class="micro-head">
+              <span class="micro-label">7d sleep vs need</span>
+              <span class="micro-val tabular-nums" :style="{ color: insightsSleepDebtTrend() ? insightsSleepDebtTrend().tone : '' }"
+                    x-text="insightsSleepDebtTrend() ? insightsSleepDebtTrend().totalText : '—'"></span>
+            </div>
+            <div class="debt-bars" role="img" aria-label="7-day sleep surplus and deficit bars">
+              <template x-for="(b, idx) in (insightsSleepDebtTrend() ? insightsSleepDebtTrend().bars : [])" :key="'db-' + idx">
+                <div class="debt-col" :title="b.title">
+                  <div class="debt-half is-top">
+                    <div class="debt-bar is-pos" x-show="b.hasData && b.isPos" :style="{ height: b.heightPct + '%' }"></div>
+                  </div>
+                  <div class="debt-half is-bot">
+                    <div class="debt-bar is-neg" x-show="b.hasData && !b.isPos" :style="{ height: b.heightPct + '%' }"></div>
+                  </div>
+                  <span class="debt-day tabular-nums" x-text="b.label"></span>
+                </div>
+              </template>
+            </div>
+          </button>
+
+          <!-- 7d REM / Deep / Stress Pattern -->
+          <div class="trend-strip-card" x-show="insightsSleepStressPattern()">
+            <div class="micro-head">
+              <span class="micro-label">REM / Deep / Stress (7d)</span>
+              <span class="meta-label" style="font-size:11px;">Shaded = norm</span>
+            </div>
+            <div class="pattern-bars">
+              <template x-for="item in (insightsSleepStressPattern() || [])" :key="'pat-' + item.label">
+                <button type="button" class="pattern-row" @click="focusDriverSection(item.target)">
+                  <div class="factor-head tabular-nums" style="font-size:11.5px;">
+                    <span class="meta-label" x-text="item.label"></span>
+                    <strong x-text="item.valueText + ' · ' + item.normText"></strong>
+                  </div>
+                  <div class="micro-track" aria-hidden="true">
+                    <div class="micro-optimal" :style="{ left: item.normLeftPct + '%', width: item.normWidthPct + '%' }"></div>
+                    <div class="micro-fill" :style="{ width: item.pct + '%', background: item.color }"></div>
+                  </div>
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <!-- 30d Load Trajectory vs Baseline -->
+          <button type="button" class="trend-strip-card" x-show="insightsLoadTrajectory()" @click="focusDriverSection('cardio')">
+            <div class="micro-head">
+              <span class="micro-label">30d load trajectory</span>
+              <span class="micro-val tabular-nums" x-text="insightsLoadTrajectory() ? insightsLoadTrajectory().ratioText : '—'"></span>
+            </div>
+            <svg class="trajectory-svg" viewBox="0 0 180 48" preserveAspectRatio="none" aria-hidden="true">
+              <polyline fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                        :points="insightsLoadTrajectory() ? insightsLoadTrajectory().ctlPoints : ''"></polyline>
+              <polyline fill="none" stroke="var(--warning)" stroke-width="1.8" stroke-dasharray="4 3" stroke-linecap="round" stroke-linejoin="round"
+                        :points="insightsLoadTrajectory() ? insightsLoadTrajectory().atlPoints : ''"></polyline>
+            </svg>
+            <div class="micro-sub tabular-nums">
+              <span style="color:var(--primary);" x-text="insightsLoadTrajectory() ? ('Fitness ' + insightsLoadTrajectory().ctlText) : ''"></span>
+              <span style="color:var(--warning);" x-text="insightsLoadTrajectory() ? ('Fatigue ' + insightsLoadTrajectory().atlText) : ''"></span>
+            </div>
+          </button>
         </div>
       </article>
 
       <!-- 2x2 Glance Grid -->
-      <div class="trend-grid" role="group" aria-label="Health insight categories">
+      <div id="insights-detail-anchor" class="trend-grid" role="group" aria-label="Health insight categories">
         <template x-for="tile in insightTiles()" :key="tile.id">
           <button class="trend-card"
                   :class="{ 'is-selected': insightSection === tile.id }"
@@ -1000,13 +1141,14 @@
                 </div>
               </button>
               <div class="history-body" x-show="expandedBriefId === b.id">
-                <ul class="brief-bullet-list" x-show="briefBullets(b.summary.recommendation).length > 0">
-                  <template x-for="item in briefBullets(b.summary.recommendation)" :key="'hr-' + b.id + '-' + item">
+                <p class="brief-banner-rationale" style="margin:0;" x-show="briefHistoryDetails(b).rationale" x-text="briefHistoryDetails(b).rationale"></p>
+                <ul class="brief-bullet-list" x-show="briefHistoryDetails(b).actions.length > 0">
+                  <template x-for="item in briefHistoryDetails(b).actions" :key="'hr-' + b.id + '-' + item">
                     <li x-text="item"></li>
                   </template>
                 </ul>
-                <div class="chip-row" x-show="b.summary.watch_outs && b.summary.watch_outs.length">
-                  <template x-for="w in (b.summary.watch_outs || [])" :key="'hw-' + b.id + '-' + w">
+                <div class="chip-row" x-show="briefHistoryDetails(b).watchOuts.length > 0">
+                  <template x-for="w in briefHistoryDetails(b).watchOuts" :key="'hw-' + b.id + '-' + w">
                     <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
                   </template>
                 </div>

@@ -2806,3 +2806,118 @@ def compute_activity_prs(activities: Sequence[Mapping[str, Any]]) -> dict[str, A
         "by_sport": by_sport,
         "pr_badges_by_activity": pr_badges_by_activity,
     }
+
+
+DAILY_STATUS_VALUES = ("Rest", "Take it easy", "Moderate", "Push")
+
+
+def compute_daily_status(
+    daily_rows: Sequence[Mapping[str, Any]],
+    acwr: Mapping[str, Any] | None,
+    sleep_intel: Mapping[str, Any] | None,
+    health_signals: Mapping[str, Any] | None,
+    data_coverage: Mapping[str, Any] | None,
+    baselines: Mapping[str, Any] | None,
+    *,
+    today: dt.date | None = None,
+) -> dict[str, Any]:
+    """Deterministically compute today's training readiness status enum."""
+    del today  # reserved for signature consistency with other analytics helpers
+    unavailable = set((data_coverage or {}).get("unavailable_domains") or ())
+
+    core_rows = [row for row in daily_rows if has_core_daily_metrics(row)]
+    latest: Mapping[str, Any] = core_rows[-1] if core_rows else (daily_rows[-1] if daily_rows else {})
+
+    acwr_ratio = _as_float((acwr or {}).get("ratio"))
+    sleep_debt_min = None if "sleep" in unavailable else _as_float((sleep_intel or {}).get("sleep_debt_7d_min"))
+    sleep_score = None if "sleep" in unavailable else _as_float(latest.get("sleep_score"))
+    hrv_status = (
+        ""
+        if "hrv" in unavailable
+        else str(latest.get("hrv_status") or "").strip().upper()
+    )
+    hrv_delta_pct = None if "hrv" in unavailable else _as_float((baselines or {}).get("hrv_delta_pct"))
+    stress_avg = _as_float(latest.get("stress_avg"))
+    hs_status = str((health_signals or {}).get("status") or "ok")
+
+    rest_reasons: list[str] = []
+    if hs_status == "alert":
+        rest_reasons.append("Vital signal alert")
+    if acwr_ratio is not None and acwr_ratio > 1.5:
+        rest_reasons.append(f"High load ratio ({acwr_ratio:.2f}x)")
+    if sleep_score is not None and sleep_score < 50:
+        rest_reasons.append(f"Low sleep score ({int(round(sleep_score))})")
+    if sleep_debt_min is not None and sleep_debt_min <= -540:
+        if (sleep_score is not None and sleep_score < 65) or hrv_status in {"POOR", "LOW"} or (
+            stress_avg is not None and stress_avg >= 45
+        ):
+            debt_hm = format_minutes_hm(abs(sleep_debt_min)) or f"{int(round(abs(sleep_debt_min)))}m"
+            rest_reasons.append(f"Heavy 7d sleep debt (-{debt_hm}) with recovery strain")
+
+    easy_reasons: list[str] = []
+    if acwr_ratio is not None and acwr_ratio > 1.3:
+        easy_reasons.append(f"Elevated load ratio ({acwr_ratio:.2f}x)")
+    if sleep_debt_min is not None and sleep_debt_min <= -240:
+        debt_hm = format_minutes_hm(abs(sleep_debt_min)) or f"{int(round(abs(sleep_debt_min)))}m"
+        easy_reasons.append(f"7d sleep debt (-{debt_hm})")
+    if sleep_score is not None and sleep_score < 68:
+        easy_reasons.append(f"Below-target sleep score ({int(round(sleep_score))})")
+    if hrv_status in {"UNBALANCED", "LOW", "POOR"}:
+        easy_reasons.append(f"HRV {hrv_status.lower()}")
+    if hrv_delta_pct is not None and hrv_delta_pct <= -12.0:
+        easy_reasons.append(f"HRV {int(round(hrv_delta_pct))}% vs 28d")
+    if stress_avg is not None and stress_avg >= 38:
+        easy_reasons.append(f"Elevated daytime stress ({int(round(stress_avg))})")
+    if hs_status == "watch":
+        easy_reasons.append("Vital signal on watch")
+
+    has_any_signal = any(
+        val is not None
+        for val in (acwr_ratio, sleep_debt_min, sleep_score, hrv_delta_pct, stress_avg)
+    ) or bool(hrv_status) or hs_status not in {"", "no_data"}
+
+    if rest_reasons:
+        status = "Rest"
+        badge_tone = "red"
+        status_badge = "red"
+        reasons = rest_reasons + [r for r in easy_reasons if r not in rest_reasons]
+    elif easy_reasons:
+        status = "Take it easy"
+        badge_tone = "yellow"
+        status_badge = "yellow"
+        reasons = easy_reasons
+    elif (
+        has_any_signal
+        and hs_status in {"ok", "no_data"}
+        and (sleep_debt_min is None or sleep_debt_min > -120)
+        and (sleep_score is None or sleep_score >= 78)
+        and hrv_status in {"", "BALANCED", "HIGH"}
+        and (hrv_delta_pct is None or hrv_delta_pct > -8.0)
+        and (stress_avg is None or stress_avg <= 30)
+        and (acwr_ratio is None or acwr_ratio <= 1.15)
+    ):
+        status = "Push"
+        badge_tone = "green"
+        status_badge = "green"
+        reasons = ["Recovery markers aligned for harder work"]
+    else:
+        status = "Moderate"
+        badge_tone = "blue"
+        status_badge = "green"
+        reasons = ["Steady recovery markers — stick to moderate effort"] if has_any_signal else ["Limited recovery data today"]
+
+    return {
+        "status": status,
+        "badge_tone": badge_tone,
+        "status_badge": status_badge,
+        "reasons": reasons[:4],
+        "inputs": {
+            "acwr_ratio": acwr_ratio,
+            "sleep_debt_7d_min": int(round(sleep_debt_min)) if sleep_debt_min is not None else None,
+            "sleep_score": int(round(sleep_score)) if sleep_score is not None else None,
+            "hrv_status": hrv_status or None,
+            "hrv_delta_pct": hrv_delta_pct,
+            "stress_avg": int(round(stress_avg)) if stress_avg is not None else None,
+            "health_signals_status": hs_status,
+        },
+    }

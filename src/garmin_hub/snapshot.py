@@ -22,6 +22,7 @@ from garmin_hub.analytics import (
     compute_daily_load_target,
     compute_daily_pmc_series,
     compute_daily_readiness_series,
+    compute_daily_status,
     compute_daily_weight_ema_series,
     compute_data_coverage,
     compute_health_signals,
@@ -528,6 +529,15 @@ def build_snapshot(
         load_dicts,
         readiness_latest,
         pmc_latest,
+        today=target_today,
+    )
+    today_summary["daily_status"] = compute_daily_status(
+        daily_dicts,
+        acwr_latest,
+        insights["sleep_intelligence"],
+        insights["health_signals"],
+        insights["data_coverage"],
+        baselines,
         today=target_today,
     )
     fallback_bb_events = latest_daily.get("bb_events_json") if latest_daily is not None else None
