@@ -67,6 +67,24 @@ class TestConfigAndProbe(unittest.TestCase):
                 require_garmin_api_key(settings)
             self.assertIn("GARMIN_API_KEY", str(ctx.exception))
 
+    def test_env_template_loads_cleanly_with_defaults(self) -> None:
+        template_path = Path(__file__).resolve().parents[1] / ".env.template"
+        with mock.patch.dict(os.environ, {}, clear=True):
+            settings = load_settings(env_file=template_path)
+            self.assertEqual(settings.garmin_api_key, "")
+            self.assertEqual(settings.garmin_api_key_expires_at, "")
+            self.assertEqual(settings.mcp_api_key, "")
+            self.assertEqual(settings.data_dir, Path("./data"))
+            self.assertEqual(settings.sync_interval_minutes, 60)
+            self.assertEqual(settings.llm_provider, "none")
+            self.assertEqual(settings.llm_model, "")
+            self.assertEqual(settings.llm_api_key, "")
+            self.assertEqual(settings.llm_base_url, "")
+            self.assertEqual(settings.llm_language, "en")
+            self.assertIsNone(settings.user_gender)
+            self.assertIsNone(settings.user_birth_year)
+            self.assertIsNone(settings.user_height_cm)
+
     def test_list_sdk_capabilities_offline(self) -> None:
         caps = list_sdk_capabilities()
         self.assertIn("garmin_sdk", caps)
