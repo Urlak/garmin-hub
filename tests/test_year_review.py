@@ -115,7 +115,7 @@ def _seed_year_db(conn, year: int = 2026) -> None:
                 },
                 now_iso,
             )
-    # Add a casual walk to confirm it stays out of training sports
+    # Add a casual walk and motorized ride to confirm they stay out of training sports
     upsert_activity(
         conn,
         {
@@ -125,6 +125,32 @@ def _seed_year_db(conn, year: int = 2026) -> None:
             "name": "PRIVATE WALK",
             "duration_s": 2400.0,
             "distance_m": 3200.0,
+            "raw_json": "{}",
+        },
+        now_iso,
+    )
+    upsert_activity(
+        conn,
+        {
+            "activity_id": "moto-1",
+            "date_iso": f"{year}-07-10",
+            "activity_type": "motorcycling_v2",
+            "name": "PRIVATE RIDE",
+            "duration_s": 3600.0,
+            "distance_m": 45000.0,
+            "raw_json": "{}",
+        },
+        now_iso,
+    )
+    upsert_activity(
+        conn,
+        {
+            "activity_id": "kayak-1",
+            "date_iso": f"{year}-08-10",
+            "activity_type": "kayaking_v2",
+            "name": "PRIVATE KAYAK",
+            "duration_s": 3600.0,
+            "distance_m": 6000.0,
             "raw_json": "{}",
         },
         now_iso,
@@ -143,15 +169,18 @@ class TestYearReview(unittest.TestCase):
                 self.assertEqual(years, [2026])
                 days_cnt, act_cnt = count_year_data(conn, 2026)
                 self.assertEqual(days_cnt, 200)
-                self.assertEqual(act_cnt, 21)
+                self.assertEqual(act_cnt, 23)
 
                 stats = compute_year_review_stats(conn, 2026, today=dt.date(2026, 12, 27))
                 self.assertFalse(stats["coverage"]["is_partial"])
                 self.assertEqual(stats["coverage"]["active_months"], 10)
-                self.assertEqual(stats["coverage"]["training_count"], 20)
+                self.assertEqual(stats["coverage"]["training_count"], 21)
                 self.assertEqual(len(stats["heatmap"]), 365)
 
                 shifts = {s["metric"]: s for s in stats["trajectory"]["shifts"]}
+                for sh in shifts.values():
+                    decimals = 1 if sh["metric"] in {"sleep", "weight", "vo2_max"} else 0
+                    self.assertEqual(sh["delta"], round(sh["end"] - sh["start"], decimals))
                 self.assertEqual(shifts["rhr"]["direction"], "improving")
                 self.assertEqual(shifts["hrv"]["direction"], "improving")
                 self.assertEqual(shifts["vo2_max"]["direction"], "improving")
@@ -171,13 +200,18 @@ class TestYearReview(unittest.TestCase):
                 self.assertGreaterEqual(patterns["post_hard_workout"]["hard_days"], 5)
 
                 sports = stats["sports"]["by_sport"]
-                self.assertEqual(len(sports), 1)
+                sport_keys = [s["sport"] for s in sports]
+                self.assertNotIn("motorcycling_v2", sport_keys)
                 self.assertEqual(sports[0]["sport"], "floor_climbing")
                 self.assertEqual(sports[0]["sessions"], 20)
+                kayak = next(s for s in sports if s["sport"] == "kayaking_v2")
+                self.assertEqual(kayak["label"], "Kayaking")
 
                 serialized_stats = json.dumps(stats)
                 self.assertNotIn("SECRET STAIRS", serialized_stats)
                 self.assertNotIn("PRIVATE WALK", serialized_stats)
+                self.assertNotIn("PRIVATE RIDE", serialized_stats)
+                self.assertNotIn("PRIVATE KAYAK", serialized_stats)
 
                 digest = build_year_review_llm_context(stats)
                 self.assertNotIn("heatmap", digest)

@@ -2962,9 +2962,13 @@ def _activity_end_ms(activity: Mapping[str, Any]) -> float | None:
 
 
 def is_training_activity(activity: Mapping[str, Any]) -> bool:
-    """Return True for sports/training activities; exclude casual walking and light hiking."""
+    """Return True for sports/training activities; exclude walking, light hiking, and motorized rides."""
     sport = str(activity.get("activity_type") or "").strip().lower()
-    if not sport or sport in {"walking", "casual_walking"}:
+    if (
+        not sport
+        or sport in {"walking", "casual_walking", "auto_racing", "driving"}
+        or sport.startswith("motorcycl")
+    ):
         return False
     if sport == "hiking":
         load = _as_float(activity.get("training_load")) or 0.0

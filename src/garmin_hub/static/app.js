@@ -1222,9 +1222,28 @@ function garminHub() {
     },
 
     yearShiftText(sh) {
+      const decimals = (sh.metric === 'sleep' || sh.metric === 'weight' || sh.metric === 'vo2_max') ? 1 : 0;
+      const fmtNum = (v) => (decimals > 0 ? Number(v).toFixed(decimals) : String(Math.round(Number(v))));
       const sign = sh.delta > 0 ? '+' : sh.delta < 0 ? '−' : '±';
       const u = sh.unit ? ` ${sh.unit}` : '';
-      return `${sh.label}: ${sh.start} → ${sh.end}${u} (${sign}${Math.abs(sh.delta)})`;
+      return `${sh.label}: ${fmtNum(sh.start)} → ${fmtNum(sh.end)}${u} (${sign}${fmtNum(Math.abs(sh.delta))})`;
+    },
+
+    yearHeatmapMonths() {
+      const hm = this.yearReview && this.yearReview.stats && this.yearReview.stats.heatmap;
+      if (!Array.isArray(hm) || !hm.length) return [];
+      const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const leadBlanks = hm[0].w || 0;
+      const seen = new Set();
+      const out = [];
+      for (let i = 0; i < hm.length; i += 1) {
+        const m = hm[i].m;
+        if (seen.has(m)) continue;
+        seen.add(m);
+        const col = Math.floor((leadBlanks + i) / 7) + 1;
+        out.push({ label: names[m - 1] || '', col });
+      }
+      return out;
     },
 
     yearHeatmapCells() {
@@ -1316,8 +1335,8 @@ function garminHub() {
       }
       rows.push({
         label: 'Workouts / wk',
-        wd: `${we.weekday.workouts_per_week}`,
-        we: `${we.weekend.workouts_per_week}`,
+        wd: Number(we.weekday.workouts_per_week).toFixed(1),
+        we: Number(we.weekend.workouts_per_week).toFixed(1),
       });
       return rows;
     },
@@ -1359,6 +1378,34 @@ function garminHub() {
         });
       }
       return chips;
+    },
+
+    yearPostHardSubtitle() {
+      const ph = this.yearReview && this.yearReview.stats && this.yearReview.stats.patterns
+        ? this.yearReview.stats.patterns.post_hard_workout
+        : null;
+      if (!ph) return '';
+      const thr = ph.hard_threshold_load ? Math.round(ph.hard_threshold_load) : 50;
+      return `Next-day average after load ≥ ${thr} (${ph.hard_days} hard days vs ${ph.baseline_days} baseline days)`;
+    },
+
+    yearPrimarySports() {
+      const all = this.yearReview && this.yearReview.stats && this.yearReview.stats.sports
+        ? (this.yearReview.stats.sports.by_sport || [])
+        : [];
+      const primary = all.filter((sp) => (sp.sessions || 0) >= 2);
+      return primary.length > 0 ? primary : all;
+    },
+
+    yearSingleSportsLabel() {
+      const all = this.yearReview && this.yearReview.stats && this.yearReview.stats.sports
+        ? (this.yearReview.stats.sports.by_sport || [])
+        : [];
+      const primary = all.filter((sp) => (sp.sessions || 0) >= 2);
+      if (primary.length === 0) return '';
+      const singles = all.filter((sp) => (sp.sessions || 0) < 2);
+      if (!singles.length) return '';
+      return `Also logged (1 session each): ${singles.map((s) => s.label).join(', ')}`;
     },
 
     yearHasMonthlyMix() {

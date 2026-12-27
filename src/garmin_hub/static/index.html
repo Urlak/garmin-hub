@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=31" />
+  <link rel="stylesheet" href="/static/app.css?v=32" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=34" defer></script>
+  <script src="/static/app.js?v=35" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -1310,39 +1310,41 @@
 
     <!-- YEAR IN REVIEW TAB -->
     <section x-show="!loading && tab === 'year'" class="list-stack">
-      <div class="card insight-card insight-pad year-toolbar">
-        <div class="year-tabs" role="group" aria-label="Select year">
-          <template x-for="yr in yearAvailableYears" :key="'yr-tab-' + yr">
-            <button type="button" class="range-btn tabular-nums" :class="{ 'is-active': selectedYear === yr }" @click="selectYear(yr)" x-text="yr"></button>
-          </template>
-          <span class="meta-label" x-show="yearAvailableYears.length === 0">No years yet</span>
+      <div class="card insight-card year-toolbar">
+        <div class="year-toolbar-row">
+          <div class="year-toolbar-left">
+            <div class="year-tabs" role="group" aria-label="Select year">
+              <template x-for="yr in yearAvailableYears" :key="'yr-tab-' + yr">
+                <button type="button" class="range-btn tabular-nums" :class="{ 'is-active': selectedYear === yr }" @click="selectYear(yr)" x-text="yr"></button>
+              </template>
+              <span class="meta-label" x-show="yearAvailableYears.length === 0">No years yet</span>
+            </div>
+            <template x-if="yearReview && yearReview.stats && yearReview.stats.coverage">
+              <div class="year-toolbar-left" style="gap:8px;">
+                <span class="badge-chip tabular-nums" :style="yearCoverageStyle()" x-text="yearCoverageBadge()"></span>
+                <span class="meta-label tabular-nums" x-text="yearCoverageSubtext()"></span>
+              </div>
+            </template>
+          </div>
+          <div class="year-actions" x-show="selectedYear !== null">
+            <button type="button" class="activity-review-btn" :disabled="yearRecalculating || yearGeneratingAi" @click="recalculateYear()">
+              <span x-text="yearRecalculating ? 'Recalculating…' : 'Recalculate'"></span>
+            </button>
+            <button type="button" class="activity-review-btn year-ai-btn" :disabled="yearRecalculating || yearGeneratingAi || !yearLlmConfigured()" @click="generateYearAi()">
+              <span x-text="yearGeneratingAi ? 'Generating…' : (yearReview && yearReview.ai_review ? 'Refresh AI Review' : 'Generate AI Review')"></span>
+            </button>
+          </div>
         </div>
-        <div class="year-actions" x-show="selectedYear !== null">
-          <button type="button" class="activity-review-btn" :disabled="yearRecalculating || yearGeneratingAi" @click="recalculateYear()">
-            <span x-text="yearRecalculating ? 'Recalculating…' : 'Recalculate'"></span>
-          </button>
-          <button type="button" class="activity-review-btn year-ai-btn" :disabled="yearRecalculating || yearGeneratingAi || !yearLlmConfigured()" @click="generateYearAi()">
-            <span x-text="yearGeneratingAi ? 'Generating…' : (yearReview && yearReview.ai_review ? 'Refresh AI Review' : 'Generate AI Review')"></span>
-          </button>
-        </div>
-      </div>
-
-      <div class="banner banner-error" x-show="yearError" x-text="yearError"></div>
-
-      <!-- Coverage / staleness notice -->
-      <div class="card insight-card year-coverage-bar" x-show="yearReview && yearReview.stats && yearReview.stats.coverage">
-        <div class="year-cov-main">
-          <span class="badge-chip tabular-nums" :style="yearCoverageStyle()" x-text="yearCoverageBadge()"></span>
-          <span class="meta-label tabular-nums" x-text="yearCoverageSubtext()"></span>
-        </div>
-        <div class="year-cov-notes">
+        <div class="year-cov-notes" x-show="yearReview && (yearReview.stale_stats || yearReview.stale_ai || (yearReview.stats && yearReview.stats.coverage && yearReview.stats.coverage.is_partial))">
           <span class="info-chip warn-chip" x-show="yearReview && yearReview.stale_stats">New data in archive — click Recalculate to update stats.</span>
           <span class="info-chip warn-chip" x-show="yearReview && !yearReview.stale_stats && yearReview.stale_ai">Stats updated since last AI review — click Refresh AI Review.</span>
-          <span class="meta-label" x-show="yearReview && yearReview.stats.coverage && yearReview.stats.coverage.is_partial">
+          <span class="meta-label" x-show="yearReview && yearReview.stats && yearReview.stats.coverage && yearReview.stats.coverage.is_partial">
             Tip: load older history with <code>uv run garmin-hub backfill --days 365</code>, then click Recalculate.
           </span>
         </div>
       </div>
+
+      <div class="banner banner-error" x-show="yearError" x-text="yearError"></div>
 
       <div class="card empty-state" x-show="yearLoading">Loading Year in Review…</div>
 
@@ -1427,7 +1429,7 @@
             </div>
             <div class="chip-row" style="margin-top:8px;" x-show="yearShifts().length > 0">
               <template x-for="sh in yearShifts()" :key="'ysh-' + sh.metric">
-                <span class="info-chip tabular-nums" :style="yearShiftStyle(sh)" x-text="yearShiftText(sh)"></span>
+                <button type="button" class="info-chip year-shift-btn tabular-nums" :class="{ 'is-selected': yearMetric === sh.metric }" :style="yearShiftStyle(sh)" @click="selectYearMetric(sh.metric)" x-text="yearShiftText(sh)"></button>
               </template>
             </div>
             <div class="year-chart-wrap">
@@ -1447,10 +1449,22 @@
             </div>
 
             <div class="year-heatmap-scroll">
-              <div class="year-heatmap-grid" role="img" :aria-label="selectedYear + ' daily heatmap'">
-                <template x-for="cell in yearHeatmapCells()" :key="cell.key">
-                  <div class="hm-cell" :class="cell.cls" :style="cell.style" :title="cell.title"></div>
-                </template>
+              <div class="year-hm-shell">
+                <div class="year-hm-months" aria-hidden="true">
+                  <template x-for="mo in yearHeatmapMonths()" :key="'hm-m-' + mo.label">
+                    <span :style="{ gridColumn: mo.col }" x-text="mo.label"></span>
+                  </template>
+                </div>
+                <div class="year-hm-days" aria-hidden="true">
+                  <span style="grid-row:1;">Mon</span>
+                  <span style="grid-row:3;">Wed</span>
+                  <span style="grid-row:5;">Fri</span>
+                </div>
+                <div class="year-heatmap-grid" role="img" :aria-label="selectedYear + ' daily heatmap'">
+                  <template x-for="cell in yearHeatmapCells()" :key="cell.key">
+                    <div class="hm-cell" :class="cell.cls" :style="cell.style" :title="cell.title"></div>
+                  </template>
+                </div>
               </div>
             </div>
             <div class="year-hm-legend meta-label">
@@ -1497,7 +1511,7 @@
 
               <div class="year-pattern-card" x-show="yearReview.stats.patterns.post_hard_workout">
                 <div class="meta-label" style="font-weight:700;color:var(--text);">After Hard Workouts</div>
-                <p class="year-chapter-text" x-text="yearReview.stats.patterns.post_hard_workout ? yearReview.stats.patterns.post_hard_workout.summary : ''"></p>
+                <p class="year-chapter-text" x-text="yearPostHardSubtitle()"></p>
                 <div class="chip-row" style="margin-top:6px;">
                   <template x-for="ch in yearPostHardChips()" :key="'yph-' + ch.label">
                     <span class="info-chip tabular-nums" :style="ch.style" x-text="ch.text"></span>
@@ -1532,13 +1546,15 @@
               <canvas x-ref="yearSportsCanvas"></canvas>
             </div>
             <div class="year-sport-grid">
-              <template x-for="sp in yearReview.stats.sports.by_sport" :key="'ysp-' + sp.sport">
+              <template x-for="sp in yearPrimarySports()" :key="'ysp-' + sp.sport">
                 <div class="year-sport-card">
                   <div class="signal-top">
                     <strong x-text="sp.label"></strong>
-                    <span class="badge-chip" x-show="sp.hrr_summary && sp.hrr_summary.trend"
-                          :style="hrrTrendBadgeStyle(sp.hrr_summary)"
-                          x-text="'HRR ' + hrrTrendBadgeLabel(sp.hrr_summary)"></span>
+                    <template x-if="sp.hrr_summary && sp.hrr_summary.trend">
+                      <span class="badge-chip"
+                            :style="hrrTrendBadgeStyle(sp.hrr_summary)"
+                            x-text="'HRR ' + hrrTrendBadgeLabel(sp.hrr_summary)"></span>
+                    </template>
                   </div>
                   <div class="meta-label tabular-nums" x-text="fmtYearSportStats(sp)"></div>
                   <div class="chip-row" style="margin-top:4px;" x-show="sp.year_best && sp.year_best.length">
@@ -1549,6 +1565,7 @@
                 </div>
               </template>
             </div>
+            <div class="meta-label year-single-sports" x-show="yearSingleSportsLabel()" x-text="yearSingleSportsLabel()"></div>
           </article>
         </div>
       </template>

@@ -196,6 +196,11 @@ def _level_from_bb(bb: int | None) -> int:
     return 4
 
 
+def _format_sport_label(sport: str) -> str:
+    cleaned = re.sub(r"_v\d+$", "", (sport or "").strip().lower())
+    return (cleaned or sport or "other").replace("_", " ").title()
+
+
 def _compute_shifts(monthly: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     specs = (
         ("rhr", "rhr_median", "Resting HR", "bpm", "lower_better", 1.5, 0),
@@ -230,14 +235,17 @@ def _compute_shifts(monthly: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
             direction = "improving" if delta < 0 else "declining"
         start_lbl = early[0][0] if len(early) == 1 else f"{early[0][0]}–{early[-1][0]}"
         end_lbl = late[0][0] if len(late) == 1 else f"{late[0][0]}–{late[-1][0]}"
+        start_disp = round(start_val, decimals) if decimals > 0 else int(round(start_val))
+        end_disp = round(end_val, decimals) if decimals > 0 else int(round(end_val))
+        delta_disp = round(end_disp - start_disp, decimals) if decimals > 0 else int(end_disp - start_disp)
         shifts.append(
             {
                 "metric": metric,
                 "label": label,
                 "unit": unit,
-                "start": round(start_val, decimals) if decimals > 0 else int(round(start_val)),
-                "end": round(end_val, decimals) if decimals > 0 else int(round(end_val)),
-                "delta": round(delta, decimals) if decimals > 0 else int(round(delta)),
+                "start": start_disp,
+                "end": end_disp,
+                "delta": delta_disp,
                 "direction": direction,
                 "note": f"{start_lbl} → {end_lbl}",
             }
@@ -634,7 +642,7 @@ def _compute_sports(enriched_activities: Sequence[Mapping[str, Any]]) -> dict[st
                 total = easy_pct + hard_pct
                 easy_min += dur_min * (easy_pct / total)
                 hard_min += dur_min * (hard_pct / total)
-        top_sport = max(sport_counts.items(), key=lambda kv: kv[1])[0].replace("_", " ").title() if sport_counts else None
+        top_sport = _format_sport_label(max(sport_counts.items(), key=lambda kv: kv[1])[0]) if sport_counts else None
         monthly_mix.append(
             {
                 "month": m,
@@ -673,7 +681,7 @@ def _compute_sports(enriched_activities: Sequence[Mapping[str, Any]]) -> dict[st
         by_sport.append(
             {
                 "sport": sp,
-                "label": sp.replace("_", " ").title(),
+                "label": _format_sport_label(sp),
                 "sessions": len(acts),
                 "hours": round(total_s / 3600.0, 1),
                 "distance_km": round(total_m / 1000.0, 1) if total_m > 0 else 0.0,
