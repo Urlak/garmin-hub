@@ -2655,3 +2655,43 @@ button.trend-strip-card:hover {
   line-height: 1.35;
 }
 
+.hrr-trend-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hrr-trend-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.hrr-trend-val-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hrr-trend-val {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.hrr-trend-advice {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.hrr-trend-chart-wrap {
+  position: relative;
+  height: 156px;
+  margin-top: 12px;
+}
+

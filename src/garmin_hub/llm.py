@@ -29,6 +29,7 @@ from garmin_hub.analytics import (
     compute_daily_status,
     compute_readiness,
     compute_sport_context,
+    compute_sport_hrr_summary,
     compute_weight_analytics,
     enrich_activity,
     format_minutes_hm,
@@ -618,6 +619,18 @@ def build_analysis_context(
         enriched_hist.append(enr)
         enriched_by_id[str(enr.get("activity_id") or "")] = enr
 
+    hrr_summary = compute_sport_hrr_summary(enriched_hist)
+    compact_hrr_trends = {
+        sp: _compact_dict(
+            st,
+            ("recent_median_2m_bpm", "baseline_median_2m_bpm", "delta_bpm", "trend", "count"),
+        )
+        for sp, st in hrr_summary.items()
+        if int(st.get("count") or 0) >= 3
+    }
+    if compact_hrr_trends:
+        compact_insights["hrr_trends"] = compact_hrr_trends
+
     recent_activities: list[dict[str, Any]] = []
     for row in act_rows:
         act_id = str(row["activity_id"] or "")
@@ -803,6 +816,7 @@ def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[
         "for 'first_in_archive' or 'returning', NEVER tell the user to run faster or hit elite norms (like 180 spm) — focus on HR/zone control, gentle early-stage form cues (e.g. lighter cadence/shorter stride), gradual progression, and recovery. "
         "For 'regular', compare against prev_same_sport_avg. "
         "If latest_training.hrr_2m_bpm is missing/null OR latest_training.cooldown_detected is true, do NOT comment on or criticize heart rate recovery. "
+        "Treat insights.hrr_trends (multi-session improving/steady/slower) as a recovery trend signal alongside HRV/RHR rather than overreacting to a single workout's hrr_2m_bpm. "
         "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
         "DATA COVERAGE RULE: If insights.data_coverage.unavailable_domains lists metrics (e.g., sleep, hrv, spo2), the user intentionally does not track them. Never treat their absence as an anomaly, never advise wearing the watch to sleep, and base your brief strictly on available metrics. "
         "Use plain language without unexplained acronyms (e.g., spell out 'heart rate variability (HRV)' the first time). "

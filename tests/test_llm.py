@@ -863,6 +863,63 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_build_analysis_context_includes_hrr_trends_when_enough_sessions(self) -> None:
+        from garmin_hub.db import upsert_raw_snapshot
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                drops = [(21, 18), (14, 20), (7, 26), (1, 28)]
+                for idx, (offset, drop) in enumerate(drops):
+                    day = today - dt.timedelta(days=offset)
+                    d_iso = day.isoformat()
+                    end_dt = dt.datetime(day.year, day.month, day.day, 8, 30, 0, tzinfo=dt.UTC)
+                    end_ms = end_dt.timestamp() * 1000.0
+                    hr_vals = [
+                        [end_ms - 60_000, 150],
+                        [end_ms + 60_000, 150 - drop * 0.6],
+                        [end_ms + 120_000, 150 - drop],
+                        [end_ms + 240_000, 150 - drop - 6],
+                        [end_ms + 360_000, 150 - drop - 10],
+                    ]
+                    upsert_raw_snapshot(
+                        conn,
+                        "daily_heart_rate",
+                        d_iso,
+                        {"heartRateValues": hr_vals},
+                        f"{d_iso}T09:00:00Z",
+                    )
+                    upsert_activity(
+                        conn,
+                        {
+                            "activity_id": f"fc-{idx}",
+                            "start_time_utc": f"{d_iso} 08:00:00",
+                            "start_time_local": f"{d_iso} 08:00:00",
+                            "date_iso": d_iso,
+                            "activity_type": "floor_climbing",
+                            "name": f"PRIVATE STAIRS {idx}",
+                            "duration_s": 1800.0,
+                            "avg_hr": 142.0,
+                            "max_hr": 162.0,
+                            "training_load": 40.0,
+                            "raw_json": json.dumps({"endTimeGMT": f"{d_iso} 08:30:00"}),
+                        },
+                        f"{d_iso}T09:00:00Z",
+                    )
+                conn.commit()
+                ctx = build_analysis_context(conn, window_days=14, today=today)
+                serialized = json.dumps(ctx)
+                self.assertNotIn("PRIVATE STAIRS", serialized)
+                hrr_trends = ctx["insights"].get("hrr_trends")
+                self.assertIsNotNone(hrr_trends)
+                self.assertEqual(hrr_trends["floor_climbing"]["count"], 4)
+                self.assertEqual(hrr_trends["floor_climbing"]["trend"], "improving")
+                self.assertGreater(hrr_trends["floor_climbing"]["delta_bpm"], 0)
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

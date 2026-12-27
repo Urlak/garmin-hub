@@ -1,6 +1,6 @@
 /* Alpine.js state + Chart.js renderer for garmin-hub (100% local, zero external CDNs). */
 
-const _charts = { mobile: null, desktop: null };
+const _charts = { mobile: null, desktop: null, hrrTrend: null };
 
 const referenceOverlayPlugin = {
   id: 'referenceOverlay',
@@ -314,6 +314,8 @@ function garminHub() {
     signalsExpanded: false,
     spotlightHelpOpen: false,
     insightHelpOpen: false,
+    hrrHelpOpen: false,
+    hrrTrendSport: null,
     openSignalHelp: {},
     insightSection: 'vitals',
     reasonsOpen: false,
@@ -474,6 +476,7 @@ function garminHub() {
           await this.loadActivities(true);
         } else if (this.tab === 'insights') {
           await this.loadBriefs();
+          this.$nextTick(() => requestAnimationFrame(() => this.drawHrrTrendChart(false)));
         }
       } catch (_err) {
         // Ignore transient background refresh errors
@@ -498,15 +501,21 @@ function garminHub() {
       document.body.classList.toggle('theme-light', !this.darkMode);
       const themeMeta = document.querySelector('meta[name="theme-color"]');
       if (themeMeta) themeMeta.setAttribute('content', this.darkMode ? '#161822' : '#ffffff');
-      this.$nextTick(() => this.drawSpotlight(false));
+      this.$nextTick(() => {
+        this.drawSpotlight(false);
+        this.drawHrrTrendChart(false);
+      });
     },
 
     async setTab(nextTab) {
       this.tab = nextTab;
       if (nextTab === 'activities' && this.activities.length === 0) {
         await this.loadActivities();
-      } else if (nextTab === 'insights' && this.briefs.length === 0) {
-        await this.loadBriefs();
+      } else if (nextTab === 'insights') {
+        if (this.briefs.length === 0) {
+          await this.loadBriefs();
+        }
+        this.$nextTick(() => requestAnimationFrame(() => this.drawHrrTrendChart(false)));
       } else if (nextTab === 'today') {
         this.$nextTick(() => requestAnimationFrame(() => this.drawSpotlight(false)));
       }
@@ -534,6 +543,7 @@ function garminHub() {
         await this.loadBriefs();
       }
       this.$nextTick(() => {
+        requestAnimationFrame(() => this.drawHrrTrendChart(false));
         const el = document.getElementById('insights-drivers');
         if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
@@ -857,6 +867,168 @@ function garminHub() {
       }
       if (hrr.calm_status === 'over_15m') return '>15m';
       return '—';
+    },
+
+    _hrrTrendsPayload() {
+      const days = parseInt(this.range, 10);
+      const active = this.trendsCache[days];
+      if (active && active.hrr_trends) return active.hrr_trends;
+      const fallback = Object.values(this.trendsCache).find((t) => t && t.hrr_trends);
+      return fallback ? fallback.hrr_trends : null;
+    },
+
+    hrrTrendSports() {
+      const payload = this._hrrTrendsPayload();
+      return payload && Array.isArray(payload.sports) ? payload.sports : [];
+    },
+
+    hrrTrendHasData() {
+      return this.hrrTrendSports().length > 0;
+    },
+
+    selectedHrrSport() {
+      const sports = this.hrrTrendSports();
+      if (!sports.length) return null;
+      if (this.hrrTrendSport) {
+        const match = sports.find((s) => s.sport === this.hrrTrendSport);
+        if (match) return match;
+      }
+      const payload = this._hrrTrendsPayload();
+      const def = payload && payload.default_sport;
+      return (def && sports.find((s) => s.sport === def)) || sports[0];
+    },
+
+    selectHrrSport(sport) {
+      this.hrrTrendSport = sport;
+      this.$nextTick(() => requestAnimationFrame(() => this.drawHrrTrendChart(false)));
+    },
+
+    hrrTrendBadgeLabel(summary) {
+      if (!summary || !summary.trend) return 'Building baseline';
+      if (summary.trend === 'improving') return 'Faster';
+      if (summary.trend === 'slower') return 'Slower';
+      return 'Steady';
+    },
+
+    hrrTrendBadgeStyle(summary) {
+      if (!summary || !summary.trend) {
+        return 'background:rgba(148,163,184,0.16);color:var(--text-muted);';
+      }
+      if (summary.trend === 'improving') {
+        return 'background:rgba(45,212,143,0.16);color:var(--success);';
+      }
+      if (summary.trend === 'slower') {
+        return 'background:rgba(245,185,66,0.16);color:var(--warning);';
+      }
+      return 'background:rgba(56,189,248,0.16);color:var(--primary);';
+    },
+
+    hrrTrendDeltaText(summary) {
+      if (!summary || summary.delta_bpm === null || summary.delta_bpm === undefined || !summary.trend) {
+        return '';
+      }
+      const sign = summary.delta_bpm > 0 ? '+' : summary.delta_bpm < 0 ? '−' : '±';
+      return ` (${sign}${Math.abs(summary.delta_bpm)} bpm vs usual)`;
+    },
+
+    drawHrrTrendChart(animate = true, retried = false) {
+      if (_charts.hrrTrend) {
+        _charts.hrrTrend.destroy();
+        _charts.hrrTrend = null;
+      }
+      if (this.tab !== 'insights' || !window.Chart) return;
+      const entry = this.selectedHrrSport();
+      if (!entry || !Array.isArray(entry.points) || entry.points.length < 2) return;
+      const canvas = this.$refs.hrrTrendCanvas;
+      if (!canvas) return;
+      const box = canvas.closest('.hrr-trend-chart-wrap');
+      if (!box || getComputedStyle(box).display === 'none') return;
+      if (canvas.getBoundingClientRect().width === 0) {
+        if (!retried) requestAnimationFrame(() => this.drawHrrTrendChart(animate, true));
+        return;
+      }
+      const trend = entry.summary && entry.summary.trend;
+      const accentVar = trend === 'improving' ? '--success' : trend === 'slower' ? '--warning' : '--primary';
+      const accent = cssVar(accentVar);
+      const textMuted = cssVar('--text-muted');
+      const borderCol = cssVar('--border');
+      const cardBg = cssVar('--card');
+      const labels = entry.points.map((p) => this.formatShortDate(p.date_iso));
+      const rawVals = entry.points.map((p) => p.hrr_2m_bpm);
+      const rollVals = entry.points.map((p) => p.rolling_2m_bpm);
+      const minVal = Math.max(0, Math.floor((Math.min(...rawVals) - 4) / 5) * 5);
+      const maxVal = Math.ceil((Math.max(...rawVals) + 4) / 5) * 5;
+
+      const datasets = [
+        {
+          label: 'Session',
+          data: rawVals,
+          showLine: false,
+          pointRadius: 4.5,
+          pointHoverRadius: 6.5,
+          pointBackgroundColor: accent,
+          pointBorderColor: cardBg,
+          pointBorderWidth: 1.5,
+          order: 2,
+        },
+      ];
+      if (entry.points.length >= 3) {
+        datasets.push({
+          label: 'Trend',
+          data: rollVals,
+          borderColor: accent,
+          backgroundColor: 'transparent',
+          borderWidth: 2.2,
+          tension: 0.35,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          order: 1,
+        });
+      }
+
+      const ctx = canvas.getContext('2d');
+      _charts.hrrTrend = new window.Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: animate ? { duration: 250 } : false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              displayColors: false,
+              filter: (item) => item.datasetIndex === 0,
+              callbacks: {
+                title: (items) => (items.length ? `${labels[items[0].dataIndex]} · ${entry.label}` : ''),
+                label: (item) => {
+                  const pt = entry.points[item.dataIndex];
+                  const fromTxt = pt && pt.hr_end !== null && pt.hr_end !== undefined ? ` (from ${pt.hr_end} bpm)` : '';
+                  return `−${item.raw} bpm${fromTxt}`;
+                },
+              },
+            },
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { color: textMuted, maxTicksLimit: 6, font: { size: 11 } },
+            },
+            y: {
+              min: minVal,
+              max: maxVal,
+              grid: { color: borderCol },
+              ticks: {
+                color: textMuted,
+                maxTicksLimit: 4,
+                font: { size: 11 },
+                callback: (v) => `−${v}`,
+              },
+            },
+          },
+        },
+      });
     },
 
     activityHrrCurvePoints(hrr) {

@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=29" />
+  <link rel="stylesheet" href="/static/app.css?v=30" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=32" defer></script>
+  <script src="/static/app.js?v=33" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -1230,6 +1230,38 @@
             <div class="stat-val" x-text="weeklyIntensityLabel()"></div>
             <div class="meta-label" style="font-size:11.5px;">all movement · vigorous ×2</div>
           </div>
+        </div>
+      </article>
+
+      <!-- Post-Cardio HR Recovery Trend -->
+      <article class="card insight-card insight-pad" x-show="hrrTrendHasData()">
+        <div class="brief-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="title-with-help">
+              <h3 class="insight-title">HR Recovery</h3>
+              <button class="help-btn" type="button" :class="{ 'is-active': hrrHelpOpen }" :aria-expanded="hrrHelpOpen ? 'true' : 'false'" aria-label="Explain HR Recovery" @click="hrrHelpOpen = !hrrHelpOpen">?</button>
+            </div>
+            <span class="badge-chip" :style="hrrTrendBadgeStyle(selectedHrrSport() && selectedHrrSport().summary)" x-text="hrrTrendBadgeLabel(selectedHrrSport() && selectedHrrSport().summary)"></span>
+          </div>
+          <div class="hrr-trend-pills" x-show="hrrTrendSports().length > 1" role="group" aria-label="Cardio sport">
+            <template x-for="sp in hrrTrendSports()" :key="'hrr-sp-' + sp.sport">
+              <button type="button" class="range-btn" :class="{ 'is-active': selectedHrrSport() && selectedHrrSport().sport === sp.sport }" @click="selectHrrSport(sp.sport)" x-text="sp.label"></button>
+            </template>
+          </div>
+        </div>
+        <div class="help-box" x-show="hrrHelpOpen">
+          <strong>2-min heart rate drop</strong>
+          <span>How many beats per minute your pulse drops in the first 2 minutes after cardio (excluding strength, walking, and long cooldowns). Faster drops over several sessions signal improving fitness; slower drops can signal fatigue.</span>
+        </div>
+        <div class="hrr-trend-hero" x-show="selectedHrrSport()">
+          <div class="hrr-trend-val-row">
+            <span class="hrr-trend-val tabular-nums" x-text="selectedHrrSport() ? ('−' + selectedHrrSport().summary.recent_median_2m_bpm + ' bpm') : '—'"></span>
+            <span class="meta-label tabular-nums" x-text="selectedHrrSport() ? ('2-min drop after ' + selectedHrrSport().label + hrrTrendDeltaText(selectedHrrSport().summary)) : ''"></span>
+          </div>
+          <p class="hrr-trend-advice" x-text="selectedHrrSport() ? selectedHrrSport().advice : ''"></p>
+        </div>
+        <div class="hrr-trend-chart-wrap" x-show="selectedHrrSport() && selectedHrrSport().points && selectedHrrSport().points.length >= 2">
+          <canvas x-ref="hrrTrendCanvas"></canvas>
         </div>
       </article>
 

@@ -25,6 +25,7 @@ from garmin_hub.analytics import (
     compute_data_coverage,
     compute_daily_weight_ema_series,
     compute_health_signals,
+    compute_hrr_trends,
     compute_nocturnal_hr_metrics,
     compute_pmc,
     compute_readiness,
@@ -1552,6 +1553,78 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         assert old_ctx is not None
         self.assertEqual(old_ctx["activity_id"], "r-cd")
         self.assertIsNone(compute_sport_context(acts, today=today, target_activity_id="missing"))
+
+    def test_sport_hrr_summary_rolling_median_and_trends(self) -> None:
+        def _act(aid: str, date_iso: str, sport: str, drop: int, hr_end: int = 150, *, cooldown: bool = False) -> dict:
+            return {
+                "activity_id": aid,
+                "date_iso": date_iso,
+                "start_time_utc": f"{date_iso} 08:00:00",
+                "activity_type": sport,
+                "hrr": {"hrr_2m_bpm": drop, "hr_end": hr_end, "cooldown_detected": cooldown},
+            }
+
+        # Floor climbing improving with one low outlier in recent window (median resists outlier)
+        improving_acts = [
+            _act("f1", "2026-11-01", "floor_climbing", 18, 146),
+            _act("f2", "2026-11-08", "floor_climbing", 20, 148),
+            _act("f3", "2026-11-15", "floor_climbing", 19, 147),
+            _act("f4", "2026-11-22", "floor_climbing", 26, 152),
+            _act("f5", "2026-11-29", "floor_climbing", 12, 140),  # single outlier
+            _act("f6", "2026-12-06", "floor_climbing", 28, 153),
+            # Noise/ineligible records must be excluded
+            _act("w1", "2026-12-07", "walking", 35, 110),
+            _act("s1", "2026-12-08", "strength_training", 14, 130),
+            _act("fc", "2026-12-09", "floor_climbing", 5, 105, cooldown=True),
+            # Two running sessions (< 3) -> trend=None, building baseline advice
+            _act("r1", "2026-12-10", "running", 22, 160),
+            _act("r2", "2026-12-12", "treadmill_running", 24, 162),
+        ]
+        summary = compute_sport_hrr_summary(improving_acts)
+        self.assertNotIn("walking", summary)
+        self.assertNotIn("strength_training", summary)
+        fc = summary["floor_climbing"]
+        self.assertEqual(fc["count"], 6)
+        self.assertEqual(fc["baseline_median_2m_bpm"], 19)
+        self.assertEqual(fc["recent_median_2m_bpm"], 26)
+        self.assertEqual(fc["delta_bpm"], 7)
+        self.assertEqual(fc["trend"], "improving")
+        self.assertEqual(fc["median_hr_end"], 148)
+        self.assertIn("avg_2m_bpm", fc)
+        self.assertIn("latest_2m_bpm", fc)
+
+        self.assertIsNone(summary["running"]["trend"])
+        self.assertEqual(summary["running"]["count"], 2)
+        self.assertIsNone(summary["running"]["delta_bpm"])
+
+        # Steady and slower classifications
+        steady_acts = [
+            _act("c1", "2026-11-01", "cycling", 24),
+            _act("c2", "2026-11-08", "cycling", 25),
+            _act("c3", "2026-11-15", "cycling", 26),
+            _act("c4", "2026-11-22", "cycling", 25),
+        ]
+        self.assertEqual(compute_sport_hrr_summary(steady_acts)["cycling"]["trend"], "steady")
+
+        slower_acts = [
+            _act("c1", "2026-11-01", "cycling", 30),
+            _act("c2", "2026-11-08", "cycling", 28),
+            _act("c3", "2026-11-15", "cycling", 29),
+            _act("c4", "2026-11-22", "cycling", 20),
+            _act("c5", "2026-11-29", "cycling", 22),
+            _act("c6", "2026-12-06", "cycling", 21),
+        ]
+        self.assertEqual(compute_sport_hrr_summary(slower_acts)["cycling"]["trend"], "slower")
+
+        trends = compute_hrr_trends(improving_acts, today=dt.date(2026, 12, 15))
+        self.assertEqual(trends["default_sport"], "running")  # most recent clean session
+        self.assertEqual(trends["sports"][0]["sport"], "floor_climbing")  # highest count
+        self.assertEqual(len(trends["sports"][0]["points"]), 6)
+        self.assertEqual(trends["sports"][0]["points"][0]["rolling_2m_bpm"], 18.0)
+        self.assertEqual(trends["sports"][0]["points"][-1]["rolling_2m_bpm"], 26.0)
+        self.assertIn("trending up", trends["sports"][0]["advice"])
+        running_entry = next(s for s in trends["sports"] if s["sport"] == "running")
+        self.assertIn("1 more clean cardio session", running_entry["advice"])
 
 
 if __name__ == "__main__":

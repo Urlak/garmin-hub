@@ -3118,9 +3118,11 @@ def compute_activity_hrr(
 
 
 def compute_sport_hrr_summary(enriched_activities: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Aggregate 2m HRR per normalized sport (excluding cooldown-flagged & strength sessions)."""
-    grouped: dict[str, list[tuple[str, int]]] = {}
+    """Aggregate 2m HRR per normalized cardio sport using rolling medians (excl. strength & cooldowns)."""
+    grouped: dict[str, list[tuple[str, int, float | None]]] = {}
     for act in enriched_activities:
+        if not is_training_activity(act):
+            continue
         sport = _normalize_pr_sport(act.get("activity_type"))
         if not sport or sport == "strength_training":
             continue
@@ -3131,31 +3133,158 @@ def compute_sport_hrr_summary(enriched_activities: Sequence[Mapping[str, Any]]) 
         if drop is None or isinstance(drop, bool):
             continue
         sort_key = str(act.get("start_time_utc") or act.get("start_time_local") or act.get("date_iso") or "")
-        grouped.setdefault(sport, []).append((sort_key, int(drop)))
+        hr_end = _as_float(hrr.get("hr_end"))
+        grouped.setdefault(sport, []).append((sort_key, int(drop), hr_end))
 
     out: dict[str, dict[str, Any]] = {}
     for sport, items in grouped.items():
         items.sort(key=lambda pair: pair[0])
-        vals = [v for _, v in items]
+        vals = [v for _, v, _ in items]
+        hr_ends = [hr for _, _, hr in items if hr is not None]
         avg_val = int(round(sum(vals) / len(vals)))
         latest_val = vals[-1]
+        median_hr_end = int(round(statistics.median(hr_ends))) if hr_ends else None
         trend: str | None = None
-        if len(vals) >= 3:
-            prior_avg = sum(vals[:-1]) / (len(vals) - 1)
-            diff = latest_val - prior_avg
-            if diff >= 4.0:
+        if len(vals) < 3:
+            recent_median_2m = int(round(statistics.median(vals)))
+            baseline_median_2m: int | None = None
+            delta_bpm: int | None = None
+        else:
+            if len(vals) <= 5:
+                recent = vals[-2:]
+                prior = vals[:-2]
+            else:
+                k = min(5, len(vals) // 2)
+                recent = vals[-k:]
+                prior = vals[:-k]
+            recent_med = statistics.median(recent)
+            prior_med = statistics.median(prior)
+            diff = recent_med - prior_med
+            if diff >= 3.0:
                 trend = "improving"
-            elif diff <= -4.0:
+            elif diff <= -3.0:
                 trend = "slower"
             else:
                 trend = "steady"
+            recent_median_2m = int(round(recent_med))
+            baseline_median_2m = int(round(prior_med))
+            delta_bpm = int(round(diff))
         out[sport] = {
             "avg_2m_bpm": avg_val,
             "latest_2m_bpm": latest_val,
             "count": len(vals),
             "trend": trend,
+            "recent_median_2m_bpm": recent_median_2m,
+            "baseline_median_2m_bpm": baseline_median_2m,
+            "delta_bpm": delta_bpm,
+            "median_hr_end": median_hr_end,
         }
     return out
+
+
+_HRR_TREND_ADVICE = {
+    "improving": (
+        "Your heart rate is dropping faster after cardio — aerobic fitness is trending up. "
+        "Keep your current rhythm."
+    ),
+    "steady": "Recovery speed is steady at your usual baseline — keep training as planned.",
+    "slower": (
+        "Recovery has slowed down recently — consider 1–2 lighter days, extra sleep, "
+        "and hydration before pushing hard."
+    ),
+}
+
+
+def compute_hrr_trends(
+    enriched_activities: Sequence[Mapping[str, Any]],
+    *,
+    today: dt.date | None = None,
+) -> dict[str, Any]:
+    """Build per-sport HRR trend series, rolling medians, and plain-English advice for Insights UI."""
+    del today
+    grouped: dict[str, list[tuple[str, str, int, int | None]]] = {}
+    for act in enriched_activities:
+        if not is_training_activity(act):
+            continue
+        sport = _normalize_pr_sport(act.get("activity_type"))
+        if not sport or sport == "strength_training":
+            continue
+        hrr = act.get("hrr")
+        if not isinstance(hrr, Mapping) or hrr.get("cooldown_detected"):
+            continue
+        drop = hrr.get("hrr_2m_bpm")
+        if drop is None or isinstance(drop, bool):
+            continue
+        date_iso = str(act.get("date_iso") or "")[:10]
+        sort_key = str(act.get("start_time_utc") or act.get("start_time_local") or date_iso)
+        hr_end_raw = _as_float(hrr.get("hr_end"))
+        hr_end_int = int(round(hr_end_raw)) if hr_end_raw is not None else None
+        grouped.setdefault(sport, []).append((sort_key, date_iso, int(drop), hr_end_int))
+
+    summaries = compute_sport_hrr_summary(enriched_activities)
+    sports_with_meta: list[tuple[str, int, str, dict[str, Any]]] = []
+    for sport, items in grouped.items():
+        summary = summaries.get(sport)
+        if not summary:
+            continue
+        items.sort(key=lambda pair: pair[0])
+        vals = [v for _, _, v, _ in items]
+        points: list[dict[str, Any]] = []
+        for idx, (_sk, date_iso, drop, hr_end_int) in enumerate(items):
+            win = vals[max(0, idx - 2) : idx + 1]
+            rolling = round(float(statistics.median(win)), 1)
+            points.append(
+                {
+                    "date_iso": date_iso,
+                    "hrr_2m_bpm": drop,
+                    "hr_end": hr_end_int,
+                    "rolling_2m_bpm": rolling,
+                }
+            )
+        count = int(summary["count"])
+        trend = summary.get("trend")
+        if trend in _HRR_TREND_ADVICE:
+            advice = _HRR_TREND_ADVICE[trend]
+        else:
+            remaining = max(1, 3 - count)
+            noun = "session" if remaining == 1 else "sessions"
+            advice = f"Log {remaining} more clean cardio {noun} to see your recovery trend."
+        latest_key = items[-1][0]
+        sports_with_meta.append(
+            (
+                latest_key,
+                count,
+                sport,
+                {
+                    "sport": sport,
+                    "label": sport.replace("_", " ").title(),
+                    "summary": summary,
+                    "advice": advice,
+                    "points": points,
+                },
+            )
+        )
+
+    if not sports_with_meta:
+        return {"default_sport": None, "sports": []}
+
+    # default_sport: most recent clean session (tie-break highest count, then alphabetical).
+    default_candidates = sorted(
+        sports_with_meta,
+        key=lambda t: (t[0], t[1]),
+        reverse=True,
+    )
+    best_latest, best_count = default_candidates[0][0], default_candidates[0][1]
+    default_sport_name = min(t[2] for t in default_candidates if t[0] == best_latest and t[1] == best_count)
+
+    # Order displayed sport tabs by count desc, then latest date desc, then alphabetical.
+    sports_with_meta.sort(key=lambda t: (-t[1], t[2]))
+    sports_with_meta.sort(key=lambda t: t[0], reverse=True)
+    sports_with_meta.sort(key=lambda t: -t[1])
+    return {
+        "default_sport": default_sport_name,
+        "sports": [t[3] for t in sports_with_meta],
+    }
 
 
 def _easy_hard_from_zones(hr_zones: Any) -> tuple[float | None, float | None]:

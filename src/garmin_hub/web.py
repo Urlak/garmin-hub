@@ -30,6 +30,7 @@ from garmin_hub.analytics import (
     compute_daily_pmc_series,
     compute_daily_readiness_series,
     compute_daily_weight_ema_series,
+    compute_hrr_trends,
     compute_pmc,
     compute_readiness,
     compute_sport_context,
@@ -198,6 +199,50 @@ def create_app(
     _stop_sync = threading.Event()
     _hrr_cache: dict[tuple[str, str, str, float | None], dict[str, Any] | None] = {}
     _hrr_cache_max = 500
+
+    def _attach_hrr_cached(conn: Any, rows: list[Any]) -> dict[str, dict[str, Any] | None]:
+        """Load intraday HR only for uncached activity dates and return {activity_id: hrr}."""
+        if not rows:
+            return {}
+        row_dates = [str(r["date_iso"]) for r in rows if r["date_iso"]]
+        hr_meta, resting_map = load_hr_meta_and_resting(conn, row_dates)
+
+        missing_hr_dates: set[str] = set()
+        row_cache_keys: list[tuple[str, str, str, float | None]] = []
+        for r in rows:
+            d_iso = str(r["date_iso"] or "")
+            d_next = next_date_iso(d_iso) or ""
+            key = (
+                str(r["activity_id"]),
+                hr_meta.get(d_iso, ""),
+                hr_meta.get(d_next, "") if d_next else "",
+                resting_map.get(d_iso),
+            )
+            row_cache_keys.append(key)
+            if key not in _hrr_cache:
+                if d_iso and d_iso in hr_meta:
+                    missing_hr_dates.add(d_iso)
+                if d_next and d_next in hr_meta:
+                    missing_hr_dates.add(d_next)
+
+        hr_values_map = load_hr_values_for_dates(conn, sorted(missing_hr_dates)) if missing_hr_dates else {}
+        hrr_by_activity_id: dict[str, dict[str, Any] | None] = {}
+        for r, key in zip(rows, row_cache_keys):
+            r_dict = dict(r)
+            if key in _hrr_cache:
+                hrr = _hrr_cache[key]
+            else:
+                d_iso = str(r_dict.get("date_iso") or "")
+                d_next = next_date_iso(d_iso) or ""
+                merged_vals = list(hr_values_map.get(d_iso, ()))
+                if d_next and d_next in hr_values_map:
+                    merged_vals.extend(hr_values_map[d_next])
+                hrr = compute_activity_hrr(r_dict, merged_vals or None, resting_hr=resting_map.get(d_iso))
+                if len(_hrr_cache) >= _hrr_cache_max:
+                    _hrr_cache.pop(next(iter(_hrr_cache)))
+                _hrr_cache[key] = hrr
+            hrr_by_activity_id[str(r_dict["activity_id"])] = hrr
+        return hrr_by_activity_id
 
     def _sync_loop(api_key: str) -> None:
         from garmin_hub.cli import _run_backfill, _run_sync_cycle
@@ -373,6 +418,23 @@ def create_app(
                 """,
                 (acwr_load_start, today.isoformat()),
             ).fetchall()
+            hrr_start = (today - dt.timedelta(days=max(days, 180) - 1)).isoformat()
+            hrr_candidate_rows = conn.execute(
+                """
+                SELECT activity_id, date_iso, start_time_utc, start_time_local, activity_type,
+                       duration_s, elevation_gain_m, avg_hr, max_hr, training_load, raw_json
+                FROM activities
+                WHERE date_iso BETWEEN ? AND ?
+                """,
+                (hrr_start, today.isoformat()),
+            ).fetchall()
+            cardio_rows = [
+                r
+                for r in hrr_candidate_rows
+                if is_training_activity(dict(r))
+                and _normalize_pr_sport(r["activity_type"]) != "strength_training"
+            ]
+            cardio_hrr_map = _attach_hrr_cached(conn, cardio_rows)
             daily_dicts = [dict(row) for row in daily_rows]
             baseline_dicts = [dict(row) for row in baseline_rows]
             load_dicts = [dict(row) for row in load_rows]
@@ -409,6 +471,10 @@ def create_app(
             for row in daily_dicts
         ]
 
+        cardio_enriched = [
+            {**dict(r), "hrr": cardio_hrr_map.get(str(r["activity_id"]))}
+            for r in cardio_rows
+        ]
         readiness_latest = compute_readiness(baseline_dicts, load_dicts, today=today, baselines=baselines)
         pmc_latest = compute_pmc(load_dicts, today=today)
         return {
@@ -433,6 +499,7 @@ def create_app(
                 user_profile=insights.get("user_profile"),
             ),
             "insights": insights,
+            "hrr_trends": compute_hrr_trends(cardio_enriched, today=today),
         }
 
     @app.get("/api/activities")
@@ -472,50 +539,18 @@ def create_app(
             ).fetchall()
             hr_bounds = load_hr_zone_bounds(conn)
             workout_reviews = _load_workout_reviews_by_activity(conn)
-
-            row_dates = [str(r["date_iso"]) for r in rows if r["date_iso"]]
-            hr_meta, resting_map = load_hr_meta_and_resting(conn, row_dates)
-
-            missing_hr_dates: set[str] = set()
-            row_cache_keys: list[tuple[str, str, str, float | None]] = []
-            for r in rows:
-                d_iso = str(r["date_iso"] or "")
-                d_next = next_date_iso(d_iso) or ""
-                key = (
-                    str(r["activity_id"]),
-                    hr_meta.get(d_iso, ""),
-                    hr_meta.get(d_next, "") if d_next else "",
-                    resting_map.get(d_iso),
-                )
-                row_cache_keys.append(key)
-                if key not in _hrr_cache:
-                    if d_iso and d_iso in hr_meta:
-                        missing_hr_dates.add(d_iso)
-                    if d_next and d_next in hr_meta:
-                        missing_hr_dates.add(d_next)
-
-            hr_values_map = load_hr_values_for_dates(conn, sorted(missing_hr_dates)) if missing_hr_dates else {}
+            hrr_by_activity_id = _attach_hrr_cached(conn, list(rows))
         finally:
             conn.close()
 
-        enriched_rows: list[dict[str, Any]] = []
-        hrr_by_activity_id: dict[str, dict[str, Any] | None] = {}
-        for r, key in zip(rows, row_cache_keys):
-            r_dict = dict(r)
-            if key in _hrr_cache:
-                hrr = _hrr_cache[key]
-            else:
-                d_iso = str(r_dict.get("date_iso") or "")
-                d_next = next_date_iso(d_iso) or ""
-                merged_vals = list(hr_values_map.get(d_iso, ()))
-                if d_next and d_next in hr_values_map:
-                    merged_vals.extend(hr_values_map[d_next])
-                hrr = compute_activity_hrr(r_dict, merged_vals or None, resting_hr=resting_map.get(d_iso))
-                if len(_hrr_cache) >= _hrr_cache_max:
-                    _hrr_cache.pop(next(iter(_hrr_cache)))
-                _hrr_cache[key] = hrr
-            hrr_by_activity_id[str(r_dict["activity_id"])] = hrr
-            enriched_rows.append(enrich_activity(r_dict, hr_zone_bounds=hr_bounds, hrr=hrr))
+        enriched_rows = [
+            enrich_activity(
+                dict(r),
+                hr_zone_bounds=hr_bounds,
+                hrr=hrr_by_activity_id.get(str(r["activity_id"])),
+            )
+            for r in rows
+        ]
 
         enriched_all_for_prs = [
             enrich_activity(

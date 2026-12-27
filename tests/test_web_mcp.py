@@ -256,8 +256,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=32", index_resp.text)
-                self.assertIn("app.css?v=29", index_resp.text)
+                self.assertIn("app.js?v=33", index_resp.text)
+                self.assertIn("app.css?v=30", index_resp.text)
                 self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
                 self.assertIn("hr-curve-stage", index_resp.text)
@@ -456,6 +456,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(tr["comparison"]["window_days"], 14)
                 self.assertEqual(tr["comparison"]["baseline_days"], 60)
                 self.assertEqual(tr["comparison"]["window_count"], 1)
+                self.assertIn("hrr_trends", tr)
+                self.assertIsInstance(tr["hrr_trends"], dict)
 
                 status_resp = client.post(
                     "/mcp",
@@ -788,6 +790,9 @@ class TestWebAndMcp(unittest.TestCase):
                 trends_resp = client.get("/api/trends?days=7").json()
                 self.assertIn("load_target", trends_resp)
                 self.assertIsNotNone(trends_resp["load_target"])
+                self.assertIn("hrr_trends", trends_resp)
+                self.assertIn("default_sport", trends_resp["hrr_trends"])
+                self.assertIn("sports", trends_resp["hrr_trends"])
 
 
 if __name__ == "__main__":

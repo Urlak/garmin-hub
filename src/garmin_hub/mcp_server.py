@@ -14,14 +14,25 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
 from garmin_hub.analytics import (
+    _normalize_pr_sport,
+    compute_activity_hrr,
     compute_baselines,
     compute_health_signals,
     compute_sleep_intelligence,
+    compute_sport_hrr_summary,
     compute_window_comparison,
     enrich_activity,
+    is_training_activity,
     select_latest_vo2_max,
 )
-from garmin_hub.db import connect_db, init_db, user_today
+from garmin_hub.db import (
+    connect_db,
+    init_db,
+    load_hr_meta_and_resting,
+    load_hr_values_for_dates,
+    next_date_iso,
+    user_today,
+)
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
     DAILY_SERIES_FIELDS,
@@ -331,10 +342,12 @@ def create_mcp_server(
         bounded_window = _clamp(window_days, 1, 90)
         bounded_baseline = _clamp(baseline_days, 7, 365)
         lookback = max(bounded_baseline, bounded_window, 90)
+        hrr_lookback = max(lookback, 180)
 
         with _open_db() as conn:
             today = user_today(conn)
             start_iso = (today - dt.timedelta(days=lookback - 1)).isoformat()
+            hrr_start_iso = (today - dt.timedelta(days=hrr_lookback - 1)).isoformat()
             rows = conn.execute(
                 """
                 SELECT date_iso, resting_hr, hrv_last_night, sleep_seconds, steps,
@@ -345,6 +358,41 @@ def create_mcp_server(
                 """,
                 (start_iso, today.isoformat()),
             ).fetchall()
+            act_rows = conn.execute(
+                """
+                SELECT activity_id, date_iso, start_time_utc, start_time_local, activity_type,
+                       duration_s, elevation_gain_m, avg_hr, max_hr, training_load, raw_json
+                FROM activities
+                WHERE date_iso BETWEEN ? AND ?
+                """,
+                (hrr_start_iso, today.isoformat()),
+            ).fetchall()
+            cardio_rows = [
+                dict(r)
+                for r in act_rows
+                if is_training_activity(dict(r))
+                and _normalize_pr_sport(r["activity_type"]) != "strength_training"
+            ]
+            cardio_dates = [str(r["date_iso"]) for r in cardio_rows if r.get("date_iso")]
+            hr_meta, resting_map = load_hr_meta_and_resting(conn, cardio_dates) if cardio_dates else ({}, {})
+            hr_dates_needed: set[str] = set()
+            for r in cardio_rows:
+                d_iso = str(r.get("date_iso") or "")
+                d_next = next_date_iso(d_iso) or ""
+                if d_iso and d_iso in hr_meta:
+                    hr_dates_needed.add(d_iso)
+                if d_next and d_next in hr_meta:
+                    hr_dates_needed.add(d_next)
+            hr_values_map = load_hr_values_for_dates(conn, sorted(hr_dates_needed)) if hr_dates_needed else {}
+        cardio_enriched: list[dict[str, Any]] = []
+        for r in cardio_rows:
+            d_iso = str(r.get("date_iso") or "")
+            d_next = next_date_iso(d_iso) or ""
+            merged_vals = list(hr_values_map.get(d_iso, ()))
+            if d_next and d_next in hr_values_map:
+                merged_vals.extend(hr_values_map[d_next])
+            hrr = compute_activity_hrr(r, merged_vals or None, resting_hr=resting_map.get(d_iso))
+            cardio_enriched.append({**r, "hrr": hrr})
         row_dicts = [dict(row) for row in rows]
         baselines = compute_baselines(row_dicts, today=today)
         comparison = compute_window_comparison(
@@ -358,6 +406,7 @@ def create_mcp_server(
             "baseline_days": bounded_baseline,
             "comparison": comparison,
             "baselines": baselines,
+            "hrr_trends": compute_sport_hrr_summary(cardio_enriched),
         }
 
     @mcp.tool()
