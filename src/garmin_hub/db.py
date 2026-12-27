@@ -268,6 +268,24 @@ CREATE TABLE IF NOT EXISTS service_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_service_events_ts ON service_events (id DESC);
+
+CREATE TABLE IF NOT EXISTS year_reviews (
+    year INTEGER PRIMARY KEY,
+    coverage_days INTEGER NOT NULL,
+    activity_count INTEGER NOT NULL,
+    computed_at TEXT NOT NULL,
+    stats_json TEXT NOT NULL,
+    ai_review_json TEXT,
+    ai_generated_at TEXT,
+    ai_provider TEXT,
+    ai_model TEXT,
+    ai_language TEXT,
+    ai_coverage_days INTEGER,
+    ai_cost_usd REAL,
+    ai_input_tokens INTEGER,
+    ai_output_tokens INTEGER,
+    ai_latency_ms INTEGER
+);
 """
 
 
@@ -657,3 +675,163 @@ def next_date_iso(date_iso: str) -> str | None:
         return (dt.date.fromisoformat(date_iso) + dt.timedelta(days=1)).isoformat()
     except (TypeError, ValueError):
         return None
+
+
+def list_available_years(
+    conn: sqlite3.Connection,
+    *,
+    today: dt.date | None = None,
+) -> list[int]:
+    """Return distinct years (>= 2000) present in daily_metrics or activities, newest first."""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT CAST(substr(date_iso, 1, 4) AS INTEGER) AS yr
+        FROM daily_metrics
+        WHERE date_iso IS NOT NULL AND length(date_iso) >= 4
+        UNION
+        SELECT DISTINCT CAST(substr(date_iso, 1, 4) AS INTEGER) AS yr
+        FROM activities
+        WHERE date_iso IS NOT NULL AND length(date_iso) >= 4
+        ORDER BY yr DESC
+        """
+    ).fetchall()
+    years = sorted(
+        {int(r["yr"]) for r in rows if r["yr"] is not None and 2000 <= int(r["yr"]) <= 2100},
+        reverse=True,
+    )
+    if not years and today is not None:
+        return [today.year]
+    return years
+
+
+def count_year_data(conn: sqlite3.Connection, year: int) -> tuple[int, int]:
+    """Return (daily_rows_count, activity_count) for the given calendar year."""
+    start_iso = f"{year:04d}-01-01"
+    end_iso = f"{year:04d}-12-31"
+    daily_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM daily_metrics WHERE date_iso BETWEEN ? AND ?",
+        (start_iso, end_iso),
+    ).fetchone()
+    act_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM activities WHERE date_iso BETWEEN ? AND ?",
+        (start_iso, end_iso),
+    ).fetchone()
+    return int(daily_row["cnt"] if daily_row else 0), int(act_row["cnt"] if act_row else 0)
+
+
+def get_year_review(conn: sqlite3.Connection, year: int) -> dict[str, Any] | None:
+    """Load persisted year_reviews row with decoded stats and optional ai_review JSON."""
+    row = conn.execute(
+        """
+        SELECT year, coverage_days, activity_count, computed_at, stats_json,
+               ai_review_json, ai_generated_at, ai_provider, ai_model, ai_language,
+               ai_coverage_days, ai_cost_usd, ai_input_tokens, ai_output_tokens, ai_latency_ms
+        FROM year_reviews
+        WHERE year = ?
+        """,
+        (year,),
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        stats = json.loads(row["stats_json"])
+    except (TypeError, json.JSONDecodeError):
+        stats = {}
+    ai_review: dict[str, Any] | None = None
+    if row["ai_review_json"]:
+        try:
+            parsed_ai = json.loads(row["ai_review_json"])
+            if isinstance(parsed_ai, dict):
+                ai_review = parsed_ai
+        except (TypeError, json.JSONDecodeError):
+            ai_review = None
+    return {
+        "year": int(row["year"]),
+        "coverage_days": int(row["coverage_days"]),
+        "activity_count": int(row["activity_count"]),
+        "computed_at": row["computed_at"],
+        "stats": stats if isinstance(stats, dict) else {},
+        "ai_review": ai_review,
+        "ai_generated_at": row["ai_generated_at"],
+        "ai_provider": row["ai_provider"],
+        "ai_model": row["ai_model"],
+        "ai_language": row["ai_language"],
+        "ai_coverage_days": int(row["ai_coverage_days"]) if row["ai_coverage_days"] is not None else None,
+        "ai_cost_usd": float(row["ai_cost_usd"]) if row["ai_cost_usd"] is not None else None,
+        "ai_input_tokens": int(row["ai_input_tokens"]) if row["ai_input_tokens"] is not None else None,
+        "ai_output_tokens": int(row["ai_output_tokens"]) if row["ai_output_tokens"] is not None else None,
+        "ai_latency_ms": int(row["ai_latency_ms"]) if row["ai_latency_ms"] is not None else None,
+    }
+
+
+def upsert_year_review_stats(
+    conn: sqlite3.Connection,
+    *,
+    year: int,
+    coverage_days: int,
+    activity_count: int,
+    computed_at: str,
+    stats: Mapping[str, Any],
+) -> None:
+    """Persist computed stats_json while preserving any existing ai_review_json and AI metadata."""
+    stats_json = json.dumps(stats, ensure_ascii=False, separators=(",", ":"))
+    conn.execute(
+        """
+        INSERT INTO year_reviews (year, coverage_days, activity_count, computed_at, stats_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(year) DO UPDATE SET
+            coverage_days = excluded.coverage_days,
+            activity_count = excluded.activity_count,
+            computed_at = excluded.computed_at,
+            stats_json = excluded.stats_json
+        """,
+        (year, coverage_days, activity_count, computed_at, stats_json),
+    )
+
+
+def upsert_year_review_ai(
+    conn: sqlite3.Connection,
+    *,
+    year: int,
+    ai_review: Mapping[str, Any],
+    ai_generated_at: str,
+    provider: str,
+    model: str,
+    language: str,
+    coverage_days: int,
+    cost_usd: float | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    latency_ms: int | None = None,
+) -> None:
+    """Persist AI narrative review and metadata onto an existing year_reviews row."""
+    ai_json = json.dumps(ai_review, ensure_ascii=False, separators=(",", ":"))
+    conn.execute(
+        """
+        UPDATE year_reviews
+        SET ai_review_json = ?,
+            ai_generated_at = ?,
+            ai_provider = ?,
+            ai_model = ?,
+            ai_language = ?,
+            ai_coverage_days = ?,
+            ai_cost_usd = ?,
+            ai_input_tokens = ?,
+            ai_output_tokens = ?,
+            ai_latency_ms = ?
+        WHERE year = ?
+        """,
+        (
+            ai_json,
+            ai_generated_at,
+            provider,
+            model,
+            language,
+            coverage_days,
+            cost_usd,
+            input_tokens,
+            output_tokens,
+            latency_ms,
+            year,
+        ),
+    )

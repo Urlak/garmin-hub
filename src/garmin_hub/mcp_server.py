@@ -27,12 +27,15 @@ from garmin_hub.analytics import (
 )
 from garmin_hub.db import (
     connect_db,
+    get_year_review,
     init_db,
+    list_available_years,
     load_hr_meta_and_resting,
     load_hr_values_for_dates,
     next_date_iso,
     user_today,
 )
+from garmin_hub.year_review import build_year_review_llm_context, compute_year_review_stats
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
     DAILY_SERIES_FIELDS,
@@ -453,6 +456,32 @@ def create_mcp_server(
                 event_limit=bounded_limit,
                 event_level=level,
             )
+
+    @mcp.tool()
+    def garmin_get_year_review(year: int | None = None) -> dict[str, Any]:
+        """Return a compact personalized Year in Review digest (without the 365-day heatmap array)."""
+        with _open_db() as conn:
+            today = user_today(conn)
+            available = list_available_years(conn, today=today)
+            target_year = int(year) if year is not None else (available[0] if available else today.year)
+            target_year = _clamp(target_year, 2000, 2100)
+            saved = get_year_review(conn, target_year)
+            if saved is not None:
+                stats = saved["stats"]
+                ai_review = saved["ai_review"]
+                computed_at = saved["computed_at"]
+            else:
+                stats = compute_year_review_stats(conn, target_year, today=today)
+                ai_review = None
+                computed_at = None
+        digest = build_year_review_llm_context(stats)
+        return {
+            "year": target_year,
+            "available_years": available,
+            "computed_at": computed_at,
+            **digest,
+            "ai_review": ai_review,
+        }
 
     return mcp
 

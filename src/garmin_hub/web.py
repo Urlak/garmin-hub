@@ -42,12 +42,20 @@ from garmin_hub.analytics import (
 from garmin_hub.config import Settings
 from garmin_hub.db import (
     connect_db,
+    count_year_data,
     get_sync_state,
+    get_year_review,
     init_db,
+    list_available_years,
     load_hr_meta_and_resting,
     load_hr_values_for_dates,
     next_date_iso,
+    upsert_year_review_stats,
     user_today,
+)
+from garmin_hub.year_review import (
+    compute_year_review_stats,
+    run_year_review_ai,
 )
 from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
 from garmin_hub.snapshot import (
@@ -183,6 +191,7 @@ def create_app(
     sync_cooldown_s: float = 60.0,
     brief_runner: Callable[..., dict[str, Any]] | None = None,
     brief_cooldown_s: float = 10.0,
+    year_ai_runner: Callable[..., dict[str, Any]] | None = None,
     background_sync: bool = False,
     backfill_runner: Callable[[Settings, str, int], dict[str, Any]] | None = None,
 ) -> FastAPI:
@@ -725,6 +734,219 @@ def create_app(
             payload = dict(result) if isinstance(result, dict) else {}
             payload["status"] = "ok"
             return JSONResponse(status_code=200, content=payload)
+        finally:
+            _sync_lock.release()
+
+    def _format_year_review_response(
+        saved: dict[str, Any],
+        *,
+        db_days: int,
+        db_acts: int,
+        llm_configured: bool,
+    ) -> dict[str, Any]:
+        ai_meta: dict[str, Any] | None = None
+        if saved.get("ai_review") is not None:
+            ai_meta = {
+                "generated_at": saved.get("ai_generated_at"),
+                "provider": saved.get("ai_provider"),
+                "model": saved.get("ai_model"),
+                "language": saved.get("ai_language"),
+                "coverage_days": saved.get("ai_coverage_days"),
+                "cost_usd": saved.get("ai_cost_usd"),
+                "input_tokens": saved.get("ai_input_tokens"),
+                "output_tokens": saved.get("ai_output_tokens"),
+                "latency_ms": saved.get("ai_latency_ms"),
+            }
+        stale_stats = (db_days != saved["coverage_days"]) or (db_acts != saved["activity_count"])
+        stale_ai = bool(
+            saved.get("ai_review") is not None
+            and (
+                saved.get("ai_coverage_days") != saved["coverage_days"]
+                or stale_stats
+            )
+        )
+        return {
+            "year": saved["year"],
+            "computed_at": saved["computed_at"],
+            "stats": saved["stats"],
+            "ai_review": saved["ai_review"],
+            "ai_meta": ai_meta,
+            "stale_stats": stale_stats,
+            "stale_ai": stale_ai,
+            "current_db_days": db_days,
+            "current_activity_count": db_acts,
+            "llm_configured": llm_configured,
+        }
+
+    def _is_llm_configured() -> bool:
+        return settings.llm_provider.strip().lower() != "none" and bool(settings.llm_model.strip())
+
+    @app.get("/api/year-reviews")
+    def get_year_reviews() -> dict[str, Any]:
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            today = user_today(conn)
+            years = list_available_years(conn, today=today)
+            summaries: dict[str, dict[str, Any]] = {}
+            for yr in years:
+                db_days, db_acts = count_year_data(conn, yr)
+                saved = get_year_review(conn, yr)
+                if saved is None:
+                    summaries[str(yr)] = {
+                        "saved": False,
+                        "has_ai": False,
+                        "coverage_days": 0,
+                        "current_db_days": db_days,
+                        "current_activity_count": db_acts,
+                        "needs_recalc": db_days > 0 or db_acts > 0,
+                    }
+                else:
+                    summaries[str(yr)] = {
+                        "saved": True,
+                        "has_ai": saved["ai_review"] is not None,
+                        "coverage_days": saved["coverage_days"],
+                        "current_db_days": db_days,
+                        "current_activity_count": db_acts,
+                        "needs_recalc": (db_days != saved["coverage_days"]) or (db_acts != saved["activity_count"]),
+                    }
+        finally:
+            conn.close()
+        return {
+            "years": years,
+            "default_year": years[0] if years else None,
+            "summaries": summaries,
+            "llm_configured": _is_llm_configured(),
+        }
+
+    @app.get("/api/year-review")
+    def get_year_review_endpoint(year: int = Query(..., ge=2000, le=2100)) -> dict[str, Any]:
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            today = user_today(conn)
+            saved = get_year_review(conn, year)
+            if saved is None:
+                stats = compute_year_review_stats(conn, year, today=today, hrr_loader=_attach_hrr_cached)
+                now_iso = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                cov = stats.get("coverage") or {}
+                upsert_year_review_stats(
+                    conn,
+                    year=year,
+                    coverage_days=int(cov.get("days_with_data") or 0),
+                    activity_count=int(cov.get("activity_count") or 0),
+                    computed_at=now_iso,
+                    stats=stats,
+                )
+                conn.commit()
+                saved = get_year_review(conn, year)
+            db_days, db_acts = count_year_data(conn, year)
+        finally:
+            conn.close()
+        assert saved is not None
+        return _format_year_review_response(
+            saved,
+            db_days=db_days,
+            db_acts=db_acts,
+            llm_configured=_is_llm_configured(),
+        )
+
+    @app.post("/api/year-review/recalculate")
+    def post_year_review_recalculate(year: int = Query(..., ge=2000, le=2100)) -> dict[str, Any]:
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            today = user_today(conn)
+            stats = compute_year_review_stats(conn, year, today=today, hrr_loader=_attach_hrr_cached)
+            now_iso = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            cov = stats.get("coverage") or {}
+            upsert_year_review_stats(
+                conn,
+                year=year,
+                coverage_days=int(cov.get("days_with_data") or 0),
+                activity_count=int(cov.get("activity_count") or 0),
+                computed_at=now_iso,
+                stats=stats,
+            )
+            conn.commit()
+            saved = get_year_review(conn, year)
+            db_days, db_acts = count_year_data(conn, year)
+        finally:
+            conn.close()
+        assert saved is not None
+        return _format_year_review_response(
+            saved,
+            db_days=db_days,
+            db_acts=db_acts,
+            llm_configured=_is_llm_configured(),
+        )
+
+    @app.post("/api/year-review/ai")
+    def post_year_review_ai(year: int = Query(..., ge=2000, le=2100)) -> JSONResponse:
+        nonlocal _last_brief_at
+        if not _is_llm_configured():
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "LLM is not configured — set LLM_PROVIDER and LLM_MODEL in .env"},
+            )
+        if not _sync_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={"detail": "Sync or another AI review is already running — try again in a moment"},
+            )
+        try:
+            now_mono = time.monotonic()
+            if _last_brief_at is not None and brief_cooldown_s > 0:
+                elapsed = now_mono - _last_brief_at
+                if elapsed < brief_cooldown_s:
+                    remaining = max(1, int(round(brief_cooldown_s - elapsed)))
+                    return JSONResponse(
+                        status_code=429,
+                        content={
+                            "detail": f"Please wait {remaining}s before generating another review",
+                            "retry_after_s": remaining,
+                        },
+                    )
+            conn = connect_db(db_path)
+            try:
+                init_db(conn)
+                today = user_today(conn)
+                stats = compute_year_review_stats(conn, year, today=today, hrr_loader=_attach_hrr_cached)
+                now_iso = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+                cov = stats.get("coverage") or {}
+                upsert_year_review_stats(
+                    conn,
+                    year=year,
+                    coverage_days=int(cov.get("days_with_data") or 0),
+                    activity_count=int(cov.get("activity_count") or 0),
+                    computed_at=now_iso,
+                    stats=stats,
+                )
+                conn.commit()
+                if year_ai_runner is not None:
+                    year_ai_runner(conn, settings, year, stats=stats, today=today)
+                else:
+                    run_year_review_ai(conn, settings, year, stats=stats, today=today)
+                saved = get_year_review(conn, year)
+                db_days, db_acts = count_year_data(conn, year)
+            except Exception as exc:
+                return JSONResponse(
+                    status_code=502,
+                    content={"detail": _format_brief_error_detail(exc)},
+                )
+            finally:
+                conn.close()
+            _last_brief_at = time.monotonic()
+            assert saved is not None
+            return JSONResponse(
+                status_code=200,
+                content=_format_year_review_response(
+                    saved,
+                    db_days=db_days,
+                    db_acts=db_acts,
+                    llm_configured=True,
+                ),
+            )
         finally:
             _sync_lock.release()
 

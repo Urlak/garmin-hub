@@ -1,6 +1,6 @@
 /* Alpine.js state + Chart.js renderer for garmin-hub (100% local, zero external CDNs). */
 
-const _charts = { mobile: null, desktop: null, hrrTrend: null };
+const _charts = { mobile: null, desktop: null, hrrTrend: null, yearTrajectory: null, yearSports: null };
 
 const referenceOverlayPlugin = {
   id: 'referenceOverlay',
@@ -316,6 +316,17 @@ function garminHub() {
     insightHelpOpen: false,
     hrrHelpOpen: false,
     hrrTrendSport: null,
+    yearAvailableYears: [],
+    yearSummaries: {},
+    yearLlmFlag: false,
+    selectedYear: null,
+    yearReview: null,
+    yearLoading: false,
+    yearRecalculating: false,
+    yearGeneratingAi: false,
+    yearError: '',
+    yearMetric: 'rhr',
+    yearHeatmapMode: 'load',
     openSignalHelp: {},
     insightSection: 'vitals',
     reasonsOpen: false,
@@ -477,6 +488,8 @@ function garminHub() {
         } else if (this.tab === 'insights') {
           await this.loadBriefs();
           this.$nextTick(() => requestAnimationFrame(() => this.drawHrrTrendChart(false)));
+        } else if (this.tab === 'year') {
+          await this.loadYearReviews(true);
         }
       } catch (_err) {
         // Ignore transient background refresh errors
@@ -504,6 +517,7 @@ function garminHub() {
       this.$nextTick(() => {
         this.drawSpotlight(false);
         this.drawHrrTrendChart(false);
+        this.drawYearCharts(false);
       });
     },
 
@@ -516,6 +530,12 @@ function garminHub() {
           await this.loadBriefs();
         }
         this.$nextTick(() => requestAnimationFrame(() => this.drawHrrTrendChart(false)));
+      } else if (nextTab === 'year') {
+        if (!this.yearReview) {
+          await this.loadYearReviews();
+        } else {
+          this.$nextTick(() => requestAnimationFrame(() => this.drawYearCharts(false)));
+        }
       } else if (nextTab === 'today') {
         this.$nextTick(() => requestAnimationFrame(() => this.drawSpotlight(false)));
       }
@@ -1026,6 +1046,446 @@ function garminHub() {
                 callback: (v) => `−${v}`,
               },
             },
+          },
+        },
+      });
+    },
+
+    yearLlmConfigured() {
+      return Boolean((this.yearReview && this.yearReview.llm_configured) || this.yearLlmFlag);
+    },
+
+    isYearDomainUnavailable(domain) {
+      const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
+      const list = cov && Array.isArray(cov.unavailable_domains) ? cov.unavailable_domains : [];
+      return list.includes(domain);
+    },
+
+    async loadYearReviews(forceReload = false) {
+      this.yearError = '';
+      try {
+        const resp = await fetch('/api/year-reviews', { cache: 'no-store' });
+        if (!resp.ok) {
+          this.yearError = `Failed to load years (HTTP ${resp.status}).`;
+          return;
+        }
+        const data = await resp.json();
+        this.yearAvailableYears = Array.isArray(data.years) ? data.years : [];
+        this.yearSummaries = data.summaries || {};
+        this.yearLlmFlag = Boolean(data.llm_configured);
+        const target = (this.selectedYear && this.yearAvailableYears.includes(this.selectedYear))
+          ? this.selectedYear
+          : data.default_year;
+        if (target !== null && target !== undefined) {
+          if (forceReload || !this.yearReview || this.yearReview.year !== target) {
+            await this.selectYear(target);
+          } else {
+            this.$nextTick(() => requestAnimationFrame(() => this.drawYearCharts(false)));
+          }
+        }
+      } catch (err) {
+        this.yearError = `Failed to load years: ${err.message}`;
+      }
+    },
+
+    async selectYear(year) {
+      this.selectedYear = year;
+      this.yearLoading = true;
+      this.yearError = '';
+      try {
+        const resp = await fetch(`/api/year-review?year=${year}`, { cache: 'no-store' });
+        if (!resp.ok) {
+          this.yearError = `Failed to load ${year} review (HTTP ${resp.status}).`;
+          return;
+        }
+        this.yearReview = await resp.json();
+        this._syncYearMetricSelection();
+        this.$nextTick(() => requestAnimationFrame(() => this.drawYearCharts(false)));
+      } catch (err) {
+        this.yearError = `Failed to load ${year} review: ${err.message}`;
+      } finally {
+        this.yearLoading = false;
+      }
+    },
+
+    async recalculateYear() {
+      if (!this.selectedYear || this.yearRecalculating) return;
+      this.yearRecalculating = true;
+      this.yearError = '';
+      try {
+        const resp = await fetch(`/api/year-review/recalculate?year=${this.selectedYear}`, { method: 'POST' });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.yearError = body.detail || `Recalculate failed (HTTP ${resp.status}).`;
+          return;
+        }
+        this.yearReview = body;
+        this._syncYearMetricSelection();
+        this.$nextTick(() => requestAnimationFrame(() => this.drawYearCharts(false)));
+      } catch (err) {
+        this.yearError = `Recalculate failed: ${err.message}`;
+      } finally {
+        this.yearRecalculating = false;
+      }
+    },
+
+    async generateYearAi() {
+      if (!this.selectedYear || this.yearGeneratingAi) return;
+      this.yearGeneratingAi = true;
+      this.yearError = '';
+      try {
+        const resp = await fetch(`/api/year-review/ai?year=${this.selectedYear}`, { method: 'POST' });
+        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.yearError = body.detail || `AI review failed (HTTP ${resp.status}).`;
+          return;
+        }
+        this.yearReview = body;
+      } catch (err) {
+        this.yearError = `AI review failed: ${err.message}`;
+      } finally {
+        this.yearGeneratingAi = false;
+      }
+    },
+
+    _syncYearMetricSelection() {
+      const avail = this.yearAvailableMetrics();
+      if (avail.length && !avail.some((m) => m.key === this.yearMetric)) {
+        this.yearMetric = avail[0].key;
+      }
+      if (this.yearHeatmapMode === 'sleep' && this.isYearDomainUnavailable('sleep')) {
+        this.yearHeatmapMode = 'load';
+      }
+      if (this.yearHeatmapMode === 'bb' && this.isYearDomainUnavailable('body_battery')) {
+        this.yearHeatmapMode = 'load';
+      }
+    },
+
+    yearCoverageBadge() {
+      const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
+      if (!cov) return '';
+      return `${cov.days_with_data} / ${cov.calendar_days_elapsed} days · ${Math.round(cov.coverage_pct)}%`;
+    },
+
+    yearCoverageStyle() {
+      const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
+      if (!cov) return '';
+      if (cov.is_partial) return 'background:rgba(245,185,66,0.16);color:var(--warning);';
+      return 'background:rgba(45,212,143,0.16);color:var(--success);';
+    },
+
+    yearCoverageSubtext() {
+      const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
+      if (!cov) return '';
+      const span = (cov.first_date && cov.last_date) ? `${cov.first_date} → ${cov.last_date}` : 'No days synced yet';
+      return `${span} · ${cov.training_count} workouts · ${cov.active_months} mo`;
+    },
+
+    fmtYearAiMeta() {
+      const m = this.yearReview && this.yearReview.ai_meta;
+      if (!m || !m.generated_at) return '';
+      const parts = [this.formatShortDate(m.generated_at)];
+      if (m.model) parts.push(m.model);
+      if (m.cost_usd !== null && m.cost_usd !== undefined) parts.push(`$${Number(m.cost_usd).toFixed(4)}`);
+      return parts.join(' · ');
+    },
+
+    yearAvailableMetrics() {
+      const monthly = this.yearReview && this.yearReview.stats && this.yearReview.stats.trajectory
+        ? (this.yearReview.stats.trajectory.monthly || [])
+        : [];
+      const defs = [
+        { key: 'rhr', field: 'rhr_median', label: 'RHR', unit: 'bpm', colorVar: '--c-rhr' },
+        { key: 'hrv', field: 'hrv_median', label: 'HRV', unit: 'ms', colorVar: '--c-hrv' },
+        { key: 'sleep', field: 'sleep_hours_avg', label: 'Sleep', unit: 'h', colorVar: '--c-sleep' },
+        { key: 'weight', field: 'weight_kg_avg', label: 'Weight', unit: 'kg', colorVar: '--c-weight' },
+        { key: 'vo2_max', field: 'vo2_max_latest', label: 'VO2 max', unit: '', colorVar: '--success' },
+        { key: 'hrr', field: 'hrr_2m_median', label: 'HRR', unit: 'bpm', colorVar: '--primary' },
+      ];
+      return defs.filter((d) => monthly.some((m) => m[d.field] !== null && m[d.field] !== undefined));
+    },
+
+    selectYearMetric(key) {
+      this.yearMetric = key;
+      this.$nextTick(() => requestAnimationFrame(() => this.drawYearTrajectoryChart(false)));
+    },
+
+    yearShifts() {
+      const traj = this.yearReview && this.yearReview.stats && this.yearReview.stats.trajectory;
+      return traj && Array.isArray(traj.shifts) ? traj.shifts : [];
+    },
+
+    yearShiftStyle(sh) {
+      if (sh.direction === 'improving') return 'background:rgba(45,212,143,0.14);color:var(--success);';
+      if (sh.direction === 'declining') return 'background:rgba(245,185,66,0.14);color:var(--warning);';
+      return 'background:rgba(148,163,184,0.14);color:var(--text-muted);';
+    },
+
+    yearShiftText(sh) {
+      const sign = sh.delta > 0 ? '+' : sh.delta < 0 ? '−' : '±';
+      const u = sh.unit ? ` ${sh.unit}` : '';
+      return `${sh.label}: ${sh.start} → ${sh.end}${u} (${sign}${Math.abs(sh.delta)})`;
+    },
+
+    yearHeatmapCells() {
+      const hm = this.yearReview && this.yearReview.stats && this.yearReview.stats.heatmap;
+      if (!Array.isArray(hm) || !hm.length) return [];
+      const mode = this.yearHeatmapMode || 'load';
+      const leadBlanks = hm[0].w || 0;
+      const cells = [];
+      for (let i = 0; i < leadBlanks; i += 1) {
+        cells.push({ key: `blank-${i}`, cls: 'is-blank', style: '', title: '' });
+      }
+      for (const d of hm) {
+        const lvl = mode === 'sleep' ? d.sleep_lvl : mode === 'bb' ? d.bb_lvl : d.load_lvl;
+        let valText = 'No data';
+        if (mode === 'sleep' && d.sleep_h !== null && d.sleep_h !== undefined) {
+          valText = `${d.sleep_h}h sleep`;
+        } else if (mode === 'bb' && d.bb !== null && d.bb !== undefined) {
+          valText = `BB high ${d.bb}`;
+        } else if (mode === 'load' && d.load !== null && d.load !== undefined) {
+          valText = `Load ${d.load}`;
+        }
+        cells.push({
+          key: d.d,
+          cls: `lvl-${lvl || 0}`,
+          style: '',
+          title: `${d.d}: ${valText}`,
+        });
+      }
+      return cells;
+    },
+
+    yearSeasonTiles() {
+      const s = this.yearReview && this.yearReview.stats && this.yearReview.stats.seasons;
+      if (!s) return [];
+      const tiles = [];
+      if (s.best_month) {
+        tiles.push({ label: 'Best Recovery Month', value: s.best_month.label, sub: s.best_month.reason });
+      }
+      if (s.most_active_month) {
+        tiles.push({
+          label: 'Most Active Month',
+          value: s.most_active_month.label,
+          sub: `${s.most_active_month.workouts} workouts · load ${Math.round(s.most_active_month.load)}`,
+        });
+      }
+      if (s.toughest_month) {
+        tiles.push({ label: 'Toughest Month', value: s.toughest_month.label, sub: s.toughest_month.reason });
+      }
+      if (s.longest_workout_week_streak > 0 || s.longest_step_goal_streak > 0) {
+        tiles.push({
+          label: 'Longest Streak',
+          value: s.longest_workout_week_streak > 0
+            ? `${s.longest_workout_week_streak} wk`
+            : `${s.longest_step_goal_streak} d`,
+          sub: s.longest_step_goal_streak > 0
+            ? `step goal best: ${s.longest_step_goal_streak}d`
+            : `longest gap: ${s.longest_rest_gap_days}d`,
+        });
+      }
+      return tiles;
+    },
+
+    yearWeekdayRows() {
+      const we = this.yearReview && this.yearReview.stats && this.yearReview.stats.patterns
+        ? this.yearReview.stats.patterns.weekday_vs_weekend
+        : null;
+      if (!we) return [];
+      const rows = [];
+      if (we.weekday.steps_avg !== null || we.weekend.steps_avg !== null) {
+        rows.push({
+          label: 'Avg steps',
+          wd: we.weekday.steps_avg !== null ? we.weekday.steps_avg.toLocaleString() : '—',
+          we: we.weekend.steps_avg !== null ? we.weekend.steps_avg.toLocaleString() : '—',
+        });
+      }
+      if (we.weekday.sleep_hours_avg !== null || we.weekend.sleep_hours_avg !== null) {
+        rows.push({
+          label: 'Avg sleep',
+          wd: we.weekday.sleep_hours_avg !== null ? `${we.weekday.sleep_hours_avg.toFixed(1)}h` : '—',
+          we: we.weekend.sleep_hours_avg !== null ? `${we.weekend.sleep_hours_avg.toFixed(1)}h` : '—',
+        });
+      }
+      if (we.weekday.stress_avg !== null || we.weekend.stress_avg !== null) {
+        rows.push({
+          label: 'Avg stress',
+          wd: we.weekday.stress_avg !== null ? `${we.weekday.stress_avg}` : '—',
+          we: we.weekend.stress_avg !== null ? `${we.weekend.stress_avg}` : '—',
+        });
+      }
+      rows.push({
+        label: 'Workouts / wk',
+        wd: `${we.weekday.workouts_per_week}`,
+        we: `${we.weekend.workouts_per_week}`,
+      });
+      return rows;
+    },
+
+    yearPostHardChips() {
+      const ph = this.yearReview && this.yearReview.stats && this.yearReview.stats.patterns
+        ? this.yearReview.stats.patterns.post_hard_workout
+        : null;
+      if (!ph) return [];
+      const chips = [];
+      if (ph.hrv_delta !== null && ph.hrv_delta !== undefined) {
+        const good = ph.hrv_delta >= 0;
+        chips.push({
+          label: 'HRV',
+          text: `HRV ${ph.hrv_delta >= 0 ? '+' : '−'}${Math.abs(ph.hrv_delta)} ms`,
+          style: good ? 'background:rgba(45,212,143,0.14);color:var(--success);' : 'background:rgba(245,185,66,0.14);color:var(--warning);',
+        });
+      }
+      if (ph.rhr_delta !== null && ph.rhr_delta !== undefined) {
+        const good = ph.rhr_delta <= 0;
+        chips.push({
+          label: 'RHR',
+          text: `RHR ${ph.rhr_delta >= 0 ? '+' : '−'}${Math.abs(ph.rhr_delta)} bpm`,
+          style: good ? 'background:rgba(45,212,143,0.14);color:var(--success);' : 'background:rgba(245,185,66,0.14);color:var(--warning);',
+        });
+      }
+      if (ph.sleep_delta_min !== null && ph.sleep_delta_min !== undefined) {
+        chips.push({
+          label: 'Sleep',
+          text: `Sleep ${ph.sleep_delta_min >= 0 ? '+' : '−'}${Math.abs(ph.sleep_delta_min)}m`,
+          style: 'background:rgba(148,163,184,0.14);color:var(--text-muted);',
+        });
+      }
+      if (ph.bb_delta !== null && ph.bb_delta !== undefined) {
+        chips.push({
+          label: 'BB',
+          text: `BB ${ph.bb_delta >= 0 ? '+' : '−'}${Math.abs(ph.bb_delta)}`,
+          style: ph.bb_delta >= 0 ? 'background:rgba(45,212,143,0.14);color:var(--success);' : 'background:rgba(245,185,66,0.14);color:var(--warning);',
+        });
+      }
+      return chips;
+    },
+
+    yearHasMonthlyMix() {
+      const mix = this.yearReview && this.yearReview.stats && this.yearReview.stats.sports
+        ? (this.yearReview.stats.sports.monthly_mix || [])
+        : [];
+      return mix.some((m) => (m.easy_min || 0) + (m.hard_min || 0) > 0);
+    },
+
+    fmtYearSportStats(sp) {
+      const parts = [`${sp.sessions} ${sp.sessions === 1 ? 'session' : 'sessions'}`, `${sp.hours}h`];
+      if (sp.distance_km > 0) parts.push(`${sp.distance_km} km`);
+      if (sp.elevation_m > 0) parts.push(`${sp.elevation_m} m elev`);
+      return parts.join(' · ');
+    },
+
+    drawYearCharts(animate = true) {
+      this.drawYearTrajectoryChart(animate);
+      this.drawYearSportsChart(animate);
+    },
+
+    drawYearTrajectoryChart(animate = true) {
+      if (_charts.yearTrajectory) {
+        _charts.yearTrajectory.destroy();
+        _charts.yearTrajectory = null;
+      }
+      if (this.tab !== 'year' || !window.Chart || !this.yearReview) return;
+      const canvas = this.$refs.yearTrajectoryCanvas;
+      if (!canvas || canvas.getBoundingClientRect().width === 0) return;
+      const meta = this.yearAvailableMetrics().find((m) => m.key === this.yearMetric);
+      if (!meta) return;
+      const monthly = this.yearReview.stats.trajectory.monthly || [];
+      const labels = monthly.map((m) => m.label);
+      const values = monthly.map((m) => m[meta.field]);
+      const accent = cssVar(meta.colorVar || '--primary');
+      const textMuted = cssVar('--text-muted');
+      const borderCol = cssVar('--border');
+      const cardBg = cssVar('--card');
+
+      _charts.yearTrajectory = new window.Chart(canvas.getContext('2d'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: meta.label,
+            data: values,
+            borderColor: accent,
+            backgroundColor: 'transparent',
+            borderWidth: 2.5,
+            pointRadius: 4,
+            pointHoverRadius: 6,
+            pointBackgroundColor: accent,
+            pointBorderColor: cardBg,
+            pointBorderWidth: 1.5,
+            spanGaps: true,
+            tension: 0.3,
+          }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: animate ? { duration: 250 } : false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              displayColors: false,
+              callbacks: {
+                label: (item) => `${meta.label}: ${item.raw}${meta.unit ? ' ' + meta.unit : ''}`,
+              },
+            },
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: textMuted, font: { size: 11 } } },
+            y: { grid: { color: borderCol }, ticks: { color: textMuted, maxTicksLimit: 5, font: { size: 11 } } },
+          },
+        },
+      });
+    },
+
+    drawYearSportsChart(animate = true) {
+      if (_charts.yearSports) {
+        _charts.yearSports.destroy();
+        _charts.yearSports = null;
+      }
+      if (this.tab !== 'year' || !window.Chart || !this.yearReview || !this.yearHasMonthlyMix()) return;
+      const canvas = this.$refs.yearSportsCanvas;
+      if (!canvas || canvas.getBoundingClientRect().width === 0) return;
+      const mix = this.yearReview.stats.sports.monthly_mix || [];
+      const textMuted = cssVar('--text-muted');
+      const borderCol = cssVar('--border');
+
+      _charts.yearSports = new window.Chart(canvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: mix.map((m) => m.label),
+          datasets: [
+            {
+              label: 'Easy (Z1–Z2)',
+              data: mix.map((m) => m.easy_min),
+              backgroundColor: 'rgba(56, 189, 248, 0.85)',
+              borderRadius: 4,
+              stack: 'mix',
+            },
+            {
+              label: 'Hard (Z3–Z5)',
+              data: mix.map((m) => m.hard_min),
+              backgroundColor: 'rgba(167, 139, 250, 0.85)',
+              borderRadius: 4,
+              stack: 'mix',
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: animate ? { duration: 250 } : false,
+          plugins: {
+            legend: { display: true, labels: { color: textMuted, boxWidth: 10, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (item) => `${item.dataset.label}: ${item.raw} min`,
+              },
+            },
+          },
+          scales: {
+            x: { stacked: true, grid: { display: false }, ticks: { color: textMuted, font: { size: 11 } } },
+            y: { stacked: true, grid: { color: borderCol }, ticks: { color: textMuted, maxTicksLimit: 4, font: { size: 11 } } },
           },
         },
       });

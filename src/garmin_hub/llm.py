@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -1093,6 +1093,7 @@ def call_llm(
     base_url: str = "",
     expected_status: str | None = None,
     expected_workout_id: str | None = None,
+    response_parser: Callable[[str], dict[str, Any]] | None = None,
     env: Mapping[str, str] | None = None,
     client: httpx.Client | None = None,
     timeout_s: float = 60.0,
@@ -1194,11 +1195,14 @@ def call_llm(
             if owns_client:
                 http.close()
 
-        summary = parse_brief_json(
-            raw_text,
-            expected_status=expected_status,
-            expected_workout_id=expected_workout_id,
-        )
+        if response_parser is not None:
+            summary = response_parser(raw_text)
+        else:
+            summary = parse_brief_json(
+                raw_text,
+                expected_status=expected_status,
+                expected_workout_id=expected_workout_id,
+            )
         latency_ms = int(round((time.monotonic() - started) * 1000))
         cost_usd = estimate_cost_usd(norm_model, input_tokens, output_tokens, provider_cost=provider_cost)
         return LlmRunResult(

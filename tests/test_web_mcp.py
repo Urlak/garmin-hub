@@ -35,6 +35,7 @@ EXPECTED_MCP_TOOLS = {
     "garmin_get_trends",
     "garmin_get_llm_briefs",
     "garmin_get_system_status",
+    "garmin_get_year_review",
 }
 
 
@@ -256,8 +257,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=33", index_resp.text)
-                self.assertIn("app.css?v=30", index_resp.text)
+                self.assertIn("app.js?v=34", index_resp.text)
+                self.assertIn("app.css?v=31", index_resp.text)
                 self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
                 self.assertIn("hr-curve-stage", index_resp.text)
@@ -793,6 +794,100 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("hrr_trends", trends_resp)
                 self.assertIn("default_sport", trends_resp["hrr_trends"])
                 self.assertIn("sports", trends_resp["hrr_trends"])
+
+    def test_year_review_endpoints_and_mcp_tool(self) -> None:
+        from garmin_hub.db import upsert_year_review_ai
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = dt.date(2026, 12, 27)
+                upsert_daily_metric(
+                    conn,
+                    today.isoformat(),
+                    {"steps": 9000, "step_goal": 10000, "resting_hr": 52, "stress_avg": 24},
+                    "2026-12-27T12:00:00Z",
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            def _fake_ai(c, _settings, year: int, **_kwargs):
+                upsert_year_review_ai(
+                    c,
+                    year=year,
+                    ai_review={
+                        "headline": "Strong finish",
+                        "archetype": "Steady Climber",
+                        "overview": "Based on 1 tracked day.",
+                        "chapters": [],
+                        "what_worked": ["Consistency"],
+                        "blind_spot": "Short sample",
+                        "next_year_focus": ["Backfill history"],
+                    },
+                    ai_generated_at="2026-12-27T13:00:00Z",
+                    provider="openrouter",
+                    model="fake-model",
+                    language="en",
+                    coverage_days=1,
+                )
+                c.commit()
+                return {}
+
+            app_unconf = create_app(_make_settings(data_dir, mcp_api_key="test-key"))
+            with TestClient(app_unconf) as client:
+                list_resp = client.get("/api/year-reviews").json()
+                self.assertEqual(list_resp["years"], [2026])
+                self.assertFalse(list_resp["llm_configured"])
+
+                get_resp = client.get("/api/year-review?year=2026")
+                self.assertEqual(get_resp.status_code, 200)
+                body = get_resp.json()
+                self.assertEqual(body["year"], 2026)
+                self.assertIn("heatmap", body["stats"])
+                self.assertIsNone(body["ai_review"])
+
+                ai_503 = client.post("/api/year-review/ai?year=2026")
+                self.assertEqual(ai_503.status_code, 503)
+
+                mcp_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 99,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_get_year_review", "arguments": {"year": 2026}},
+                    },
+                    headers={"Authorization": "Bearer test-key"},
+                )
+                self.assertEqual(mcp_resp.status_code, 200)
+                payload = _parse_tool_payload(mcp_resp.json())
+                self.assertEqual(payload["year"], 2026)
+                self.assertNotIn("heatmap", payload)
+
+            app_llm = create_app(
+                _make_settings(
+                    data_dir,
+                    mcp_api_key="test-key",
+                    llm_provider="openrouter",
+                    llm_model="fake-model",
+                ),
+                year_ai_runner=_fake_ai,
+                brief_cooldown_s=60.0,
+            )
+            with TestClient(app_llm) as client:
+                ai_ok = client.post("/api/year-review/ai?year=2026")
+                self.assertEqual(ai_ok.status_code, 200)
+                self.assertEqual(ai_ok.json()["ai_review"]["archetype"], "Steady Climber")
+
+                ai_429 = client.post("/api/year-review/ai?year=2026")
+                self.assertEqual(ai_429.status_code, 429)
+
+                recalc = client.post("/api/year-review/recalculate?year=2026")
+                self.assertEqual(recalc.status_code, 200)
+                self.assertEqual(recalc.json()["ai_review"]["archetype"], "Steady Climber")
 
 
 if __name__ == "__main__":

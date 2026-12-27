@@ -15,7 +15,7 @@ flowchart LR
     end
 
     subgraph storage["Local Storage (./data)"]
-        db[("garmin.sqlite\n7 WAL tables")]
+        db[("garmin.sqlite\n8 WAL tables")]
         snap["garmin.json\nAtomic schema v1"]
     end
 
@@ -63,8 +63,9 @@ flowchart LR
 | `collector.py` | `sync_window`, `sync_recent` (4d), chunked `backfill` (28d); handles nested `daily_summaries` and sparse `vo2_max` | Calls injected client, writes SQLite |
 | `analytics.py` | Pure deterministic baselines (`7d/28d/90d`), `Readiness (est.)`, `ACWR`, `PMC` (`CTL`/`ATL`/`TSB` + `Ramp Rate`, TRIMP fallback), `load_target` (daily effort budget + 7d hit rate), `energy_timeline` (chronological BB events), `sleep_schedule_7d` (consistency bars + suggested bedtime), `activity_prs` (per-sport PRs gated to `>= 2` sessions, excl. strength), activity enrichment (`Relative Effort`, `net_active_kcal`, `GAP`, `VAM`, estimated `watch_strength_summary`), `Health Signals` (6 signals incl. `hr_dip`), `Sleep Intelligence` (late-sync fallback + drivers + qualifiers), `Weight EMA/Goal/TDEE/ETA`, `Fitness Age levers`, `Cardio/Load Quality` (`bb_drivers_7d`), and nocturnal HR (`hr_dip_pct`, `hr_nadir_offset_pct`) | None (pure functions) |
 | `snapshot.py` | `build_snapshot()` (schema v1 + `insights`), `build_insights_bundle()`, and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
-| `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 9 bounded tools | Opens short-lived SQLite connection per tool call |
-| `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`, `POST /api/sync`), background sync thread, + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/`; runs sync loop |
+| `year_review.py` | Deterministic annual Year in Review stats (`coverage`, `trajectory`, `heatmap`, `seasons`, `patterns`, `sports`), compact PII-free LLM digest, and AI narrative runner | Reads SQLite, calls `llm.call_llm()`, writes `year_reviews` + `llm_runs` |
+| `mcp_server.py` | Read-only `MCPServer` (`mcp==2.4.0`, Streamable HTTP, `stateless_http=True`, `json_response=True`) with 10 bounded tools (incl. `garmin_get_year_review`) | Opens short-lived SQLite connection per tool call |
+| `web.py` | FastAPI app (`/`, `/static`, `/health`, `/garmin.json`, `/api/trends`, `/api/activities`, `/api/briefs`, `/api/year-reviews`, `/api/year-review*`, `POST /api/sync`, `POST /api/brief`), background sync thread, + pure ASGI `BearerAuthMiddleware` guarding `/mcp` | Reads SQLite / `garmin.json` / `static/`; runs sync loop |
 | `static/` | Self-contained Apple Fitness × widget dashboard (`index.html`, `app.css`, `app.js`, vendored `chart.umd.min.js` & `alpine.min.js`, zero external CDNs) | Fetches local `/garmin.json`, `/api/*` |
 | `cli.py` | Entrypoint for `probe`, `sync`, `backfill`, `snapshot [--reparse]`, `backup`, `serve` (web + background sync thread), `analyze`, `compare-llm` | Dispatches to modules above |
 | `llm.py` | Provider-agnostic daily brief generator (`openrouter`, `deepseek`, `openai`, `ollama`, `openai_compatible`, `gemini`) and `compare-llm` benchmark | Calls configured LLM HTTP API via `httpx`; writes `llm_runs` |
@@ -78,6 +79,7 @@ flowchart LR
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
 - `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date` / `llm_briefs_today` / `last_llm_brief_at` (event-driven post-sync brief trigger: on sleep arrival or noon fallback, then after any workout finished ≥12m ago or any today's training activity missing a saved `workout_review`; no hard daily cap), and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
+- `year_reviews(year PK, ...)` — persisted annual `stats_json` (`coverage_days`, `activity_count`, `computed_at`) plus optional `ai_review_json` and AI run metadata (`ai_coverage_days`, `ai_provider`, `ai_model`, `ai_language`, tokens, cost). Stats recalculation preserves existing AI reviews while exposing `stale_stats` / `stale_ai`.
 - `service_events(id PK, ts_utc, source, level, event, message, details_json)` — bounded operational event log (last 500 rows) recording `sync_ok`/`sync_warning`/`sync_error`/`auth_error`, and `llm_ok`/`llm_error`.
 
 ### Snapshot (`data/garmin.json`, schema v1)
