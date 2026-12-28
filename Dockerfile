@@ -10,8 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
+RUN uv sync --frozen --no-dev --no-install-project
 
+COPY src ./src
 RUN uv sync --frozen --no-dev
 
 CMD ["garmin-hub", "serve", "--host", "0.0.0.0", "--port", "8080"]
