@@ -2186,7 +2186,9 @@ button {
   top: 0;
   bottom: 0;
   border-radius: 999px;
-  background: rgba(45, 212, 143, 0.28);
+  background: rgba(45, 212, 143, 0.34);
+  border-left: 1px solid rgba(45, 212, 143, 0.7);
+  border-right: 1px solid rgba(45, 212, 143, 0.7);
 }
 
 .micro-fill {
@@ -3136,6 +3138,101 @@ button.trend-strip-card:hover {
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
+}
+
+.year-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.year-kpi-item {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.year-kpi-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.year-hm-scroll-hint {
+  display: none;
+  margin-top: 8px;
+  font-size: 11.5px;
+}
+
+@media (max-width: 760px) {
+  .year-hm-scroll-hint {
+    display: block;
+  }
+}
+
+.year-hm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.year-hm-footer .year-hm-legend {
+  margin-top: 0;
+}
+
+.year-hm-readout {
+  font-size: 12px;
+  color: var(--text-body);
+}
+
+.hm-cell.is-picked {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.year-we-row .is-notable {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.year-sport-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.year-sport-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.year-sport-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+}
+
+.year-sport-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 @media (max-width: 900px) {

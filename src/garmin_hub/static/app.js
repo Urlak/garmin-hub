@@ -15,20 +15,18 @@ const referenceOverlayPlugin = {
     if (yBot <= yTop) return;
     const ctx = chart.ctx;
     ctx.save();
-    ctx.fillStyle = band.color || 'rgba(45, 212, 143, 0.14)';
+    ctx.fillStyle = band.color || 'rgba(45, 212, 143, 0.20)';
     ctx.fillRect(area.left, yTop, area.right - area.left, yBot - yTop);
-    if (band.borderColor) {
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = band.borderColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(area.left, yTop);
-      ctx.lineTo(area.right, yTop);
-      ctx.moveTo(area.left, yBot);
-      ctx.lineTo(area.right, yBot);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = band.borderColor || 'rgba(45, 212, 143, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(area.left, yTop);
+    ctx.lineTo(area.right, yTop);
+    ctx.moveTo(area.left, yBot);
+    ctx.lineTo(area.right, yBot);
+    ctx.stroke();
+    ctx.setLineDash([]);
     if (band.label) {
       ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       const padX = 5;
@@ -340,6 +338,7 @@ function garminHub() {
     yearError: '',
     yearMetric: 'rhr',
     yearHeatmapMode: 'load',
+    yearSelectedCell: null,
     yearTakeawaysOpen: false,
     yearChaptersOpen: false,
     openSignalHelp: {},
@@ -1106,6 +1105,7 @@ function garminHub() {
 
     async selectYear(year) {
       this.selectedYear = year;
+      this.yearSelectedCell = null;
       this.yearTakeawaysOpen = false;
       this.yearChaptersOpen = false;
       this.yearLoading = true;
@@ -1294,6 +1294,72 @@ function garminHub() {
       return map[k] || (k ? k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Overview');
     },
 
+    yearKpiItems() {
+      const stats = this.yearReview && this.yearReview.stats;
+      if (!stats) return [];
+      const cov = stats.coverage || {};
+      const monthly = (stats.trajectory && Array.isArray(stats.trajectory.monthly))
+        ? stats.trajectory.monthly.filter((m) => (m.days || 0) > 0)
+        : [];
+      const avgField = (key) => {
+        const vals = monthly.map((m) => m[key]).filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v))).map(Number);
+        return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      };
+      const items = [];
+      const bySport = (stats.sports && Array.isArray(stats.sports.by_sport)) ? stats.sports.by_sport : [];
+      const totalHours = bySport.reduce((acc, sp) => acc + (Number(sp.hours) || 0), 0);
+      items.push({
+        label: 'Workouts',
+        value: String(cov.training_count || 0),
+        sub: totalHours > 0 ? this.fmtYearDuration(totalHours) + ' total' : `${cov.active_months || 0} active months`,
+      });
+      const stepsAvg = avgField('steps_avg');
+      if (stepsAvg !== null) {
+        items.push({
+          label: 'Avg Steps / day',
+          value: Math.round(stepsAvg).toLocaleString(),
+          sub: `${cov.days_with_data || 0} tracked days`,
+        });
+      }
+      const sleepAvg = !this.isYearDomainUnavailable('sleep') ? avgField('sleep_hours_avg') : null;
+      if (sleepAvg !== null) {
+        items.push({
+          label: 'Avg Sleep',
+          value: `${sleepAvg.toFixed(1)}h`,
+          sub: 'per tracked night',
+        });
+      } else {
+        const stressAvg = avgField('stress_avg');
+        if (stressAvg !== null) {
+          items.push({
+            label: 'Avg Stress',
+            value: String(Math.round(stressAvg)),
+            sub: '0–100 scale',
+          });
+        }
+      }
+      const habits = (stats.patterns && stats.patterns.consistency && Array.isArray(stats.patterns.consistency.habits))
+        ? stats.patterns.consistency.habits
+        : [];
+      const wkHabit = habits.find((h) => h.key === 'weekly_training_pct');
+      if (wkHabit) {
+        items.push({
+          label: 'Active Weeks',
+          value: `${wkHabit.pct}%`,
+          sub: wkHabit.hits !== undefined && wkHabit.total !== undefined
+            ? `${wkHabit.hits}/${wkHabit.total} weeks`
+            : 'with ≥1 workout',
+        });
+      } else if (cov.active_months) {
+        items.push({
+          label: 'Active Months',
+          value: String(cov.active_months),
+          sub: 'with synced data',
+        });
+      }
+      return items.slice(0, 4);
+    },
+
     yearAvailableMetrics() {
       const monthly = this.yearReview && this.yearReview.stats && this.yearReview.stats.trajectory
         ? (this.yearReview.stats.trajectory.monthly || [])
@@ -1303,7 +1369,7 @@ function garminHub() {
         { key: 'hrv', field: 'hrv_median', label: 'HRV', unit: 'ms', colorVar: '--c-hrv' },
         { key: 'sleep', field: 'sleep_hours_avg', label: 'Sleep', unit: 'hours', colorVar: '--c-sleep' },
         { key: 'weight', field: 'weight_kg_avg', label: 'Weight', unit: 'kg', colorVar: '--c-weight' },
-        { key: 'vo2_max', field: 'vo2_max_latest', label: 'VO2 max', unit: '', colorVar: '--success' },
+        { key: 'vo2_max', field: 'vo2_max_latest', label: 'VO2 max', unit: 'ml/kg/min', colorVar: '--success' },
         { key: 'hrr', field: 'hrr_2m_median', label: 'HR Recovery', unit: 'bpm', colorVar: '--primary' },
       ];
       return defs.filter((d) => monthly.some((m) => m[d.field] !== null && m[d.field] !== undefined));
@@ -1396,6 +1462,22 @@ function garminHub() {
       return out;
     },
 
+    yearHeatmapDescription() {
+      const mode = this.yearHeatmapMode || 'load';
+      if (mode === 'sleep') {
+        return 'Each square = 1 day. Levels show total sleep duration (<6h, 6–7h, 7–8h, 8h+).';
+      }
+      if (mode === 'bb') {
+        return 'Each square = 1 day. Levels show daily morning Body Battery peak (<50, 50–69, 70–84, 85+).';
+      }
+      return 'Each square = 1 day. Intensity levels use quartiles of your active training-load days.';
+    },
+
+    selectHeatmapCell(cell) {
+      if (!cell || !cell.date) return;
+      this.yearSelectedCell = { date: cell.date, text: cell.valText };
+    },
+
     yearHeatmapCells() {
       const hm = this.yearReview && this.yearReview.stats && this.yearReview.stats.heatmap;
       if (!Array.isArray(hm) || !hm.length) return [];
@@ -1403,7 +1485,7 @@ function garminHub() {
       const leadBlanks = hm[0].w || 0;
       const cells = [];
       for (let i = 0; i < leadBlanks; i += 1) {
-        cells.push({ key: `blank-${i}`, cls: 'is-blank', style: '', title: '' });
+        cells.push({ key: `blank-${i}`, cls: 'is-blank', style: '', title: '', date: null, valText: '' });
       }
       for (const d of hm) {
         const lvl = mode === 'sleep' ? d.sleep_lvl : mode === 'bb' ? d.bb_lvl : d.load_lvl;
@@ -1420,6 +1502,8 @@ function garminHub() {
           cls: `lvl-${lvl || 0}`,
           style: '',
           title: `${d.d}: ${valText}`,
+          date: d.d,
+          valText,
         });
       }
       return cells;
@@ -1430,33 +1514,46 @@ function garminHub() {
       if (!s) return [];
       const tiles = [];
       if (s.best_month) {
-        tiles.push({ label: 'Best Recovery Month', value: s.best_month.label, sub: s.best_month.reason });
+        tiles.push({
+          label: 'Best Recovery Month',
+          value: s.best_month.label,
+          sub: s.best_month.reason,
+          tooltip: 'Ranked by highest combined Body Battery, sleep, HRV, and lowest stress.',
+        });
       }
       if (s.most_active_month) {
         const parts = [`${s.most_active_month.workouts} workouts`];
         if ((s.most_active_month.load || 0) > 0) {
           parts.push(`load ${Math.round(s.most_active_month.load).toLocaleString()}`);
         } else if (s.most_active_month.steps_avg) {
-          parts.push(`${Number(s.most_active_month.steps_avg).toLocaleString()} steps/d`);
+          parts.push(`${Number(s.most_active_month.steps_avg).toLocaleString()} steps/day`);
         }
         tiles.push({
           label: 'Most Active Month',
           value: s.most_active_month.label,
           sub: parts.join(' · '),
+          tooltip: 'Ranked by highest monthly training load and workout count.',
         });
       }
       if (s.toughest_month) {
-        tiles.push({ label: 'Toughest Month', value: s.toughest_month.label, sub: s.toughest_month.reason });
+        tiles.push({
+          label: 'Toughest Month',
+          value: s.toughest_month.label,
+          sub: s.toughest_month.reason,
+          tooltip: 'Ranked by highest stress and lowest recovery balance.',
+        });
       }
       if (s.longest_workout_week_streak > 0 || s.longest_step_goal_streak > 0) {
+        const hasWk = s.longest_workout_week_streak > 0;
         tiles.push({
           label: 'Longest Streak',
-          value: s.longest_workout_week_streak > 0
-            ? `${s.longest_workout_week_streak} wk`
-            : `${s.longest_step_goal_streak} d`,
+          value: hasWk
+            ? `${s.longest_workout_week_streak} ${s.longest_workout_week_streak === 1 ? 'week' : 'weeks'}`
+            : `${s.longest_step_goal_streak} ${s.longest_step_goal_streak === 1 ? 'day' : 'days'}`,
           sub: s.longest_step_goal_streak > 0
-            ? `step goal best: ${s.longest_step_goal_streak}d`
-            : `longest gap: ${s.longest_rest_gap_days}d`,
+            ? `Step goal best: ${s.longest_step_goal_streak} days`
+            : `Longest rest gap: ${s.longest_rest_gap_days} days`,
+          tooltip: hasWk ? 'Consecutive ISO weeks with at least one logged workout.' : 'Consecutive days meeting your daily step goal.',
         });
       }
       return tiles;
@@ -1469,38 +1566,64 @@ function garminHub() {
       if (!we) return [];
       const rows = [];
       if (we.weekday.steps_avg !== null || we.weekend.steps_avg !== null) {
+        const wdV = we.weekday.steps_avg;
+        const weV = we.weekend.steps_avg;
+        const notable = wdV !== null && weV !== null && Math.min(wdV, weV) > 0
+          && (Math.abs(weV - wdV) / Math.max(wdV, weV)) >= 0.1;
         rows.push({
           label: 'Avg steps',
-          wd: we.weekday.steps_avg !== null ? we.weekday.steps_avg.toLocaleString() : '—',
-          we: we.weekend.steps_avg !== null ? we.weekend.steps_avg.toLocaleString() : '—',
+          wd: wdV !== null ? wdV.toLocaleString() : '—',
+          we: weV !== null ? weV.toLocaleString() : '—',
+          wdBold: notable && wdV > weV,
+          weBold: notable && weV > wdV,
         });
       }
       if (we.weekday.sleep_hours_avg !== null || we.weekend.sleep_hours_avg !== null) {
+        const wdV = we.weekday.sleep_hours_avg;
+        const weV = we.weekend.sleep_hours_avg;
+        const notable = wdV !== null && weV !== null && Math.abs(weV - wdV) >= 0.4;
         rows.push({
           label: 'Avg sleep',
-          wd: we.weekday.sleep_hours_avg !== null ? `${we.weekday.sleep_hours_avg.toFixed(1)}h` : '—',
-          we: we.weekend.sleep_hours_avg !== null ? `${we.weekend.sleep_hours_avg.toFixed(1)}h` : '—',
+          wd: wdV !== null ? `${wdV.toFixed(1)}h` : '—',
+          we: weV !== null ? `${weV.toFixed(1)}h` : '—',
+          wdBold: notable && wdV > weV,
+          weBold: notable && weV > wdV,
         });
       }
       if (we.weekday.stress_avg !== null || we.weekend.stress_avg !== null) {
+        const wdV = we.weekday.stress_avg;
+        const weV = we.weekend.stress_avg;
+        const notable = wdV !== null && weV !== null && Math.abs(weV - wdV) >= 3;
         rows.push({
           label: 'Avg stress',
-          wd: we.weekday.stress_avg !== null ? `${we.weekday.stress_avg}` : '—',
-          we: we.weekend.stress_avg !== null ? `${we.weekend.stress_avg}` : '—',
+          wd: wdV !== null ? `${wdV}` : '—',
+          we: weV !== null ? `${weV}` : '—',
+          wdBold: notable && wdV < weV,
+          weBold: notable && weV < wdV,
         });
       }
-      const wdPct = we.weekday.workout_day_pct !== undefined
-        ? `${we.weekday.workout_day_pct}%`
-        : `${Number(we.weekday.workouts_per_week).toFixed(1)}/wk`;
-      const wePct = we.weekend.workout_day_pct !== undefined
-        ? `${we.weekend.workout_day_pct}%`
-        : `${Number(we.weekend.workouts_per_week).toFixed(1)}/wk`;
+      const hasPct = we.weekday.workout_day_pct !== undefined && we.weekend.workout_day_pct !== undefined;
+      const wdPctNum = hasPct ? Number(we.weekday.workout_day_pct) : null;
+      const wePctNum = hasPct ? Number(we.weekend.workout_day_pct) : null;
+      const wdPct = hasPct ? `${wdPctNum}%` : `${Number(we.weekday.workouts_per_week).toFixed(1)}/wk`;
+      const wePct = hasPct ? `${wePctNum}%` : `${Number(we.weekend.workouts_per_week).toFixed(1)}/wk`;
+      const notableWk = hasPct && Math.abs(wePctNum - wdPctNum) >= 10;
       rows.push({
         label: 'Workout days',
         wd: wdPct,
         we: wePct,
+        wdBold: notableWk && wdPctNum > wePctNum,
+        weBold: notableWk && wePctNum > wdPctNum,
       });
       return rows;
+    },
+
+    fmtYearHabitValue(hb) {
+      if (!hb) return '';
+      if (hb.hits !== undefined && hb.hits !== null && hb.total !== undefined && hb.total !== null) {
+        return `${hb.pct}% (${hb.hits}/${hb.total})`;
+      }
+      return `${hb.pct}%`;
     },
 
     yearPostHardChips() {
@@ -1566,7 +1689,7 @@ function garminHub() {
         : null;
       if (!ph) return '';
       const thr = ph.hard_threshold_load ? Math.round(ph.hard_threshold_load) : 50;
-      return `Next-day average after load ≥ ${thr} (${ph.hard_days} hard days vs ${ph.baseline_days} baseline days)`;
+      return `Next-day averages after hard days (load ≥ ${thr}, n=${ph.hard_days}) vs other days (n=${ph.baseline_days}). Observational correlation — does not prove causation.`;
     },
 
     yearPrimarySports() {
@@ -1673,11 +1796,13 @@ function garminHub() {
           responsive: true,
           maintainAspectRatio: false,
           animation: animate ? { duration: 250 } : false,
+          interaction: { mode: 'index', intersect: false },
           plugins: {
             legend: { display: false },
             tooltip: {
               displayColors: false,
               callbacks: {
+                title: (items) => (items.length ? `${labels[items[0].dataIndex]} ${this.selectedYear || ''}`.trim() : ''),
                 label: (item) => `${meta.label}: ${item.raw}${meta.unit ? ' ' + meta.unit : ''}`,
               },
             },
@@ -1747,7 +1872,7 @@ function garminHub() {
               stacked: true,
               grid: { color: borderCol },
               ticks: { color: cssVar('--text-body'), maxTicksLimit: 4, font: { size: 12, weight: '600' } },
-              title: { display: true, text: 'min', color: textMuted, font: { size: 11 } },
+              title: { display: true, text: 'Minutes', color: textMuted, font: { size: 11 } },
             },
           },
         },
@@ -3614,7 +3739,7 @@ function garminHub() {
             label: 'Balanced low',
             order: 3,
             data: cfg.bandLow,
-            borderColor: hexToRgba(greenBand, 0.35),
+            borderColor: hexToRgba(greenBand, 0.55),
             borderWidth: 1,
             borderDash: [4, 4],
             fill: false,
@@ -3629,10 +3754,10 @@ function garminHub() {
             label: 'Balanced upper',
             order: 2,
             data: cfg.bandHigh,
-            borderColor: hexToRgba(greenBand, 0.35),
+            borderColor: hexToRgba(greenBand, 0.55),
             borderWidth: 1,
             borderDash: [4, 4],
-            backgroundColor: hexToRgba(greenBand, 0.14),
+            backgroundColor: hexToRgba(greenBand, 0.20),
             fill: '-1',
             cubicInterpolationMode: 'monotone',
             tension: 0.2,

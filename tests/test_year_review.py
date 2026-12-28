@@ -218,6 +218,12 @@ class TestYearReview(unittest.TestCase):
                 self.assertIn("workout_share_pct", patterns["weekday_vs_weekend"]["weekend"])
                 self.assertIsNotNone(patterns["post_hard_workout"])
                 self.assertGreaterEqual(patterns["post_hard_workout"]["hard_days"], 5)
+                habits = patterns["consistency"]["habits"]
+                self.assertTrue(habits)
+                for hb in habits:
+                    self.assertIn("hits", hb)
+                    self.assertIn("total", hb)
+                    self.assertIn(hb["unit"], {"days", "weeks"})
 
                 sports = stats["sports"]["by_sport"]
                 sport_keys = [s["sport"] for s in sports]

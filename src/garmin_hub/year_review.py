@@ -39,7 +39,7 @@ from garmin_hub.llm import call_llm
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, load_hr_zone_bounds
 
 MONTH_LABELS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-YEAR_REVIEW_STATS_VERSION = 2
+YEAR_REVIEW_STATS_VERSION = 3
 
 HrrLoader = Callable[[sqlite3.Connection, list[Any]], dict[str, dict[str, Any] | None]]
 
@@ -607,14 +607,28 @@ def _compute_patterns(
         if goal_days:
             hit = sum(1 for r in goal_days if float(r["steps"]) >= float(r["step_goal"]))
             habits.append(
-                {"key": "step_goal_hit_pct", "label": "Step goal hit", "pct": int(round(hit * 100.0 / len(goal_days)))}
+                {
+                    "key": "step_goal_hit_pct",
+                    "label": "Step goal hit",
+                    "pct": int(round(hit * 100.0 / len(goal_days))),
+                    "hits": hit,
+                    "total": len(goal_days),
+                    "unit": "days",
+                }
             )
     if "sleep" not in unavail:
         sl_days = [float(r["sleep_seconds"]) / 3600.0 for r in daily_by_date.values() if (_as_float(r.get("sleep_seconds")) or 0) > 0]
         if sl_days:
             hit_7h = sum(1 for h in sl_days if h >= 7.0)
             habits.append(
-                {"key": "sleep_7h_pct", "label": "Sleep ≥ 7h", "pct": int(round(hit_7h * 100.0 / len(sl_days)))}
+                {
+                    "key": "sleep_7h_pct",
+                    "label": "Sleep ≥ 7h",
+                    "pct": int(round(hit_7h * 100.0 / len(sl_days))),
+                    "hits": hit_7h,
+                    "total": len(sl_days),
+                    "unit": "days",
+                }
             )
     if daily_by_date:
         all_weeks = {
@@ -629,6 +643,9 @@ def _compute_patterns(
                     "key": "weekly_training_pct",
                     "label": "Active training weeks",
                     "pct": int(round(hit_wk * 100.0 / len(all_weeks))),
+                    "hits": hit_wk,
+                    "total": len(all_weeks),
+                    "unit": "weeks",
                 }
             )
 

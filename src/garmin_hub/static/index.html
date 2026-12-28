@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=36" />
+  <link rel="stylesheet" href="/static/app.css?v=37" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=39" defer></script>
+  <script src="/static/app.js?v=40" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -1373,6 +1373,17 @@
 
       <template x-if="!yearLoading && yearReview && yearReview.stats">
         <div class="list-stack">
+          <!-- Annual KPI Overview -->
+          <div class="year-kpi-strip" x-show="yearKpiItems().length > 0" aria-label="Annual summary metrics">
+            <template x-for="kpi in yearKpiItems()" :key="'ykpi-' + kpi.label">
+              <div class="year-kpi-item">
+                <span class="meta-label" x-text="kpi.label"></span>
+                <span class="year-kpi-val tabular-nums" x-text="kpi.value"></span>
+                <span class="meta-label tabular-nums" style="font-size:11.5px;" x-text="kpi.sub"></span>
+              </div>
+            </template>
+          </div>
+
           <!-- AI Year Story (Hero card) -->
           <article class="card insight-card insight-pad year-hero-card">
             <div class="brief-head">
@@ -1498,6 +1509,7 @@
                 </template>
               </div>
             </div>
+            <div class="meta-label" style="margin-top:2px;font-size:12px;">Early-to-late year monthly medians · hover or tap points for exact values.</div>
             <div class="chip-row" style="margin-top:6px;" x-show="yearShifts().length > 0">
               <template x-for="sh in yearShifts()" :key="'ysh-' + sh.metric">
                 <button type="button" class="info-chip year-shift-btn tabular-nums"
@@ -1522,11 +1534,13 @@
                 <span class="source-tag source-tag-measured">Measured</span>
               </div>
               <div class="hrr-trend-pills" role="group" aria-label="Heatmap mode">
-                <button type="button" class="range-btn" :class="{ 'is-active': yearHeatmapMode === 'load' }" @click="yearHeatmapMode = 'load'">Load</button>
-                <button type="button" class="range-btn" x-show="!isYearDomainUnavailable('sleep')" :class="{ 'is-active': yearHeatmapMode === 'sleep' }" @click="yearHeatmapMode = 'sleep'">Sleep</button>
-                <button type="button" class="range-btn" x-show="!isYearDomainUnavailable('body_battery')" :class="{ 'is-active': yearHeatmapMode === 'bb' }" @click="yearHeatmapMode = 'bb'">Body Battery</button>
+                <button type="button" class="range-btn" :class="{ 'is-active': yearHeatmapMode === 'load' }" @click="yearHeatmapMode = 'load'; yearSelectedCell = null">Load</button>
+                <button type="button" class="range-btn" x-show="!isYearDomainUnavailable('sleep')" :class="{ 'is-active': yearHeatmapMode === 'sleep' }" @click="yearHeatmapMode = 'sleep'; yearSelectedCell = null">Sleep</button>
+                <button type="button" class="range-btn" x-show="!isYearDomainUnavailable('body_battery')" :class="{ 'is-active': yearHeatmapMode === 'bb' }" @click="yearHeatmapMode = 'bb'; yearSelectedCell = null">Body Battery</button>
               </div>
             </div>
+            <div class="meta-label" style="margin-top:2px;font-size:12px;" x-text="yearHeatmapDescription()"></div>
+            <div class="year-hm-scroll-hint meta-label">Scroll horizontally to view all 12 months →</div>
 
             <div class="year-heatmap-scroll">
               <div class="year-hm-shell">
@@ -1542,23 +1556,34 @@
                 </div>
                 <div class="year-heatmap-grid" role="img" :aria-label="selectedYear + ' daily heatmap'">
                   <template x-for="cell in yearHeatmapCells()" :key="cell.key">
-                    <div class="hm-cell" :class="cell.cls" :title="cell.title"></div>
+                    <div class="hm-cell"
+                         :class="[cell.cls, (yearSelectedCell && cell.date && yearSelectedCell.date === cell.date) ? 'is-picked' : '']"
+                         :title="cell.title"
+                         @click="selectHeatmapCell(cell)"
+                         @mouseenter="selectHeatmapCell(cell)"></div>
                   </template>
                 </div>
               </div>
             </div>
-            <div class="year-hm-legend meta-label">
-              <template x-for="lg in yearHeatmapLegend()" :key="'hml-' + lg.lvl">
-                <span class="year-hm-legend-item">
-                  <span class="hm-cell" :class="'lvl-' + lg.lvl"></span>
-                  <span x-text="lg.label"></span>
-                </span>
-              </template>
+            <div class="year-hm-footer">
+              <div class="year-hm-readout tabular-nums" x-show="yearSelectedCell">
+                <strong x-text="yearSelectedCell ? yearSelectedCell.date : ''"></strong>
+                <span x-text="yearSelectedCell ? (' · ' + yearSelectedCell.text) : ''"></span>
+              </div>
+              <div class="meta-label year-hm-readout" x-show="!yearSelectedCell">Tap or hover a square for exact date &amp; value</div>
+              <div class="year-hm-legend meta-label">
+                <template x-for="lg in yearHeatmapLegend()" :key="'hml-' + lg.lvl">
+                  <span class="year-hm-legend-item">
+                    <span class="hm-cell" :class="'lvl-' + lg.lvl"></span>
+                    <span x-text="lg.label"></span>
+                  </span>
+                </template>
+              </div>
             </div>
 
             <div class="year-seasons-grid" x-show="yearSeasonTiles().length > 0">
               <template x-for="st in yearSeasonTiles()" :key="'yst-' + st.label">
-                <div class="year-season-tile">
+                <div class="year-season-tile" :title="st.tooltip || ''">
                   <div class="meta-label" x-text="st.label"></div>
                   <div class="stat-val tabular-nums" x-text="st.value"></div>
                   <div class="meta-label" style="font-size:12px;" x-text="st.sub"></div>
@@ -1581,8 +1606,8 @@
                   <template x-for="row in yearWeekdayRows()" :key="'ywe-' + row.label">
                     <div class="year-we-row">
                       <span class="meta-label" x-text="row.label"></span>
-                      <span x-text="row.wd"></span>
-                      <span x-text="row.we"></span>
+                      <span :class="{ 'is-notable': row.wdBold }" x-text="row.wd"></span>
+                      <span :class="{ 'is-notable': row.weBold }" x-text="row.we"></span>
                     </div>
                   </template>
                 </div>
@@ -1607,7 +1632,7 @@
                       <div class="year-habit-track">
                         <div class="year-habit-fill" :style="{ width: hb.pct + '%' }"></div>
                       </div>
-                      <span x-text="hb.pct + '%'"></span>
+                      <span x-text="fmtYearHabitValue(hb)"></span>
                     </div>
                   </template>
                 </div>
@@ -1619,22 +1644,24 @@
           <article class="year-quiet-card" x-show="yearReview.stats.sports && yearReview.stats.sports.by_sport && yearReview.stats.sports.by_sport.length > 0">
             <div class="brief-head">
               <h3 class="insight-title">Sport Evolution</h3>
-              <span class="meta-label">Monthly Easy vs Hard cardio minutes</span>
+              <span class="meta-label">Monthly minutes · Easy (Zones 1–2 aerobic) vs Hard (Zones 3–5 threshold/peak)</span>
             </div>
             <div class="year-chart-wrap" style="height:200px;" x-show="yearHasMonthlyMix()">
               <canvas x-ref="yearSportsCanvas"></canvas>
             </div>
-            <div class="year-sport-grid">
+            <div class="year-sport-list">
               <template x-for="sp in yearPrimarySports()" :key="'ysp-' + sp.sport">
-                <div class="year-sport-card">
-                  <strong x-text="sp.label"></strong>
-                  <div class="meta-label tabular-nums" style="font-size:12.5px;" x-text="fmtYearSportStats(sp)"></div>
-                  <div class="meta-label tabular-nums" x-show="sp.hrr_summary && sp.hrr_summary.trend"
-                       style="font-size:12px;"
-                       :style="{ color: sp.hrr_summary && sp.hrr_summary.trend === 'improving' ? 'var(--success)' : (sp.hrr_summary && sp.hrr_summary.trend === 'slower' ? 'var(--warning)' : 'var(--text-muted)') }"
-                       x-text="fmtYearSportHrr(sp)"></div>
-                  <div class="chip-row" style="margin-top:4px;" x-show="sp.year_best && sp.year_best.length">
-                    <template x-for="pb in sp.year_best.slice(0, 2)" :key="'ypb-' + sp.sport + '-' + pb.label">
+                <div class="year-sport-row">
+                  <div class="year-sport-row-main">
+                    <strong x-text="sp.label"></strong>
+                    <div class="meta-label tabular-nums" style="font-size:12.5px;" x-text="fmtYearSportStats(sp)"></div>
+                  </div>
+                  <div class="year-sport-row-meta">
+                    <span class="meta-label tabular-nums" x-show="sp.hrr_summary && sp.hrr_summary.trend"
+                          style="font-size:12px;"
+                          :style="{ color: sp.hrr_summary && sp.hrr_summary.trend === 'improving' ? 'var(--success)' : (sp.hrr_summary && sp.hrr_summary.trend === 'slower' ? 'var(--warning)' : 'var(--text-muted)') }"
+                          x-text="fmtYearSportHrr(sp)"></span>
+                    <template x-for="pb in (sp.year_best || []).slice(0, 2)" :key="'ypb-' + sp.sport + '-' + pb.label">
                       <span class="info-chip tabular-nums" x-text="pb.label + ': ' + pb.value"></span>
                     </template>
                   </div>
