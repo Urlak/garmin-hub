@@ -206,7 +206,7 @@ def _compute_shifts(monthly: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
     specs = (
         ("rhr", "rhr_median", "Resting HR", "bpm", "lower_better", 1.5, 0),
         ("hrv", "hrv_median", "HRV", "ms", "higher_better", 2.5, 0),
-        ("sleep", "sleep_hours_avg", "Sleep", "h", "higher_better", 0.25, 1),
+        ("sleep", "sleep_hours_avg", "Sleep", "h", "higher_better", 0.2, 1),
         ("weight", "weight_kg_avg", "Weight", "kg", "neutral", 0.5, 1),
         ("vo2_max", "vo2_max_latest", "VO2 max", "", "higher_better", 0.8, 1),
         ("hrr", "hrr_2m_median", "HR Recovery", "bpm", "higher_better", 2.5, 0),
@@ -351,7 +351,7 @@ def _compute_seasons(
             top = scored[0][1]
             reason_parts: list[str] = []
             if top.get("bb_high_avg") is not None:
-                reason_parts.append(f"BB {top['bb_high_avg']}")
+                reason_parts.append(f"Body Battery {top['bb_high_avg']}")
             if top.get("sleep_hours_avg") is not None:
                 reason_parts.append(f"{top['sleep_hours_avg']:.1f}h sleep")
             if top.get("hrv_median") is not None:
@@ -367,7 +367,7 @@ def _compute_seasons(
                 if bot.get("stress_avg") is not None:
                     t_parts.append(f"stress {bot['stress_avg']}")
                 if bot.get("bb_high_avg") is not None:
-                    t_parts.append(f"BB {bot['bb_high_avg']}")
+                    t_parts.append(f"Body Battery {bot['bb_high_avg']}")
                 if bot.get("sleep_hours_avg") is not None:
                     t_parts.append(f"{bot['sleep_hours_avg']:.1f}h sleep")
                 toughest_month = {
@@ -457,6 +457,12 @@ def _compute_patterns(
     wd_stress_avg = int(round(_safe_mean(wd_stress))) if wd_stress else None
     we_stress_avg = int(round(_safe_mean(we_stress))) if we_stress else None
 
+    wd_rate_pct = int(round((wd_workouts / wd_days) * 100.0)) if wd_days > 0 else 0
+    we_rate_pct = int(round((we_workouts / we_days) * 100.0)) if we_days > 0 else 0
+    total_w = wd_workouts + we_workouts
+    wd_share_pct = int(round((wd_workouts / total_w) * 100.0)) if total_w > 0 else 0
+    we_share_pct = (100 - wd_share_pct) if total_w > 0 else 0
+
     summary_parts: list[str] = []
     if wd_sleep_avg is not None and we_sleep_avg is not None:
         sl_diff_min = int(round((we_sleep_avg - wd_sleep_avg) * 60))
@@ -472,6 +478,15 @@ def _compute_patterns(
         summary_parts.append(
             f"bedtime shifts {abs(bedtime_shift_min)}m {'later' if bedtime_shift_min > 0 else 'earlier'} on weekends"
         )
+    if total_w >= 5 and abs(wd_rate_pct - we_rate_pct) >= 12:
+        if wd_rate_pct > we_rate_pct:
+            summary_parts.append(
+                f"most workouts happen on weekdays ({wd_rate_pct}% of weekdays vs {we_rate_pct}% of weekend days)"
+            )
+        else:
+            summary_parts.append(
+                f"workouts cluster on weekends ({we_rate_pct}% of weekend days vs {wd_rate_pct}% of weekdays)"
+            )
     we_summary = (
         "; ".join(summary_parts).capitalize() + "."
         if summary_parts
@@ -485,6 +500,8 @@ def _compute_patterns(
             "sleep_hours_avg": wd_sleep_avg,
             "stress_avg": wd_stress_avg,
             "workouts_per_week": round((wd_workouts / wd_days) * 5.0, 2) if wd_days > 0 else 0.0,
+            "workout_day_pct": wd_rate_pct,
+            "workout_share_pct": wd_share_pct,
         },
         "weekend": {
             "days": we_days,
@@ -492,6 +509,8 @@ def _compute_patterns(
             "sleep_hours_avg": we_sleep_avg,
             "stress_avg": we_stress_avg,
             "workouts_per_week": round((we_workouts / we_days) * 2.0, 2) if we_days > 0 else 0.0,
+            "workout_day_pct": we_rate_pct,
+            "workout_share_pct": we_share_pct,
         },
         "bedtime_shift_min": bedtime_shift_min,
         "summary": we_summary,
@@ -891,6 +910,7 @@ def compute_year_review_stats(
     )
     days_with_data = len(daily_by_date)
     is_partial = days_with_data < 180
+    is_ytd = year == target_today.year and target_today < year_end
     coverage = {
         "year": year,
         "days_with_data": days_with_data,
@@ -903,6 +923,7 @@ def compute_year_review_stats(
         "activity_count": len(enriched_activities),
         "training_count": len(training_acts),
         "is_partial": is_partial,
+        "is_ytd": is_ytd,
         "backfill_hint_days": 365 if is_partial else 0,
         "unavailable_domains": unavailable_domains,
     }
@@ -985,6 +1006,10 @@ def build_year_review_prompts(
         "PARTIAL-YEAR HONESTY: If coverage.is_partial is true, explicitly acknowledge the actual days covered "
         "(e.g., 'based on 92 days tracked') in overview and avoid calling it a full 365-day year. "
         "DOMAIN HONESTY: Never criticize or advise tracking metrics listed in coverage.unavailable_domains. "
+        "CORRELATION VS CAUSATION: Treat observational patterns (like post_hard_workout) strictly as correlations — "
+        "say 'were followed by 19m less sleep', NEVER 'cost you 19 minutes of sleep' or 'caused'. "
+        "ANCHOR CLAIMS: Pair subjective labels (e.g. 'well polarized', 'recovery improved') with their baseline or rule "
+        "(e.g. '81% easy vs 80/20 target', 'HR Recovery +3 bpm vs winter'). "
         "Focus on meaningful trends, shifts over time, recovery vs training patterns, and actionable next-year focus — "
         "NOT a boring list of raw totals. "
         f"Write all user-facing strings in language '{lang_label}'. "
@@ -994,7 +1019,7 @@ def build_year_review_prompts(
         '"overview": "2-3 concise sentences summarizing trajectory and state", '
         '"chapters": [{"title": "short <= 40 chars", "period": "e.g. Jan-Apr or Oct-Dec", "insight": "1-2 sentences backed by actual shifts"}], '
         '"what_worked": ["2-3 concrete bullets"], '
-        '"blind_spot": "1-2 sentences on the biggest pattern or risk", '
+        '"blind_spot": ["2-3 concise bullets on the biggest patterns or risks"], '
         '"next_year_focus": ["2-3 concrete, realistic priorities"]}'
     )
     user_prompt = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
@@ -1049,13 +1074,20 @@ def parse_year_review_json(raw_text: str) -> dict[str, Any]:
             if title and insight:
                 chapters.append({"title": title, "period": period, "insight": insight})
 
+    raw_blind_spot = data.get("blind_spot")
+    if isinstance(raw_blind_spot, list):
+        blind_spot = _clean_str_list(raw_blind_spot, max_items=3)
+    else:
+        single_bs = str(raw_blind_spot or "").strip()
+        blind_spot = [single_bs] if single_bs else []
+
     return {
         "headline": headline,
         "archetype": archetype or "Year in Motion",
         "overview": overview,
         "chapters": chapters,
         "what_worked": _clean_str_list(data.get("what_worked"), max_items=3),
-        "blind_spot": str(data.get("blind_spot") or "").strip(),
+        "blind_spot": blind_spot,
         "next_year_focus": _clean_str_list(data.get("next_year_focus"), max_items=3),
     }
 

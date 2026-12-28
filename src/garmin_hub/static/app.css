@@ -6,8 +6,9 @@
   --card-elev: #1d2030;
   --border: #262938;
   --text: #f4f6fb;
-  --text-muted: #b6bdd0;
-  --text-dim: #adb5c9;
+  --text-body: #dde3f0;
+  --text-muted: #c2c9dc;
+  --text-dim: #b4bcd2;
   --primary: #38bdf8;
   --primary-fg: #0b1220;
   --success: #2dd48f;
@@ -40,6 +41,7 @@ html.theme-light, body.theme-light {
   --card-elev: #f7f9fc;
   --border: #dce2ec;
   --text: #111827;
+  --text-body: #1f2937;
   --text-muted: #374151;
   --text-dim: #4b5563;
   --primary: #0284c7;
@@ -746,8 +748,8 @@ button {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--card-elev);
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 12.5px;
+  color: var(--text-body);
   line-height: 1.45;
   display: flex;
   flex-direction: column;
@@ -1749,7 +1751,7 @@ button {
   gap: 4px;
   font-size: 13.5px;
   line-height: 1.45;
-  color: var(--text);
+  color: var(--text-body);
 }
 
 /* Insights tab: Fitness Age scale, grouped lever bars, Brief history chevron */
@@ -2083,9 +2085,9 @@ button {
 
 .brief-banner-rationale {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.42;
-  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-body);
 }
 
 .brief-actions-list {
@@ -2684,9 +2686,9 @@ button.trend-strip-card:hover {
 
 .hrr-trend-advice {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-body);
 }
 
 .hrr-trend-chart-wrap {
@@ -2749,18 +2751,68 @@ button.trend-strip-card:hover {
 
 .year-shift-btn {
   cursor: pointer;
-  border: 1px solid transparent;
+  background: var(--card-elev);
+  color: var(--text);
+  border: 1px solid var(--border);
   font-family: inherit;
-  transition: border-color 0.15s ease, transform 0.12s ease;
+  font-size: 12.5px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .year-shift-btn:hover {
-  border-color: currentColor;
+  border-color: var(--primary);
 }
 
 .year-shift-btn.is-selected {
-  border-color: currentColor;
-  box-shadow: 0 0 0 1px currentColor;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.year-hero-card {
+  border-top: 2px solid var(--primary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.year-quiet-card {
+  padding: 12px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.year-icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+
+.year-stale-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.year-overview-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-body);
+}
+
+.year-takeaway-list {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-body);
+}
+
+.year-chapters-toggle {
+  font-size: 12.5px;
+  padding: 2px 0;
 }
 
 .year-story-body {
@@ -2800,9 +2852,9 @@ button.trend-strip-card:hover {
 
 .year-chapter-text {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-body);
 }
 
 .year-takeaways-grid {
@@ -2813,10 +2865,15 @@ button.trend-strip-card:hover {
 
 .year-ai-empty {
   margin-top: 8px;
-  padding: 12px;
+  padding: 14px;
   border-radius: var(--radius-sm);
   background: var(--card-elev);
   border: 1px dashed var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .year-chart-wrap {
@@ -2928,10 +2985,18 @@ button.trend-strip-card:hover {
 
 .year-hm-legend {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 11.5px;
+}
+
+.year-hm-legend-item {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
-  margin-top: 6px;
 }
 
 .year-seasons-grid {
@@ -2998,7 +3063,7 @@ button.trend-strip-card:hover {
 
 .year-sport-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 10px;
   margin-top: 12px;
 }

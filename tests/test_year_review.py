@@ -25,6 +25,7 @@ from garmin_hub.db import (
 )
 from garmin_hub.year_review import (
     build_year_review_llm_context,
+    build_year_review_prompts,
     compute_year_review_stats,
     parse_year_review_json,
     run_year_review_ai,
@@ -173,9 +174,14 @@ class TestYearReview(unittest.TestCase):
 
                 stats = compute_year_review_stats(conn, 2026, today=dt.date(2026, 12, 27))
                 self.assertFalse(stats["coverage"]["is_partial"])
+                self.assertTrue(stats["coverage"]["is_ytd"])
                 self.assertEqual(stats["coverage"]["active_months"], 10)
                 self.assertEqual(stats["coverage"]["training_count"], 21)
                 self.assertEqual(len(stats["heatmap"]), 365)
+
+                # Completed past year has is_ytd=False
+                past_stats = compute_year_review_stats(conn, 2026, today=dt.date(2027, 1, 5))
+                self.assertFalse(past_stats["coverage"]["is_ytd"])
 
                 shifts = {s["metric"]: s for s in stats["trajectory"]["shifts"]}
                 for sh in shifts.values():
@@ -196,6 +202,8 @@ class TestYearReview(unittest.TestCase):
                     patterns["weekday_vs_weekend"]["weekend"]["steps_avg"],
                     patterns["weekday_vs_weekend"]["weekday"]["steps_avg"],
                 )
+                self.assertIn("workout_day_pct", patterns["weekday_vs_weekend"]["weekday"])
+                self.assertIn("workout_share_pct", patterns["weekday_vs_weekend"]["weekend"])
                 self.assertIsNotNone(patterns["post_hard_workout"])
                 self.assertGreaterEqual(patterns["post_hard_workout"]["hard_days"], 5)
 
@@ -216,7 +224,7 @@ class TestYearReview(unittest.TestCase):
                 digest = build_year_review_llm_context(stats)
                 self.assertNotIn("heatmap", digest)
                 self.assertNotIn("SECRET STAIRS", json.dumps(digest))
-                self.assertLess(len(json.dumps(digest)), 6000)
+                self.assertLess(len(json.dumps(digest, separators=(",", ":"))), 6000)
             finally:
                 conn.close()
 
@@ -310,8 +318,55 @@ class TestYearReview(unittest.TestCase):
         parsed = parse_year_review_json(raw)
         self.assertEqual(parsed["headline"], "Hi")
         self.assertEqual(parsed["archetype"], "Builder")
+        # Legacy string blind_spot wraps into a list
+        self.assertEqual(parsed["blind_spot"], ["B"])
+        raw_list = '{"headline":"Hi","archetype":"Builder","overview":"Solid.","chapters":[],"what_worked":["A"],"blind_spot":["Risk 1","Risk 2"],"next_year_focus":["C"]}'
+        self.assertEqual(parse_year_review_json(raw_list)["blind_spot"], ["Risk 1", "Risk 2"])
+        sys_prompt, _ = build_year_review_prompts({"coverage": {"is_partial": False}})
+        self.assertIn("CORRELATION VS CAUSATION", sys_prompt)
         with self.assertRaises(ValueError):
             parse_year_review_json('{"archetype": "Empty"}')
+
+    def test_sleep_shift_threshold_and_weekday_skew_caption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                now_iso = "2026-12-27T12:00:00Z"
+                # Jan avg sleep 7.2h, Feb avg sleep 7.0h -> delta -0.2h must be declining
+                for m, sl_h in ((1, 7.2), (2, 7.0)):
+                    for d in range(1, 22):
+                        d_obj = dt.date(2026, m, d)
+                        upsert_daily_metric(
+                            conn,
+                            d_obj.isoformat(),
+                            {"steps": 8000, "sleep_seconds": int(sl_h * 3600), "stress_avg": 30},
+                            now_iso,
+                        )
+                        # Place all workouts on weekdays to trigger weekday skew caption
+                        if d_obj.weekday() < 5 and d % 2 == 1:
+                            upsert_activity(
+                                conn,
+                                {
+                                    "activity_id": f"wk-{m}-{d}",
+                                    "date_iso": d_obj.isoformat(),
+                                    "activity_type": "running",
+                                    "name": "PRIVATE",
+                                    "duration_s": 1800.0,
+                                    "raw_json": "{}",
+                                },
+                                now_iso,
+                            )
+                conn.commit()
+                stats = compute_year_review_stats(conn, 2026, today=dt.date(2026, 12, 27))
+                sleep_sh = next(s for s in stats["trajectory"]["shifts"] if s["metric"] == "sleep")
+                self.assertEqual(sleep_sh["delta"], -0.2)
+                self.assertEqual(sleep_sh["direction"], "declining")
+                we = stats["patterns"]["weekday_vs_weekend"]
+                self.assertGreater(we["weekday"]["workout_day_pct"], we["weekend"]["workout_day_pct"])
+                self.assertIn("weekdays", we["summary"].lower())
+            finally:
+                conn.close()
 
     def test_trimp_fallback_when_native_training_load_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

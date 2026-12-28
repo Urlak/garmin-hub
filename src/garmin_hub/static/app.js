@@ -327,6 +327,7 @@ function garminHub() {
     yearError: '',
     yearMetric: 'rhr',
     yearHeatmapMode: 'load',
+    yearChaptersOpen: false,
     openSignalHelp: {},
     insightSection: 'vitals',
     reasonsOpen: false,
@@ -1033,16 +1034,16 @@ function garminHub() {
           scales: {
             x: {
               grid: { display: false },
-              ticks: { color: textMuted, maxTicksLimit: 6, font: { size: 11 } },
+              ticks: { color: cssVar('--text-body'), maxTicksLimit: 6, font: { size: 12, weight: '600' } },
             },
             y: {
               min: minVal,
               max: maxVal,
               grid: { color: borderCol },
               ticks: {
-                color: textMuted,
+                color: cssVar('--text-body'),
                 maxTicksLimit: 4,
-                font: { size: 11 },
+                font: { size: 12, weight: '600' },
                 callback: (v) => `−${v}`,
               },
             },
@@ -1164,7 +1165,26 @@ function garminHub() {
     yearCoverageBadge() {
       const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
       if (!cov) return '';
-      return `${cov.days_with_data} / ${cov.calendar_days_elapsed} days · ${Math.round(cov.coverage_pct)}%`;
+      if (cov.is_ytd) {
+        return `YTD · ${cov.days_with_data} / ${cov.calendar_days_elapsed} elapsed days`;
+      }
+      return `${cov.days_with_data} / ${cov.calendar_days_total || cov.calendar_days_elapsed} days · ${Math.round(cov.coverage_pct)}%`;
+    },
+
+    yearStaleAiText() {
+      const meta = this.yearReview && this.yearReview.ai_meta;
+      const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
+      if (meta && meta.coverage_days !== null && meta.coverage_days !== undefined && cov) {
+        return `AI review based on ${meta.coverage_days}d · live stats: ${cov.days_with_data}d`;
+      }
+      return 'Stats updated since last AI review.';
+    },
+
+    yearBlindSpotBullets() {
+      const bs = this.yearReview && this.yearReview.ai_review ? this.yearReview.ai_review.blind_spot : null;
+      if (Array.isArray(bs)) return bs.filter(Boolean);
+      if (typeof bs === 'string' && bs.trim()) return [bs.trim()];
+      return [];
     },
 
     yearCoverageStyle() {
@@ -1185,6 +1205,10 @@ function garminHub() {
       const m = this.yearReview && this.yearReview.ai_meta;
       if (!m || !m.generated_at) return '';
       const parts = [this.formatShortDate(m.generated_at)];
+      const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
+      if (this.yearReview && this.yearReview.stale_ai && m.coverage_days !== null && cov) {
+        parts.push(`based on ${m.coverage_days}d (live: ${cov.days_with_data}d)`);
+      }
       if (m.model) parts.push(m.model);
       if (m.cost_usd !== null && m.cost_usd !== undefined) parts.push(`$${Number(m.cost_usd).toFixed(4)}`);
       return parts.join(' · ');
@@ -1195,12 +1219,12 @@ function garminHub() {
         ? (this.yearReview.stats.trajectory.monthly || [])
         : [];
       const defs = [
-        { key: 'rhr', field: 'rhr_median', label: 'RHR', unit: 'bpm', colorVar: '--c-rhr' },
+        { key: 'rhr', field: 'rhr_median', label: 'Resting HR', unit: 'bpm', colorVar: '--c-rhr' },
         { key: 'hrv', field: 'hrv_median', label: 'HRV', unit: 'ms', colorVar: '--c-hrv' },
-        { key: 'sleep', field: 'sleep_hours_avg', label: 'Sleep', unit: 'h', colorVar: '--c-sleep' },
+        { key: 'sleep', field: 'sleep_hours_avg', label: 'Sleep', unit: 'hours', colorVar: '--c-sleep' },
         { key: 'weight', field: 'weight_kg_avg', label: 'Weight', unit: 'kg', colorVar: '--c-weight' },
         { key: 'vo2_max', field: 'vo2_max_latest', label: 'VO2 max', unit: '', colorVar: '--success' },
-        { key: 'hrr', field: 'hrr_2m_median', label: 'HRR', unit: 'bpm', colorVar: '--primary' },
+        { key: 'hrr', field: 'hrr_2m_median', label: 'HR Recovery', unit: 'bpm', colorVar: '--primary' },
       ];
       return defs.filter((d) => monthly.some((m) => m[d.field] !== null && m[d.field] !== undefined));
     },
@@ -1215,18 +1239,64 @@ function garminHub() {
       return traj && Array.isArray(traj.shifts) ? traj.shifts : [];
     },
 
-    yearShiftStyle(sh) {
-      if (sh.direction === 'improving') return 'background:rgba(45,212,143,0.14);color:var(--success);';
-      if (sh.direction === 'declining') return 'background:rgba(245,185,66,0.14);color:var(--warning);';
-      return 'background:rgba(148,163,184,0.14);color:var(--text-muted);';
+    yearShiftDeltaStyle(sh) {
+      if (sh.direction === 'improving') return 'color:var(--success);font-weight:700;';
+      if (sh.direction === 'declining') return 'color:var(--warning);font-weight:700;';
+      return 'color:var(--text-muted);font-weight:600;';
     },
 
-    yearShiftText(sh) {
+    yearShiftBaseText(sh) {
+      const decimals = (sh.metric === 'sleep' || sh.metric === 'weight' || sh.metric === 'vo2_max') ? 1 : 0;
+      const fmtNum = (v) => (decimals > 0 ? Number(v).toFixed(decimals) : String(Math.round(Number(v))));
+      const u = sh.unit ? ` ${sh.unit}` : '';
+      return `${sh.label}: ${fmtNum(sh.start)} → ${fmtNum(sh.end)}${u} `;
+    },
+
+    yearShiftDeltaText(sh) {
       const decimals = (sh.metric === 'sleep' || sh.metric === 'weight' || sh.metric === 'vo2_max') ? 1 : 0;
       const fmtNum = (v) => (decimals > 0 ? Number(v).toFixed(decimals) : String(Math.round(Number(v))));
       const sign = sh.delta > 0 ? '+' : sh.delta < 0 ? '−' : '±';
-      const u = sh.unit ? ` ${sh.unit}` : '';
-      return `${sh.label}: ${fmtNum(sh.start)} → ${fmtNum(sh.end)}${u} (${sign}${fmtNum(Math.abs(sh.delta))})`;
+      return `(${sign}${fmtNum(Math.abs(sh.delta))})`;
+    },
+
+    yearHeatmapWeekCount() {
+      const hm = this.yearReview && this.yearReview.stats && this.yearReview.stats.heatmap;
+      if (!Array.isArray(hm) || !hm.length) return 52;
+      const leadBlanks = hm[0].w || 0;
+      return Math.ceil((leadBlanks + hm.length) / 7);
+    },
+
+    yearHeatmapMonthsGridStyle() {
+      return { gridTemplateColumns: `repeat(${this.yearHeatmapWeekCount()}, var(--hm-cell))` };
+    },
+
+    yearHeatmapLegend() {
+      const mode = this.yearHeatmapMode || 'load';
+      if (mode === 'sleep') {
+        return [
+          { lvl: 0, label: 'No data' },
+          { lvl: 1, label: '<6h' },
+          { lvl: 2, label: '6–7h' },
+          { lvl: 3, label: '7–8h' },
+          { lvl: 4, label: '8h+' },
+        ];
+      }
+      if (mode === 'bb') {
+        return [
+          { lvl: 0, label: 'No data' },
+          { lvl: 1, label: '<50' },
+          { lvl: 2, label: '50–69' },
+          { lvl: 3, label: '70–84' },
+          { lvl: 4, label: '85+' },
+        ];
+      }
+      return [
+        { lvl: 0, label: 'Rest' },
+        { lvl: 1, label: 'Light' },
+        { lvl: 2, label: 'Mod' },
+        { lvl: 3, label: 'Hard' },
+        { lvl: 4, label: 'Peak' },
+      ];
     },
 
     yearHeatmapMonths() {
@@ -1261,9 +1331,9 @@ function garminHub() {
         if (mode === 'sleep' && d.sleep_h !== null && d.sleep_h !== undefined) {
           valText = `${d.sleep_h}h sleep`;
         } else if (mode === 'bb' && d.bb !== null && d.bb !== undefined) {
-          valText = `BB high ${d.bb}`;
+          valText = `Body Battery high ${d.bb}`;
         } else if (mode === 'load' && d.load !== null && d.load !== undefined) {
-          valText = `Load ${d.load}`;
+          valText = `Load ${Math.round(Number(d.load)).toLocaleString()}`;
         }
         cells.push({
           key: d.d,
@@ -1285,7 +1355,7 @@ function garminHub() {
       if (s.most_active_month) {
         const parts = [`${s.most_active_month.workouts} workouts`];
         if ((s.most_active_month.load || 0) > 0) {
-          parts.push(`load ${Math.round(s.most_active_month.load)}`);
+          parts.push(`load ${Math.round(s.most_active_month.load).toLocaleString()}`);
         } else if (s.most_active_month.steps_avg) {
           parts.push(`${Number(s.most_active_month.steps_avg).toLocaleString()} steps/d`);
         }
@@ -1339,10 +1409,16 @@ function garminHub() {
           we: we.weekend.stress_avg !== null ? `${we.weekend.stress_avg}` : '—',
         });
       }
+      const wdPct = we.weekday.workout_day_pct !== undefined
+        ? `${we.weekday.workout_day_pct}%`
+        : `${Number(we.weekday.workouts_per_week).toFixed(1)}/wk`;
+      const wePct = we.weekend.workout_day_pct !== undefined
+        ? `${we.weekend.workout_day_pct}%`
+        : `${Number(we.weekend.workouts_per_week).toFixed(1)}/wk`;
       rows.push({
-        label: 'Workouts / wk',
-        wd: Number(we.weekday.workouts_per_week).toFixed(1),
-        we: Number(we.weekend.workouts_per_week).toFixed(1),
+        label: 'Workout days',
+        wd: wdPct,
+        we: wePct,
       });
       return rows;
     },
@@ -1370,16 +1446,21 @@ function garminHub() {
         });
       }
       if (ph.sleep_delta_min !== null && ph.sleep_delta_min !== undefined) {
+        const slStyle = ph.sleep_delta_min <= -15
+          ? 'background:rgba(245,185,66,0.14);color:var(--warning);'
+          : (ph.sleep_delta_min >= 15
+            ? 'background:rgba(45,212,143,0.14);color:var(--success);'
+            : 'background:rgba(148,163,184,0.14);color:var(--text-muted);');
         chips.push({
           label: 'Sleep',
           text: `Sleep ${ph.sleep_delta_min >= 0 ? '+' : '−'}${Math.abs(ph.sleep_delta_min)}m`,
-          style: 'background:rgba(148,163,184,0.14);color:var(--text-muted);',
+          style: slStyle,
         });
       }
       if (ph.bb_delta !== null && ph.bb_delta !== undefined) {
         chips.push({
-          label: 'BB',
-          text: `BB ${ph.bb_delta >= 0 ? '+' : '−'}${Math.abs(ph.bb_delta)}`,
+          label: 'Body Battery',
+          text: `Body Battery ${ph.bb_delta >= 0 ? '+' : '−'}${Math.abs(ph.bb_delta)}`,
           style: ph.bb_delta >= 0 ? 'background:rgba(45,212,143,0.14);color:var(--success);' : 'background:rgba(245,185,66,0.14);color:var(--warning);',
         });
       }
@@ -1399,19 +1480,37 @@ function garminHub() {
       const all = this.yearReview && this.yearReview.stats && this.yearReview.stats.sports
         ? (this.yearReview.stats.sports.by_sport || [])
         : [];
-      const primary = all.filter((sp) => (sp.sessions || 0) >= 2);
-      return primary.length > 0 ? primary : all;
+      const threePlus = all.filter((sp) => (sp.sessions || 0) >= 3);
+      if (threePlus.length >= 2) return threePlus;
+      const twoPlus = all.filter((sp) => (sp.sessions || 0) >= 2);
+      return twoPlus.length > 0 ? twoPlus : all;
     },
 
     yearSingleSportsLabel() {
       const all = this.yearReview && this.yearReview.stats && this.yearReview.stats.sports
         ? (this.yearReview.stats.sports.by_sport || [])
         : [];
-      const primary = all.filter((sp) => (sp.sessions || 0) >= 2);
-      if (primary.length === 0) return '';
-      const singles = all.filter((sp) => (sp.sessions || 0) < 2);
-      if (!singles.length) return '';
-      return `Also logged (1 session each): ${singles.map((s) => s.label).join(', ')}`;
+      const primarySet = new Set(this.yearPrimarySports().map((sp) => sp.sport));
+      const rest = all.filter((sp) => !primarySet.has(sp.sport));
+      if (!rest.length) return '';
+      return `Also logged: ${rest.map((s) => `${s.label} (${s.sessions})`).join(', ')}`;
+    },
+
+    fmtYearDuration(hours) {
+      const h = Number(hours) || 0;
+      if (h > 0 && h < 1) {
+        return `${Math.max(1, Math.round(h * 60))}m`;
+      }
+      return `${h.toFixed(1).replace(/\.0$/, '')}h`;
+    },
+
+    fmtYearSportHrr(sp) {
+      const h = sp && sp.hrr_summary;
+      if (!h || !h.trend) return '';
+      const val = h.recent_median_2m_bpm !== undefined && h.recent_median_2m_bpm !== null
+        ? h.recent_median_2m_bpm
+        : h.avg_2m_bpm;
+      return `HR Recovery: −${val} bpm · ${this.hrrTrendBadgeLabel(h)}`;
     },
 
     yearHasMonthlyMix() {
@@ -1422,9 +1521,12 @@ function garminHub() {
     },
 
     fmtYearSportStats(sp) {
-      const parts = [`${sp.sessions} ${sp.sessions === 1 ? 'session' : 'sessions'}`, `${sp.hours}h`];
-      if (sp.distance_km > 0) parts.push(`${sp.distance_km} km`);
-      if (sp.elevation_m > 0) parts.push(`${sp.elevation_m} m elev`);
+      const parts = [
+        `${sp.sessions} ${sp.sessions === 1 ? 'session' : 'sessions'}`,
+        this.fmtYearDuration(sp.hours),
+      ];
+      if (sp.distance_km > 0) parts.push(`${Number(sp.distance_km).toLocaleString()} km`);
+      if (sp.elevation_m > 0) parts.push(`${Number(sp.elevation_m).toLocaleString()} m elev`);
       return parts.join(' · ');
     },
 
@@ -1484,8 +1586,14 @@ function garminHub() {
             },
           },
           scales: {
-            x: { grid: { display: false }, ticks: { color: textMuted, font: { size: 11 } } },
-            y: { grid: { color: borderCol }, ticks: { color: textMuted, maxTicksLimit: 5, font: { size: 11 } } },
+            x: { grid: { display: false }, ticks: { color: cssVar('--text-body'), font: { size: 12, weight: '600' } } },
+            y: {
+              grid: { color: borderCol },
+              ticks: { color: cssVar('--text-body'), maxTicksLimit: 5, font: { size: 12, weight: '600' } },
+              title: meta.unit
+                ? { display: true, text: meta.unit, color: textMuted, font: { size: 11 } }
+                : { display: false },
+            },
           },
         },
       });
@@ -1537,8 +1645,13 @@ function garminHub() {
             },
           },
           scales: {
-            x: { stacked: true, grid: { display: false }, ticks: { color: textMuted, font: { size: 11 } } },
-            y: { stacked: true, grid: { color: borderCol }, ticks: { color: textMuted, maxTicksLimit: 4, font: { size: 11 } } },
+            x: { stacked: true, grid: { display: false }, ticks: { color: cssVar('--text-body'), font: { size: 12, weight: '600' } } },
+            y: {
+              stacked: true,
+              grid: { color: borderCol },
+              ticks: { color: cssVar('--text-body'), maxTicksLimit: 4, font: { size: 12, weight: '600' } },
+              title: { display: true, text: 'min', color: textMuted, font: { size: 11 } },
+            },
           },
         },
       });
@@ -3460,7 +3573,7 @@ function garminHub() {
                 grid: { display: false },
                 border: { display: false },
                 ticks: {
-                  color: textMuted,
+                  color: cssVar('--text-body'),
                   font: { size: 12, weight: '600' },
                   maxTicksLimit: 7,
                   maxRotation: 0,
@@ -3477,7 +3590,7 @@ function garminHub() {
                 grid: { color: borderCol, tickLength: 0 },
                 border: { display: false, dash: [3, 4] },
                 ticks: {
-                  color: textMuted,
+                  color: cssVar('--text-body'),
                   font: { size: 12, weight: '600' },
                   maxTicksLimit: 4,
                   padding: 8,

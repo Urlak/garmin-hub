@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=33" />
+  <link rel="stylesheet" href="/static/app.css?v=34" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=36" defer></script>
+  <script src="/static/app.js?v=37" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -1327,19 +1327,34 @@
             </template>
           </div>
           <div class="year-actions" x-show="selectedYear !== null">
-            <button type="button" class="activity-review-btn" :disabled="yearRecalculating || yearGeneratingAi" @click="recalculateYear()">
-              <span x-text="yearRecalculating ? 'Recalculating…' : 'Recalculate'"></span>
-            </button>
-            <button type="button" class="activity-review-btn year-ai-btn" :disabled="yearRecalculating || yearGeneratingAi || !yearLlmConfigured()" @click="generateYearAi()">
-              <span x-text="yearGeneratingAi ? 'Generating…' : (yearReview && yearReview.ai_review ? 'Refresh AI Review' : 'Generate AI Review')"></span>
+            <button type="button" class="icon-btn year-icon-btn"
+                    :class="{ 'is-syncing': yearRecalculating }"
+                    :disabled="yearRecalculating || yearGeneratingAi"
+                    title="Recalculate stats from archive"
+                    aria-label="Recalculate stats from archive"
+                    @click="recalculateYear()">
+              <svg class="sync-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+              </svg>
             </button>
           </div>
         </div>
-        <div class="year-cov-notes" x-show="yearReview && (yearReview.stale_stats || yearReview.stale_ai || (yearReview.stats && yearReview.stats.coverage && yearReview.stats.coverage.is_partial))">
-          <span class="info-chip warn-chip" x-show="yearReview && yearReview.stale_stats">New data in archive — click Recalculate to update stats.</span>
-          <span class="info-chip warn-chip" x-show="yearReview && !yearReview.stale_stats && yearReview.stale_ai">Stats updated since last AI review — click Refresh AI Review.</span>
-          <span class="meta-label" x-show="yearReview && yearReview.stats && yearReview.stats.coverage && yearReview.stats.coverage.is_partial">
-            Tip: load older history with <code>uv run garmin-hub backfill --days 365</code>, then click Recalculate.
+        <div class="year-stale-banner" x-show="yearReview && yearReview.stale_stats">
+          <span class="info-chip warn-chip">New data in archive — recalculate stats to stay current.</span>
+          <button type="button" class="activity-review-btn" :disabled="yearRecalculating || yearGeneratingAi" @click="recalculateYear()">
+            <span x-text="yearRecalculating ? 'Recalculating…' : 'Recalculate'"></span>
+          </button>
+        </div>
+        <div class="year-stale-banner" x-show="yearReview && !yearReview.stale_stats && yearReview.stale_ai">
+          <span class="info-chip warn-chip" x-text="yearStaleAiText()"></span>
+          <button type="button" class="activity-review-btn year-ai-btn" :disabled="yearRecalculating || yearGeneratingAi || !yearLlmConfigured()" @click="generateYearAi()">
+            <span x-text="yearGeneratingAi ? 'Refreshing…' : 'Refresh AI Review'"></span>
+          </button>
+        </div>
+        <div class="year-cov-notes" x-show="yearReview && yearReview.stats && yearReview.stats.coverage && yearReview.stats.coverage.is_partial">
+          <span class="meta-label">
+            Tip: load older history with <code>uv run garmin-hub backfill --days 365</code>, then click recalculate.
           </span>
         </div>
       </div>
@@ -1350,8 +1365,8 @@
 
       <template x-if="!yearLoading && yearReview && yearReview.stats">
         <div class="list-stack">
-          <!-- AI Year Story -->
-          <article class="card insight-card insight-pad">
+          <!-- AI Year Story (Hero card) -->
+          <article class="card insight-card insight-pad year-hero-card">
             <div class="brief-head">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h3 class="insight-title" x-text="selectedYear + ' Year Story'"></h3>
@@ -1359,47 +1374,71 @@
                       style="background:rgba(56,189,248,0.16);color:var(--primary);"
                       x-text="yearReview.ai_review ? yearReview.ai_review.archetype : ''"></span>
               </div>
-              <span class="meta-label tabular-nums" x-show="yearReview.ai_meta && yearReview.ai_meta.generated_at"
-                    x-text="fmtYearAiMeta()"></span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="meta-label tabular-nums" x-show="yearReview.ai_meta && yearReview.ai_meta.generated_at"
+                      x-text="fmtYearAiMeta()"></span>
+                <button type="button" class="icon-btn year-icon-btn"
+                        x-show="yearReview.ai_review && yearLlmConfigured()"
+                        :class="{ 'is-syncing': yearGeneratingAi }"
+                        :disabled="yearRecalculating || yearGeneratingAi"
+                        title="Refresh AI Review"
+                        aria-label="Refresh AI Review"
+                        @click="generateYearAi()">
+                  <svg class="sync-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                </button>
+              </div>
             </div>
 
             <template x-if="yearReview.ai_review">
               <div class="year-story-body">
                 <h4 class="year-headline" x-text="yearReview.ai_review.headline"></h4>
-                <p class="brief-banner-rationale" style="margin:0;" x-text="yearReview.ai_review.overview"></p>
-
-                <div class="year-chapters-grid" x-show="yearReview.ai_review.chapters && yearReview.ai_review.chapters.length">
-                  <template x-for="(ch, idx) in yearReview.ai_review.chapters" :key="'ych-' + idx">
-                    <div class="year-chapter-card">
-                      <div class="signal-top">
-                        <strong style="font-size:13.5px;" x-text="ch.title"></strong>
-                        <span class="meta-label tabular-nums" x-show="ch.period" x-text="ch.period"></span>
-                      </div>
-                      <p class="year-chapter-text" x-text="ch.insight"></p>
-                    </div>
-                  </template>
-                </div>
+                <p class="year-overview-text" x-text="yearReview.ai_review.overview"></p>
 
                 <div class="year-takeaways-grid">
                   <div class="year-takeaway-box" x-show="yearReview.ai_review.what_worked && yearReview.ai_review.what_worked.length">
                     <div class="meta-label" style="color:var(--success);font-weight:700;">What Worked</div>
-                    <ul class="brief-bullet-list">
+                    <ul class="brief-bullet-list year-takeaway-list">
                       <template x-for="item in yearReview.ai_review.what_worked" :key="'yww-' + item">
                         <li x-text="item"></li>
                       </template>
                     </ul>
                   </div>
-                  <div class="year-takeaway-box" x-show="yearReview.ai_review.blind_spot">
+                  <div class="year-takeaway-box" x-show="yearBlindSpotBullets().length">
                     <div class="meta-label" style="color:var(--warning);font-weight:700;">Blind Spot</div>
-                    <p class="year-chapter-text" style="margin:0;" x-text="yearReview.ai_review.blind_spot"></p>
+                    <ul class="brief-bullet-list year-takeaway-list">
+                      <template x-for="item in yearBlindSpotBullets()" :key="'ybs-' + item">
+                        <li x-text="item"></li>
+                      </template>
+                    </ul>
                   </div>
                   <div class="year-takeaway-box" x-show="yearReview.ai_review.next_year_focus && yearReview.ai_review.next_year_focus.length">
                     <div class="meta-label" style="color:var(--primary);font-weight:700;">Next Year Focus</div>
-                    <ul class="brief-bullet-list">
+                    <ul class="brief-bullet-list year-takeaway-list">
                       <template x-for="item in yearReview.ai_review.next_year_focus" :key="'ynf-' + item">
                         <li x-text="item"></li>
                       </template>
                     </ul>
+                  </div>
+                </div>
+
+                <div x-show="yearReview.ai_review.chapters && yearReview.ai_review.chapters.length">
+                  <button type="button" class="link-btn year-chapters-toggle"
+                          :aria-expanded="yearChaptersOpen ? 'true' : 'false'"
+                          @click="yearChaptersOpen = !yearChaptersOpen"
+                          x-text="yearChaptersOpen ? 'Hide chapters ▴' : ('Show ' + yearReview.ai_review.chapters.length + ' seasonal chapters ▾')"></button>
+                  <div class="year-chapters-grid" x-show="yearChaptersOpen" style="margin-top:8px;">
+                    <template x-for="(ch, idx) in yearReview.ai_review.chapters" :key="'ych-' + idx">
+                      <div class="year-chapter-card">
+                        <div class="signal-top">
+                          <strong style="font-size:13.5px;" x-text="ch.title"></strong>
+                          <span class="meta-label tabular-nums" x-show="ch.period" x-text="ch.period"></span>
+                        </div>
+                        <p class="year-chapter-text" x-text="ch.insight"></p>
+                      </div>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -1407,9 +1446,12 @@
 
             <template x-if="!yearReview.ai_review">
               <div class="year-ai-empty">
-                <p class="meta-label" style="margin:0;" x-show="yearLlmConfigured()">
-                  No AI Year Story generated yet for <span x-text="selectedYear"></span>. Click <strong>Generate AI Review</strong> to analyze trends, chapters, blind spots, and next-year focus.
+                <p class="year-chapter-text" style="margin:0;" x-show="yearLlmConfigured()">
+                  No AI Year Story generated yet for <span x-text="selectedYear"></span>. Generate one to get archetype, takeaways, seasonal chapters, and next-year focus.
                 </p>
+                <button type="button" class="activity-review-btn year-ai-btn" x-show="yearLlmConfigured()" :disabled="yearRecalculating || yearGeneratingAi" @click="generateYearAi()">
+                  <span x-text="yearGeneratingAi ? 'Generating…' : 'Generate AI Review'"></span>
+                </button>
                 <p class="meta-label" style="margin:0;" x-show="!yearLlmConfigured()">
                   Configure <code>LLM_PROVIDER</code> and <code>LLM_MODEL</code> in <code>.env</code> to enable the personalized AI Year Story. All deterministic charts below work offline.
                 </p>
@@ -1417,19 +1459,24 @@
             </template>
           </article>
 
-          <!-- Block 1: Body Trajectory -->
-          <article class="card insight-card insight-pad" x-show="yearAvailableMetrics().length > 0">
+          <!-- Block 1: Body Trajectory (Hero card) -->
+          <article class="card insight-card insight-pad year-hero-card" x-show="yearAvailableMetrics().length > 0">
             <div class="brief-head">
               <h3 class="insight-title">Body Trajectory</h3>
-              <div class="hrr-trend-pills" role="group" aria-label="Trajectory metric">
+              <div class="hrr-trend-pills" x-show="yearShifts().length === 0" role="group" aria-label="Trajectory metric">
                 <template x-for="m in yearAvailableMetrics()" :key="'ym-' + m.key">
                   <button type="button" class="range-btn" :class="{ 'is-active': yearMetric === m.key }" @click="selectYearMetric(m.key)" x-text="m.label"></button>
                 </template>
               </div>
             </div>
-            <div class="chip-row" style="margin-top:8px;" x-show="yearShifts().length > 0">
+            <div class="chip-row" style="margin-top:6px;" x-show="yearShifts().length > 0">
               <template x-for="sh in yearShifts()" :key="'ysh-' + sh.metric">
-                <button type="button" class="info-chip year-shift-btn tabular-nums" :class="{ 'is-selected': yearMetric === sh.metric }" :style="yearShiftStyle(sh)" @click="selectYearMetric(sh.metric)" x-text="yearShiftText(sh)"></button>
+                <button type="button" class="info-chip year-shift-btn tabular-nums"
+                        :class="{ 'is-selected': yearMetric === sh.metric }"
+                        @click="selectYearMetric(sh.metric)">
+                  <span x-text="yearShiftBaseText(sh)"></span>
+                  <span class="year-shift-delta" :style="yearShiftDeltaStyle(sh)" x-text="yearShiftDeltaText(sh)"></span>
+                </button>
               </template>
             </div>
             <div class="year-chart-wrap">
@@ -1437,8 +1484,8 @@
             </div>
           </article>
 
-          <!-- Block 2: Year Heatmap & Seasons -->
-          <article class="card insight-card insight-pad" x-show="yearReview.stats.heatmap && yearReview.stats.heatmap.length > 0">
+          <!-- Block 2: Year Heatmap & Seasons (Quiet secondary section) -->
+          <article class="year-quiet-card" x-show="yearReview.stats.heatmap && yearReview.stats.heatmap.length > 0">
             <div class="brief-head">
               <h3 class="insight-title">Year Heatmap &amp; Seasons</h3>
               <div class="hrr-trend-pills" role="group" aria-label="Heatmap mode">
@@ -1450,7 +1497,7 @@
 
             <div class="year-heatmap-scroll">
               <div class="year-hm-shell">
-                <div class="year-hm-months" aria-hidden="true">
+                <div class="year-hm-months" aria-hidden="true" :style="yearHeatmapMonthsGridStyle()">
                   <template x-for="mo in yearHeatmapMonths()" :key="'hm-m-' + mo.label">
                     <span :style="{ gridColumn: mo.col }" x-text="mo.label"></span>
                   </template>
@@ -1462,19 +1509,18 @@
                 </div>
                 <div class="year-heatmap-grid" role="img" :aria-label="selectedYear + ' daily heatmap'">
                   <template x-for="cell in yearHeatmapCells()" :key="cell.key">
-                    <div class="hm-cell" :class="cell.cls" :style="cell.style" :title="cell.title"></div>
+                    <div class="hm-cell" :class="cell.cls" :title="cell.title"></div>
                   </template>
                 </div>
               </div>
             </div>
             <div class="year-hm-legend meta-label">
-              <span>Less</span>
-              <span class="hm-cell lvl-0"></span>
-              <span class="hm-cell lvl-1"></span>
-              <span class="hm-cell lvl-2"></span>
-              <span class="hm-cell lvl-3"></span>
-              <span class="hm-cell lvl-4"></span>
-              <span>More</span>
+              <template x-for="lg in yearHeatmapLegend()" :key="'hml-' + lg.lvl">
+                <span class="year-hm-legend-item">
+                  <span class="hm-cell" :class="'lvl-' + lg.lvl"></span>
+                  <span x-text="lg.label"></span>
+                </span>
+              </template>
             </div>
 
             <div class="year-seasons-grid" x-show="yearSeasonTiles().length > 0">
@@ -1482,14 +1528,14 @@
                 <div class="year-season-tile">
                   <div class="meta-label" x-text="st.label"></div>
                   <div class="stat-val tabular-nums" x-text="st.value"></div>
-                  <div class="meta-label" style="font-size:11.5px;" x-text="st.sub"></div>
+                  <div class="meta-label" style="font-size:12px;" x-text="st.sub"></div>
                 </div>
               </template>
             </div>
           </article>
 
-          <!-- Block 3: Hidden Patterns -->
-          <article class="card insight-card insight-pad" x-show="yearReview.stats.patterns">
+          <!-- Block 3: Hidden Patterns (Quiet secondary section) -->
+          <article class="year-quiet-card" x-show="yearReview.stats.patterns">
             <div class="brief-head">
               <h3 class="insight-title">Hidden Patterns</h3>
             </div>
@@ -1536,27 +1582,24 @@
             </div>
           </article>
 
-          <!-- Block 4: Sport Evolution -->
-          <article class="card insight-card insight-pad" x-show="yearReview.stats.sports && yearReview.stats.sports.by_sport && yearReview.stats.sports.by_sport.length > 0">
+          <!-- Block 4: Sport Evolution (Quiet secondary section) -->
+          <article class="year-quiet-card" x-show="yearReview.stats.sports && yearReview.stats.sports.by_sport && yearReview.stats.sports.by_sport.length > 0">
             <div class="brief-head">
               <h3 class="insight-title">Sport Evolution</h3>
               <span class="meta-label">Monthly Easy vs Hard cardio minutes</span>
             </div>
-            <div class="year-chart-wrap" style="height:190px;" x-show="yearHasMonthlyMix()">
+            <div class="year-chart-wrap" style="height:200px;" x-show="yearHasMonthlyMix()">
               <canvas x-ref="yearSportsCanvas"></canvas>
             </div>
             <div class="year-sport-grid">
               <template x-for="sp in yearPrimarySports()" :key="'ysp-' + sp.sport">
                 <div class="year-sport-card">
-                  <div class="signal-top">
-                    <strong x-text="sp.label"></strong>
-                    <template x-if="sp.hrr_summary && sp.hrr_summary.trend">
-                      <span class="badge-chip"
-                            :style="hrrTrendBadgeStyle(sp.hrr_summary)"
-                            x-text="'HRR ' + hrrTrendBadgeLabel(sp.hrr_summary)"></span>
-                    </template>
-                  </div>
-                  <div class="meta-label tabular-nums" x-text="fmtYearSportStats(sp)"></div>
+                  <strong x-text="sp.label"></strong>
+                  <div class="meta-label tabular-nums" style="font-size:12.5px;" x-text="fmtYearSportStats(sp)"></div>
+                  <div class="meta-label tabular-nums" x-show="sp.hrr_summary && sp.hrr_summary.trend"
+                       style="font-size:12px;"
+                       :style="{ color: sp.hrr_summary && sp.hrr_summary.trend === 'improving' ? 'var(--success)' : (sp.hrr_summary && sp.hrr_summary.trend === 'slower' ? 'var(--warning)' : 'var(--primary)') }"
+                       x-text="fmtYearSportHrr(sp)"></div>
                   <div class="chip-row" style="margin-top:4px;" x-show="sp.year_best && sp.year_best.length">
                     <template x-for="pb in sp.year_best.slice(0, 2)" :key="'ypb-' + sp.sport + '-' + pb.label">
                       <span class="info-chip tabular-nums" x-text="pb.label + ': ' + pb.value"></span>
