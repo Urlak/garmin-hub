@@ -1330,11 +1330,13 @@ function garminHub() {
           sub: `${cov.days_with_data || 0} tracked days`,
         });
       }
-      const sleepAvg = !this.isYearDomainUnavailable('sleep') ? avgField('sleep_hours_avg') : null;
-      if (sleepAvg !== null) {
+      const sleepMed = !this.isYearDomainUnavailable('sleep')
+        ? (avgField('sleep_hours_median') ?? avgField('sleep_hours_avg'))
+        : null;
+      if (sleepMed !== null) {
         items.push({
-          label: 'Avg Sleep',
-          value: `${sleepAvg.toFixed(1)}h`,
+          label: 'Median Sleep',
+          value: `${sleepMed.toFixed(1)}h`,
           sub: 'per tracked night',
         });
       } else {
@@ -1376,7 +1378,7 @@ function garminHub() {
       const defs = [
         { key: 'rhr', field: 'rhr_median', label: 'Resting HR', unit: 'bpm', colorVar: '--c-rhr' },
         { key: 'hrv', field: 'hrv_median', label: 'HRV', unit: 'ms', colorVar: '--c-hrv' },
-        { key: 'sleep', field: 'sleep_hours_avg', label: 'Sleep', unit: 'hours', colorVar: '--c-sleep' },
+        { key: 'sleep', field: 'sleep_hours_median', label: 'Sleep', unit: 'hours', colorVar: '--c-sleep' },
         { key: 'weight', field: 'weight_kg_avg', label: 'Weight', unit: 'kg', colorVar: '--c-weight' },
         { key: 'vo2_max', field: 'vo2_max_latest', label: 'VO2 max', unit: 'ml/kg/min', colorVar: '--success' },
         { key: 'hrr', field: 'hrr_2m_median', label: 'HR Recovery', unit: 'bpm', colorVar: '--primary' },
@@ -1587,12 +1589,14 @@ function garminHub() {
           weBold: notable && weV > wdV,
         });
       }
-      if (we.weekday.sleep_hours_avg !== null || we.weekend.sleep_hours_avg !== null) {
-        const wdV = we.weekday.sleep_hours_avg;
-        const weV = we.weekend.sleep_hours_avg;
+      const wdSleep = we.weekday.sleep_hours_median ?? we.weekday.sleep_hours_avg;
+      const weSleep = we.weekend.sleep_hours_median ?? we.weekend.sleep_hours_avg;
+      if (wdSleep !== null && wdSleep !== undefined || weSleep !== null && weSleep !== undefined) {
+        const wdV = wdSleep ?? null;
+        const weV = weSleep ?? null;
         const notable = wdV !== null && weV !== null && Math.abs(weV - wdV) >= 0.4;
         rows.push({
-          label: 'Avg sleep',
+          label: 'Median sleep',
           wd: wdV !== null ? `${wdV.toFixed(1)}h` : '—',
           we: weV !== null ? `${weV.toFixed(1)}h` : '—',
           wdBold: notable && wdV > weV,

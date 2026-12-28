@@ -40,7 +40,7 @@ from garmin_hub.llm import call_llm
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, load_hr_zone_bounds
 
 MONTH_LABELS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-YEAR_REVIEW_STATS_VERSION = 3
+YEAR_REVIEW_STATS_VERSION = 4
 
 HrrLoader = Callable[[sqlite3.Connection, list[Any]], dict[str, dict[str, Any] | None]]
 
@@ -203,7 +203,7 @@ def _compute_shifts(monthly: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
     specs = (
         ("rhr", "rhr_median", "Resting HR", "bpm", "lower_better", 1.5, 0),
         ("hrv", "hrv_median", "HRV", "ms", "higher_better", 2.5, 0),
-        ("sleep", "sleep_hours_avg", "Sleep", "h", "higher_better", 0.2, 1),
+        ("sleep", "sleep_hours_median", "Sleep", "h", "higher_better", 0.2, 1),
         ("weight", "weight_kg_avg", "Weight", "kg", "neutral", 0.5, 1),
         ("vo2_max", "vo2_max_latest", "VO2 max", "", "higher_better", 0.8, 1),
         ("hrr", "hrr_2m_median", "HR Recovery", "bpm", "higher_better", 2.5, 0),
@@ -334,7 +334,7 @@ def _compute_seasons(
             return out
 
         bb_s = _norm_scores([m.get("bb_high_avg") for m in populated], higher_better=True)
-        sl_s = _norm_scores([m.get("sleep_hours_avg") for m in populated], higher_better=True)
+        sl_s = _norm_scores([m.get("sleep_hours_median") for m in populated], higher_better=True)
         hrv_s = _norm_scores([m.get("hrv_median") for m in populated], higher_better=True)
         st_s = _norm_scores([m.get("stress_avg") for m in populated], higher_better=False)
 
@@ -349,8 +349,8 @@ def _compute_seasons(
             reason_parts: list[str] = []
             if top.get("bb_high_avg") is not None:
                 reason_parts.append(f"Body Battery {top['bb_high_avg']}")
-            if top.get("sleep_hours_avg") is not None:
-                reason_parts.append(f"{top['sleep_hours_avg']:.1f}h sleep")
+            if top.get("sleep_hours_median") is not None:
+                reason_parts.append(f"{top['sleep_hours_median']:.1f}h sleep")
             if top.get("hrv_median") is not None:
                 reason_parts.append(f"HRV {top['hrv_median']} ms")
             best_month = {
@@ -365,8 +365,8 @@ def _compute_seasons(
                     t_parts.append(f"stress {bot['stress_avg']}")
                 if bot.get("bb_high_avg") is not None:
                     t_parts.append(f"Body Battery {bot['bb_high_avg']}")
-                if bot.get("sleep_hours_avg") is not None:
-                    t_parts.append(f"{bot['sleep_hours_avg']:.1f}h sleep")
+                if bot.get("sleep_hours_median") is not None:
+                    t_parts.append(f"{bot['sleep_hours_median']:.1f}h sleep")
                 toughest_month = {
                     "month": int(bot["month"]),
                     "label": str(bot["label"]),
@@ -449,8 +449,8 @@ def _compute_patterns(
 
     wd_steps_avg = int(round(_safe_mean(wd_steps))) if wd_steps else None
     we_steps_avg = int(round(_safe_mean(we_steps))) if we_steps else None
-    wd_sleep_avg = round(_safe_mean(wd_sleep), 2) if wd_sleep else None
-    we_sleep_avg = round(_safe_mean(we_sleep), 2) if we_sleep else None
+    wd_sleep_med = round(_safe_median(wd_sleep), 2) if wd_sleep else None
+    we_sleep_med = round(_safe_median(we_sleep), 2) if we_sleep else None
     wd_stress_avg = int(round(_safe_mean(wd_stress))) if wd_stress else None
     we_stress_avg = int(round(_safe_mean(we_stress))) if we_stress else None
 
@@ -461,8 +461,8 @@ def _compute_patterns(
     we_share_pct = (100 - wd_share_pct) if total_w > 0 else 0
 
     summary_parts: list[str] = []
-    if wd_sleep_avg is not None and we_sleep_avg is not None:
-        sl_diff_min = int(round((we_sleep_avg - wd_sleep_avg) * 60))
+    if wd_sleep_med is not None and we_sleep_med is not None:
+        sl_diff_min = int(round((we_sleep_med - wd_sleep_med) * 60))
         if abs(sl_diff_min) >= 15:
             summary_parts.append(
                 f"You sleep {abs(sl_diff_min)}m {'more' if sl_diff_min > 0 else 'less'} on weekends"
@@ -494,7 +494,7 @@ def _compute_patterns(
         "weekday": {
             "days": wd_days,
             "steps_avg": wd_steps_avg,
-            "sleep_hours_avg": wd_sleep_avg,
+            "sleep_hours_median": wd_sleep_med,
             "stress_avg": wd_stress_avg,
             "workouts_per_week": round((wd_workouts / wd_days) * 5.0, 2) if wd_days > 0 else 0.0,
             "workout_day_pct": wd_rate_pct,
@@ -503,7 +503,7 @@ def _compute_patterns(
         "weekend": {
             "days": we_days,
             "steps_avg": we_steps_avg,
-            "sleep_hours_avg": we_sleep_avg,
+            "sleep_hours_median": we_sleep_med,
             "stress_avg": we_stress_avg,
             "workouts_per_week": round((we_workouts / we_days) * 2.0, 2) if we_days > 0 else 0.0,
             "workout_day_pct": we_rate_pct,
@@ -865,7 +865,7 @@ def compute_year_review_stats(
         load_tot = sum(max(0.0, compute_activity_load(a)[0] or 0.0) for a in acts_m)
         rhr_med = _safe_median(rhr_vals)
         hrv_med = _safe_median(hrv_vals)
-        sl_avg = _safe_mean(sl_vals)
+        sl_med = _safe_median(sl_vals)
         wt_avg = _safe_mean(wt_vals)
         st_avg = _safe_mean(st_vals)
         str_avg = _safe_mean(str_vals)
@@ -878,7 +878,7 @@ def compute_year_review_stats(
                 "days": len(rows_m),
                 "rhr_median": int(round(rhr_med)) if rhr_med is not None else None,
                 "hrv_median": int(round(hrv_med)) if hrv_med is not None else None,
-                "sleep_hours_avg": round(sl_avg, 2) if sl_avg is not None else None,
+                "sleep_hours_median": round(sl_med, 2) if sl_med is not None else None,
                 "weight_kg_avg": round(wt_avg, 1) if wt_avg is not None else None,
                 "vo2_max_latest": round(m_vo2[m][-1], 1) if m_vo2[m] else None,
                 "hrr_2m_median": int(round(hrr_med)) if hrr_med is not None else None,

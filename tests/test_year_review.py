@@ -195,6 +195,18 @@ class TestYearReview(unittest.TestCase):
                 self.assertEqual(near_full["coverage"]["calendar_days_elapsed"], 365)
                 self.assertEqual(near_full["coverage"]["coverage_pct"], 99.2)
 
+                # Outlier-resistant sleep median: one 1.0h night among 8.0h nights stays at 8.0h.
+                for d_idx in range(1, 10):
+                    d_iso = dt.date(2024, 5, d_idx).isoformat()
+                    sl_s = 3600 if d_idx == 1 else 8 * 3600
+                    upsert_daily_metric(conn, d_iso, {"steps": 5000, "sleep_seconds": sl_s}, "2025-01-01T00:00:00Z")
+                conn.commit()
+                med_stats = compute_year_review_stats(conn, 2024, today=dt.date(2025, 1, 5))
+                may = next(m for m in med_stats["trajectory"]["monthly"] if m["month"] == 5)
+                self.assertEqual(may["sleep_hours_median"], 8.0)
+                self.assertEqual(med_stats["patterns"]["weekday_vs_weekend"]["weekday"]["sleep_hours_median"], 8.0)
+                self.assertEqual(med_stats["patterns"]["weekday_vs_weekend"]["weekend"]["sleep_hours_median"], 8.0)
+
                 shifts = {s["metric"]: s for s in stats["trajectory"]["shifts"]}
                 for sh in shifts.values():
                     decimals = 1 if sh["metric"] in {"sleep", "weight", "vo2_max"} else 0
