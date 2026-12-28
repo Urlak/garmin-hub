@@ -342,8 +342,13 @@ button {
 }
 
 .hero-card.is-selected {
-  border-color: var(--c-bb);
-  box-shadow: 0 0 0 1px var(--c-bb);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.ring-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
 }
 
 .hero-body {
@@ -2838,8 +2843,7 @@ button.trend-strip-card:hover {
 .year-chapter-card,
 .year-takeaway-box,
 .year-pattern-card,
-.year-sport-card,
-.year-season-tile {
+.year-sport-card {
   padding: 12px;
   border-radius: var(--radius-sm);
   background: var(--card-elev);
@@ -2847,6 +2851,16 @@ button.trend-strip-card:hover {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.year-season-tile {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .year-chapter-text {
@@ -3233,6 +3247,98 @@ button.trend-strip-card:hover {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+.row-chevron {
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+.section-jump-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0;
+  scrollbar-width: none;
+}
+
+.section-jump-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.jump-pill {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.jump-pill:hover {
+  border-color: var(--primary);
+  color: var(--text);
+}
+
+#insights-drivers,
+#insights-trends,
+#insights-detail-anchor,
+#insights-hrr,
+#insights-history,
+#year-story,
+#year-trajectory,
+#year-heatmap,
+#year-patterns,
+#year-sports {
+  scroll-margin-top: 76px;
+}
+
+.diag-box {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.diag-details {
+  margin-top: 6px;
+}
+
+.diag-details summary {
+  cursor: pointer;
+  user-select: none;
+  font-size: 11.5px;
+  list-style: none;
+}
+
+.diag-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.diag-details summary::after {
+  content: ' · diagnostics ▾';
+  opacity: 0.7;
+}
+
+.diag-details[open] summary::after {
+  content: ' · diagnostics ▴';
+}
+
+.activity-card-v2.is-secondary {
+  opacity: 0.88;
+  background: transparent;
 }
 
 @media (max-width: 900px) {

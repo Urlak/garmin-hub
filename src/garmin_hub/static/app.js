@@ -339,6 +339,7 @@ function garminHub() {
     yearMetric: 'rhr',
     yearHeatmapMode: 'load',
     yearSelectedCell: null,
+    yearDiagOpen: false,
     yearTakeawaysOpen: false,
     yearChaptersOpen: false,
     openSignalHelp: {},
@@ -1106,6 +1107,7 @@ function garminHub() {
     async selectYear(year) {
       this.selectedYear = year;
       this.yearSelectedCell = null;
+      this.yearDiagOpen = false;
       this.yearTakeawaysOpen = false;
       this.yearChaptersOpen = false;
       this.yearLoading = true;
@@ -1227,6 +1229,13 @@ function garminHub() {
       if (!cov) return '';
       const span = (cov.first_date && cov.last_date) ? `${cov.first_date} → ${cov.last_date}` : 'No days synced yet';
       return `${span} · ${cov.training_count} workouts · ${cov.active_months} mo`;
+    },
+
+    scrollToSection(id) {
+      const el = document.getElementById(id);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     },
 
     fmtYearAiMeta() {

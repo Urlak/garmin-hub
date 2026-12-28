@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=37" />
+  <link rel="stylesheet" href="/static/app.css?v=38" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=40" defer></script>
+  <script src="/static/app.js?v=41" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -248,9 +248,9 @@
         <div id="daily-ring-strip" class="recovery-grid" aria-label="Morning recovery metrics">
           <template x-for="ring in recoveryCards" :key="ring.id">
             <button class="ring-card" @click="selectMetric(ring.id, false)"
+                    :class="{ 'is-selected': metric === ring.id }"
                     :aria-label="ring.label + ' ' + ring.center + ', show chart'"
-                    :aria-pressed="metric === ring.id ? 'true' : 'false'"
-                    :style="metric === ring.id ? 'border-color:' + ring.color + ';box-shadow:0 0 0 1px ' + ring.color + ';' : ''">
+                    :aria-pressed="metric === ring.id ? 'true' : 'false'">
               <template x-if="!ring.noRing">
                 <svg viewBox="0 0 52 52" width="52" height="52" aria-hidden="true">
                   <circle cx="26" cy="26" r="23" fill="none" stroke="var(--border)" stroke-width="5.5"></circle>
@@ -286,6 +286,7 @@
                   <div class="activity-bar-fill" :style="{ width: ab.pct + '%', background: ab.color }"></div>
                 </div>
                 <span class="activity-bar-val tabular-nums" x-text="ab.valueText + ' / ' + ab.goalText"></span>
+                <span class="row-chevron" aria-hidden="true">›</span>
               </button>
             </template>
           </div>
@@ -448,11 +449,14 @@
           <div class="trend-grid">
             <template x-for="p in trendPills" :key="p.id">
               <button class="trend-card" @click="selectMetric(p.id, true)"
+                      :class="{ 'is-selected': metric === p.id }"
                       :title="metricTooltip(p.id)"
                       :aria-label="p.label + ' ' + p.value + ', show chart'"
-                      :aria-pressed="metric === p.id ? 'true' : 'false'"
-                      :style="metric === p.id ? 'border-color:' + p.color + ';box-shadow:0 0 0 1px ' + p.color + ';' : ''">
-                <div class="meta-label" x-text="p.label"></div>
+                      :aria-pressed="metric === p.id ? 'true' : 'false'">
+                <div class="tile-top-row">
+                  <span class="meta-label" x-text="p.label"></span>
+                  <span class="row-chevron" aria-hidden="true">›</span>
+                </div>
                 <div class="trend-val tabular-nums" x-text="p.value"></div>
                 <div class="trend-delta tabular-nums" :style="'color:' + p.tone" x-text="p.delta"></div>
                 <svg class="trend-sparkline" viewBox="0 0 72 20" preserveAspectRatio="none" aria-hidden="true" x-show="p.sparkline">
@@ -713,7 +717,7 @@
       <div class="card empty-state" x-show="!activitiesLoading && filteredActivities().length === 0" x-text="activityRange === 'all' ? 'No activities found in the last 365 days.' : 'No activities found in the last ' + activityRange + '.'"></div>
 
       <template x-for="a in filteredActivities()" :key="a.activity_id">
-        <article class="card activity-card-v2">
+        <article class="card activity-card-v2" :class="{ 'is-secondary': !isTrainingActivity(a) }">
           <button class="activity-main-btn" @click="toggleActivity(a.activity_id)" :aria-expanded="expandedActivityId === a.activity_id">
             <div class="activity-head-row">
               <div style="min-width:0;flex:1;">
@@ -860,6 +864,14 @@
         </div>
       </div>
 
+      <nav class="section-jump-nav" aria-label="Jump to Insights section">
+        <button type="button" class="jump-pill" @click="scrollToSection('insights-drivers')">Drivers</button>
+        <button type="button" class="jump-pill" x-show="insightsSleepDebtTrend() || insightsSleepStressPattern() || insightsLoadTrajectory()" @click="scrollToSection('insights-trends')">Trends</button>
+        <button type="button" class="jump-pill" @click="scrollToSection('insights-detail-anchor')">Deep Dive</button>
+        <button type="button" class="jump-pill" x-show="hrrTrendHasData()" @click="scrollToSection('insights-hrr')">HR Recovery</button>
+        <button type="button" class="jump-pill" x-show="dailyBriefHistory().length > 0" @click="scrollToSection('insights-history')">History</button>
+      </nav>
+
       <!-- Expanded Root-Cause Drivers (replaces duplicated Morning Brief) -->
       <article id="insights-drivers" class="card insight-card insight-pad">
         <div class="brief-head">
@@ -890,7 +902,7 @@
       </article>
 
       <!-- 7–30 Day Trends & Baseline Comparisons -->
-      <article class="card insight-card insight-pad" x-show="insightsSleepDebtTrend() || insightsSleepStressPattern() || insightsLoadTrajectory()">
+      <article id="insights-trends" class="card insight-card insight-pad" x-show="insightsSleepDebtTrend() || insightsSleepStressPattern() || insightsLoadTrajectory()">
         <div class="brief-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h3 class="insight-title">7–30 Day Trends vs. Baseline</h3>
@@ -973,7 +985,10 @@
                   :aria-pressed="insightSection === tile.id ? 'true' : 'false'">
             <div class="tile-top-row">
               <span class="meta-label" x-text="tile.label"></span>
-              <span class="tile-status-dot" x-show="tile.dotColor" :style="{ background: tile.dotColor }"></span>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="tile-status-dot" x-show="tile.dotColor" :style="{ background: tile.dotColor }"></span>
+                <span class="row-chevron" x-show="insightSection !== tile.id" aria-hidden="true">›</span>
+              </div>
             </div>
             <div class="trend-val tabular-nums" x-text="tile.value"></div>
             <div class="trend-delta tabular-nums" :style="{ color: tile.tone }" x-text="tile.sub"></div>
@@ -1242,7 +1257,7 @@
       </article>
 
       <!-- Post-Cardio HR Recovery Trend -->
-      <article class="card insight-card insight-pad" x-show="hrrTrendHasData()">
+      <article id="insights-hrr" class="card insight-card insight-pad" x-show="hrrTrendHasData()">
         <div class="brief-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <div class="title-with-help">
@@ -1275,7 +1290,7 @@
       </article>
 
       <!-- Collapsible Daily Brief History (1 day = 1 row) -->
-      <article class="card insight-card" x-show="dailyBriefHistory().length > 0">
+      <article id="insights-history" class="card insight-card" x-show="dailyBriefHistory().length > 0">
         <button class="ai-strip-btn" @click="briefHistoryOpen = !briefHistoryOpen" :aria-expanded="briefHistoryOpen ? 'true' : 'false'">
           <span class="meta-label" style="font-weight:600;color:var(--text);" x-text="'Brief history (' + dailyBriefHistory().length + ' ' + (dailyBriefHistory().length === 1 ? 'day' : 'days') + ')'"></span>
           <span class="meta-label history-chevron" x-text="briefHistoryOpen ? 'Hide ▴' : 'Show ▾'"></span>
@@ -1308,7 +1323,10 @@
                     <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
                   </template>
                 </div>
-                <div class="meta-label tabular-nums" :title="fmtBriefDiagnostics(b)" x-text="fmtBriefMeta(b)"></div>
+                <details class="diag-details" x-show="fmtBriefMeta(b)">
+                  <summary class="meta-label tabular-nums" x-text="fmtBriefMeta(b)"></summary>
+                  <div class="meta-label tabular-nums diag-box" x-show="fmtBriefDiagnostics(b)" x-text="fmtBriefDiagnostics(b)"></div>
+                </details>
               </div>
             </div>
           </template>
@@ -1334,7 +1352,7 @@
               </div>
             </template>
           </div>
-          <div class="year-actions" x-show="selectedYear !== null">
+          <div class="year-actions" x-show="selectedYear !== null && !(yearReview && yearReview.stale_stats)">
             <button type="button" class="icon-btn year-icon-btn"
                     :class="{ 'is-syncing': yearRecalculating }"
                     :disabled="yearRecalculating || yearGeneratingAi"
@@ -1384,8 +1402,16 @@
             </template>
           </div>
 
+          <nav class="section-jump-nav" aria-label="Jump to Year section">
+            <button type="button" class="jump-pill" @click="scrollToSection('year-story')">Year Story</button>
+            <button type="button" class="jump-pill" x-show="yearAvailableMetrics().length > 0" @click="scrollToSection('year-trajectory')">Trajectory</button>
+            <button type="button" class="jump-pill" x-show="yearReview.stats.heatmap && yearReview.stats.heatmap.length > 0" @click="scrollToSection('year-heatmap')">Heatmap</button>
+            <button type="button" class="jump-pill" x-show="yearReview.stats.patterns" @click="scrollToSection('year-patterns')">Patterns</button>
+            <button type="button" class="jump-pill" x-show="yearReview.stats.sports && yearReview.stats.sports.by_sport && yearReview.stats.sports.by_sport.length > 0" @click="scrollToSection('year-sports')">Sports</button>
+          </nav>
+
           <!-- AI Year Story (Hero card) -->
-          <article class="card insight-card insight-pad year-hero-card">
+          <article id="year-story" class="card insight-card insight-pad year-hero-card">
             <div class="brief-head">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h3 class="insight-title" x-text="selectedYear + ' Year Story'"></h3>
@@ -1396,10 +1422,15 @@
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span class="meta-label tabular-nums" x-show="yearReview.ai_meta && yearReview.ai_meta.generated_at"
-                      :title="fmtYearAiDiagnostics()"
                       x-text="fmtYearAiMeta()"></span>
+                <button type="button" class="help-btn"
+                        x-show="fmtYearAiDiagnostics()"
+                        :class="{ 'is-active': yearDiagOpen }"
+                        :aria-expanded="yearDiagOpen ? 'true' : 'false'"
+                        aria-label="Show AI diagnostics"
+                        @click="yearDiagOpen = !yearDiagOpen">i</button>
                 <button type="button" class="icon-btn year-icon-btn"
-                        x-show="yearReview.ai_review && yearLlmConfigured()"
+                        x-show="yearReview.ai_review && yearLlmConfigured() && !yearReview.stale_ai"
                         :class="{ 'is-syncing': yearGeneratingAi }"
                         :disabled="yearRecalculating || yearGeneratingAi"
                         title="Refresh AI Review"
@@ -1412,6 +1443,7 @@
                 </button>
               </div>
             </div>
+            <div class="meta-label tabular-nums diag-box" x-show="yearDiagOpen && fmtYearAiDiagnostics()" x-text="fmtYearAiDiagnostics()"></div>
 
             <template x-if="yearReview.ai_review">
               <div class="year-story-body">
@@ -1497,7 +1529,7 @@
           </article>
 
           <!-- Block 1: Body Trajectory (Hero card) -->
-          <article class="card insight-card insight-pad year-hero-card" x-show="yearAvailableMetrics().length > 0">
+          <article id="year-trajectory" class="card insight-card insight-pad year-hero-card" x-show="yearAvailableMetrics().length > 0">
             <div class="brief-head">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h3 class="insight-title">Body Trajectory</h3>
@@ -1527,7 +1559,7 @@
           </article>
 
           <!-- Block 2: Year Heatmap & Seasons (Quiet secondary section) -->
-          <article class="year-quiet-card" x-show="yearReview.stats.heatmap && yearReview.stats.heatmap.length > 0">
+          <article id="year-heatmap" class="year-quiet-card" x-show="yearReview.stats.heatmap && yearReview.stats.heatmap.length > 0">
             <div class="brief-head">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h3 class="insight-title">Year Heatmap &amp; Seasons</h3>
@@ -1593,7 +1625,7 @@
           </article>
 
           <!-- Block 3: Hidden Patterns (Quiet secondary section) -->
-          <article class="year-quiet-card" x-show="yearReview.stats.patterns">
+          <article id="year-patterns" class="year-quiet-card" x-show="yearReview.stats.patterns">
             <div class="brief-head">
               <h3 class="insight-title">Hidden Patterns</h3>
             </div>
@@ -1641,7 +1673,7 @@
           </article>
 
           <!-- Block 4: Sport Evolution (Quiet secondary section) -->
-          <article class="year-quiet-card" x-show="yearReview.stats.sports && yearReview.stats.sports.by_sport && yearReview.stats.sports.by_sport.length > 0">
+          <article id="year-sports" class="year-quiet-card" x-show="yearReview.stats.sports && yearReview.stats.sports.by_sport && yearReview.stats.sports.by_sport.length > 0">
             <div class="brief-head">
               <h3 class="insight-title">Sport Evolution</h3>
               <span class="meta-label">Monthly minutes · Easy (Zones 1–2 aerobic) vs Hard (Zones 3–5 threshold/peak)</span>
