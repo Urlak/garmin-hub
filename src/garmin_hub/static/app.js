@@ -159,7 +159,7 @@ const METRIC_HELP = {
     why: 'Tracks everyday uphill movement outside formal workouts.',
   },
   readiness: {
-    what: 'Local 0–100 estimate blending sleep, HRV, resting HR, Body Battery, stress, and 3-day load.',
+    what: '0–100 daily recovery score blending sleep, HRV, resting HR, Body Battery, stress, and 3-day load.',
     healthy: '80+ push hard · 60–79 steady day · <60 prioritize recovery.',
     why: 'A single quick check before deciding how hard to train today.',
   },
@@ -184,10 +184,23 @@ const METRIC_HELP = {
     why: 'Higher/balanced HRV means a rested nervous system; 2–3 nights below means ease off.',
   },
   load: {
-    what: 'Training Form compares your 42-day Fitness against 7-day Fatigue to show morning Freshness before today’s workout. Switch to Load Ratio (ACWR) to see weekly load balance.',
+    what: 'Training Form compares your 42-day Fitness against 7-day Fatigue to show morning Freshness before today’s workout. Switch to Load Ratio (ACWR) to see how your last 7 days compare to your 28-day weekly average.',
     healthy: 'Freshness −10 to +5 is optimal steady training; +5 or more is fresh; below −20 means fatigue is building. Load Ratio sweet spot is 0.8–1.3.',
     why: 'Helps decide whether to push today or recover without guessing.',
   },
+};
+
+const METRIC_TOOLTIPS = {
+  hrv: 'Heart rate variability (HRV): overnight millisecond variation between heartbeats. Higher or balanced is better.',
+  rhr: 'Resting heart rate (RHR): lowest steady heart rate while resting or sleeping. Lower or steady is better.',
+  vo2: 'VO2 max: estimated maximum oxygen uptake (ml/kg/min) during aerobic exercise. Higher is better.',
+  vo2_max: 'VO2 max: estimated maximum oxygen uptake (ml/kg/min) during aerobic exercise. Higher is better.',
+  load: 'Training Form (42d Fitness vs 7d Fatigue) and Load Ratio (7d load vs 28d weekly average).',
+  body_battery: 'Body Battery: Garmin 5–100 daily energy reserve combining HRV, stress, sleep, and activity.',
+  hrr: 'HR Recovery: heart rate drop (bpm) in the first 2 minutes after cardio. Larger drop = faster recovery.',
+  spo2: 'SpO2: estimated overnight blood oxygen saturation (%). Normally stays ≥ 90%.',
+  bmi: 'Body Mass Index (BMI): weight-to-height ratio (kg/m²).',
+  weight: 'Body weight weigh-ins with a smoothed trend line (EMA).',
 };
 
 const SIGNAL_HELP = {
@@ -327,6 +340,7 @@ function garminHub() {
     yearError: '',
     yearMetric: 'rhr',
     yearHeatmapMode: 'load',
+    yearTakeawaysOpen: false,
     yearChaptersOpen: false,
     openSignalHelp: {},
     insightSection: 'vitals',
@@ -759,13 +773,13 @@ function garminHub() {
       }
       if (ctx.aerobic_te !== null && ctx.aerobic_te !== undefined) {
         const an = ctx.anaerobic_te !== null && ctx.anaerobic_te !== undefined ? Number(ctx.anaerobic_te).toFixed(1) : '0.0';
-        push('TE', `${Number(ctx.aerobic_te).toFixed(1)} / ${an}`);
+        push('Training Effect', `${Number(ctx.aerobic_te).toFixed(1)} / ${an}`);
       }
       if (ctx.training_load !== null && ctx.training_load !== undefined) {
         push('Load', String(Math.round(Number(ctx.training_load))));
       }
       if (ctx.hrr && ctx.hrr.hrr_2m_bpm !== null && ctx.hrr.hrr_2m_bpm !== undefined) {
-        const suffix = ctx.hrr.cooldown_detected ? ' (cd)' : '';
+        const suffix = ctx.hrr.cooldown_detected ? ' (cooldown)' : '';
         push('HR Recovery (2m)', `${ctx.hrr.hrr_2m_bpm} bpm drop${suffix}`);
       }
       return out;
@@ -1092,6 +1106,8 @@ function garminHub() {
 
     async selectYear(year) {
       this.selectedYear = year;
+      this.yearTakeawaysOpen = false;
+      this.yearChaptersOpen = false;
       this.yearLoading = true;
       this.yearError = '';
       try {
@@ -1221,9 +1237,61 @@ function garminHub() {
       if (this.yearReview && this.yearReview.stale_ai && m.coverage_days !== null && cov) {
         parts.push(`based on ${m.coverage_days}d (live: ${cov.days_with_data}d)`);
       }
-      if (m.model) parts.push(m.model);
-      if (m.cost_usd !== null && m.cost_usd !== undefined) parts.push(`$${Number(m.cost_usd).toFixed(4)}`);
       return parts.join(' · ');
+    },
+
+    fmtYearAiDiagnostics() {
+      const m = this.yearReview && this.yearReview.ai_meta;
+      if (!m) return '';
+      const parts = [];
+      if (m.model) parts.push(`Model: ${m.model}`);
+      if (m.input_tokens !== null && m.input_tokens !== undefined) {
+        parts.push(`Tokens: ${m.input_tokens}/${m.output_tokens ?? '—'}`);
+      }
+      if (m.cost_usd !== null && m.cost_usd !== undefined) {
+        parts.push(`Cost: $${Number(m.cost_usd).toFixed(4)}`);
+      }
+      if (m.latency_ms !== null && m.latency_ms !== undefined) {
+        parts.push(`Latency: ${m.latency_ms}ms`);
+      }
+      return parts.join(' · ');
+    },
+
+    yearStoryHighlights() {
+      const ai = this.yearReview && this.yearReview.ai_review;
+      if (!ai) return [];
+      const out = [];
+      if (Array.isArray(ai.what_worked) && ai.what_worked.length > 0) {
+        out.push({ key: 'worked', label: 'Worked', color: 'var(--success)', text: ai.what_worked[0] });
+      }
+      const bs = this.yearBlindSpotBullets();
+      if (bs.length > 0) {
+        out.push({ key: 'watch', label: 'Watch', color: 'var(--warning)', text: bs[0] });
+      }
+      if (Array.isArray(ai.next_year_focus) && ai.next_year_focus.length > 0) {
+        out.push({ key: 'focus', label: 'Focus', color: 'var(--primary)', text: ai.next_year_focus[0] });
+      }
+      return out;
+    },
+
+    metricTooltip(key) {
+      return METRIC_TOOLTIPS[String(key || '').toLowerCase()] || '';
+    },
+
+    driverMetricLabel(metric) {
+      const map = {
+        sleep_debt: 'Sleep debt',
+        acwr: 'Load Ratio',
+        hrv: 'HRV',
+        stress: 'Stress',
+        vitals: 'Vitals',
+        steps: 'Steps',
+        load: 'Training load',
+        sleep: 'Sleep',
+        general: 'Overview',
+      };
+      const k = String(metric || '').trim().toLowerCase();
+      return map[k] || (k ? k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Overview');
     },
 
     yearAvailableMetrics() {
@@ -1460,8 +1528,8 @@ function garminHub() {
             ? 'background:rgba(245,185,66,0.14);color:var(--warning);'
             : 'background:rgba(148,163,184,0.14);color:var(--text-muted);');
         chips.push({
-          label: 'RHR',
-          text: `RHR ${ph.rhr_delta >= 0 ? '+' : '−'}${Math.abs(ph.rhr_delta)} bpm`,
+          label: 'Resting HR',
+          text: `Resting HR ${ph.rhr_delta >= 0 ? '+' : '−'}${Math.abs(ph.rhr_delta)} bpm`,
           style: rhrStyle,
         });
       }
@@ -4011,11 +4079,17 @@ function garminHub() {
       return this.normalizeBrief(source).drivers;
     },
 
+    insightsDriversAreAi() {
+      const latest = this.latestBrief();
+      const src = latest || (this.snapshot && this.snapshot.llm_brief ? this.snapshot.llm_brief : null);
+      return Boolean(src && src.created_at);
+    },
+
     insightsDriverSourceLabel() {
       const latest = this.latestBrief();
       const src = latest || (this.snapshot && this.snapshot.llm_brief ? this.snapshot.llm_brief : null);
       if (src && src.created_at) return this.formatBriefTime(src.created_at);
-      return 'Live status rules';
+      return 'Calculated from recent data';
     },
 
     insightsSleepDebtTrend() {
@@ -4574,17 +4648,24 @@ function garminHub() {
 
     fmtBriefMeta(b) {
       if (!b) return '';
-      const parts = [b.model || ''];
+      if (b.created_at) return this.formatBriefTime(b.created_at);
+      return 'AI summary';
+    },
+
+    fmtBriefDiagnostics(b) {
+      if (!b) return '';
+      const parts = [];
+      if (b.model) parts.push(`Model: ${b.model}`);
       if (b.input_tokens !== null && b.input_tokens !== undefined) {
-        parts.push(`${b.input_tokens}/${b.output_tokens ?? '—'} tok`);
+        parts.push(`Tokens: ${b.input_tokens}/${b.output_tokens ?? '—'}`);
       }
       if (b.cost_usd !== null && b.cost_usd !== undefined) {
-        parts.push(`$${Number(b.cost_usd).toFixed(4)}`);
+        parts.push(`Cost: $${Number(b.cost_usd).toFixed(4)}`);
       }
       if (b.latency_ms !== null && b.latency_ms !== undefined) {
-        parts.push(`${b.latency_ms}ms`);
+        parts.push(`Latency: ${b.latency_ms}ms`);
       }
-      return parts.filter(Boolean).join(' · ');
+      return parts.join(' · ');
     },
 
     cardioTotalLabel() {

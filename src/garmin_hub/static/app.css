@@ -3065,6 +3065,79 @@ button.trend-strip-card:hover {
   margin-top: 12px;
 }
 
+/* Source origin pills: Measured / Calculated trend / AI summary */
+.source-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  color: var(--text-muted);
+  background: transparent;
+  white-space: nowrap;
+}
+
+.source-tag-ai {
+  color: var(--primary);
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.source-tag-trend {
+  color: var(--text-muted);
+  border-color: rgba(148, 163, 184, 0.32);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.source-tag-measured {
+  color: var(--success);
+  border-color: rgba(45, 212, 143, 0.32);
+  background: rgba(45, 212, 143, 0.08);
+}
+
+.year-highlights {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.year-highlight-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.year-highlight-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  transform: translateY(-1px);
+}
+
+.year-highlight-label {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.year-story-toggles {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 900px) {
   .year-seasons-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

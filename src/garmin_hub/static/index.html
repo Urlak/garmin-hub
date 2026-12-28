@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=35" />
+  <link rel="stylesheet" href="/static/app.css?v=36" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=38" defer></script>
+  <script src="/static/app.js?v=39" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -99,6 +99,8 @@
             <div class="brief-banner-top">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
                 <span class="badge-chip" :style="briefBadgeStyle(todayBriefView())" x-text="todayBriefView().status"></span>
+                <span class="source-tag source-tag-ai" x-show="todayBriefView().hasBrief" title="AI-generated summary based on your synced Garmin metrics">AI summary</span>
+                <span class="source-tag source-tag-trend" x-show="!todayBriefView().hasBrief" title="Calculated directly from your synced Garmin metrics">Calculated</span>
                 <span class="meta-label tabular-nums"
                       :title="todayBriefView().model || ''"
                       x-text="todayBriefView().created_at ? formatBriefTime(todayBriefView().created_at) : 'Live status'"></span>
@@ -107,7 +109,6 @@
             </div>
 
             <div class="brief-banner-headline" x-text="todayBriefView().headline"></div>
-            <p class="brief-banner-rationale" x-show="todayBriefView().rationale" x-text="todayBriefView().rationale"></p>
 
             <ul class="brief-actions-list" x-show="todayBriefView().actions.length > 0">
               <template x-for="(act, idx) in todayBriefView().actions" :key="'ba-' + idx">
@@ -117,7 +118,7 @@
                 </li>
               </template>
             </ul>
-            <p class="brief-banner-rationale" x-show="!todayBriefView().hasBrief">Configure <code>LLM_PROVIDER</code> + <code>LLM_MODEL</code> in <code>.env</code> and run <code>garmin-hub analyze</code> to generate a daily brief.</p>
+            <p class="brief-banner-rationale" x-show="!todayBriefView().hasBrief">Daily AI summary is not enabled yet. Configure an AI provider in settings to turn on daily coaching.</p>
           </div>
 
           <div class="brief-banner-visuals" aria-label="Key recovery visuals">
@@ -198,9 +199,10 @@
           <button type="button" class="brief-numbers-toggle"
                   :aria-expanded="briefNumbersOpen ? 'true' : 'false'"
                   @click="briefNumbersOpen = !briefNumbersOpen">
-            <span x-text="briefNumbersOpen ? 'Hide numbers ▲' : 'Numbers ▾'"></span>
+            <span x-text="briefNumbersOpen ? 'Hide details & numbers ▲' : 'Why & numbers ▾'"></span>
           </button>
           <div class="brief-numbers-panel" x-show="briefNumbersOpen">
+            <p class="brief-banner-rationale" style="margin:0 0 10px;" x-show="todayBriefView().rationale" x-text="todayBriefView().rationale"></p>
             <div class="brief-evidence-grid tabular-nums">
               <template x-for="row in briefEvidenceRows()" :key="'ev-' + row.label">
                 <div class="brief-evidence-item">
@@ -210,7 +212,7 @@
               </template>
             </div>
             <div x-show="todayBriefView().legacyWhatsOff.length > 0" style="margin-top:8px;">
-              <div class="brief-section-label">Legacy brief notes</div>
+              <div class="brief-section-label">Additional observations</div>
               <ul class="brief-bullet-list">
                 <template x-for="item in todayBriefView().legacyWhatsOff" :key="'lo-' + item">
                   <li x-text="item"></li>
@@ -446,6 +448,7 @@
           <div class="trend-grid">
             <template x-for="p in trendPills" :key="p.id">
               <button class="trend-card" @click="selectMetric(p.id, true)"
+                      :title="metricTooltip(p.id)"
                       :aria-label="p.label + ' ' + p.value + ', show chart'"
                       :aria-pressed="metric === p.id ? 'true' : 'false'"
                       :style="metric === p.id ? 'border-color:' + p.color + ';box-shadow:0 0 0 1px ' + p.color + ';' : ''">
@@ -861,8 +864,8 @@
       <article id="insights-drivers" class="card insight-card insight-pad">
         <div class="brief-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h3 class="insight-title">Why today looks this way</h3>
-            <span class="badge-chip" :style="briefBadgeStyle(todayBriefView())" x-text="todayBriefView().status"></span>
+            <h3 class="insight-title">Key trend drivers</h3>
+            <span class="source-tag" :class="insightsDriversAreAi() ? 'source-tag-ai' : 'source-tag-trend'" x-text="insightsDriversAreAi() ? 'AI summary' : 'Calculated'"></span>
           </div>
           <span class="meta-label tabular-nums" x-text="insightsDriverSourceLabel()"></span>
         </div>
@@ -871,7 +874,7 @@
           <template x-for="(drv, idx) in insightsDrivers()" :key="'drv-' + idx">
             <button type="button" class="driver-detail-card" @click="focusDriverSection(drv.metric)">
               <div class="driver-detail-top">
-                <span class="driver-metric-tag" x-text="drv.metric.replace('_', ' ')"></span>
+                <span class="driver-metric-tag" x-text="driverMetricLabel(drv.metric)"></span>
                 <span class="meta-label" aria-hidden="true">→</span>
               </div>
               <div class="driver-detail-title" x-text="drv.title"></div>
@@ -882,14 +885,17 @@
         </div>
 
         <div class="meta-label" x-show="insightsDrivers().length === 0">
-          No drivers recorded yet. Run <code>garmin-hub analyze</code> to generate structured multi-day root causes.
+          No multi-day drivers yet. Generate a daily summary to see what is shaping recent trends.
         </div>
       </article>
 
       <!-- 7–30 Day Trends & Baseline Comparisons -->
       <article class="card insight-card insight-pad" x-show="insightsSleepDebtTrend() || insightsSleepStressPattern() || insightsLoadTrajectory()">
         <div class="brief-head">
-          <h3 class="insight-title">7–30 Day Trends vs. Baseline</h3>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 class="insight-title">7–30 Day Trends vs. Baseline</h3>
+            <span class="source-tag source-tag-trend">Calculated trend</span>
+          </div>
           <span class="meta-label">Click a trend to open its breakdown</span>
         </div>
         <div class="trends-strip-grid">
@@ -983,6 +989,7 @@
               <h3 class="insight-title">Vitals</h3>
               <button class="help-btn" type="button" :class="{ 'is-active': insightHelpOpen }" :aria-expanded="insightHelpOpen ? 'true' : 'false'" aria-label="Explain Vitals" @click="insightHelpOpen = !insightHelpOpen">?</button>
             </div>
+            <span class="source-tag source-tag-measured">Measured</span>
             <span class="badge-chip" :style="signalStatusStyle(insights.health_signals)" x-text="insights.health_signals ? insights.health_signals.label : 'All vitals normal'"></span>
           </div>
         </div>
@@ -1242,6 +1249,7 @@
               <h3 class="insight-title">HR Recovery</h3>
               <button class="help-btn" type="button" :class="{ 'is-active': hrrHelpOpen }" :aria-expanded="hrrHelpOpen ? 'true' : 'false'" aria-label="Explain HR Recovery" @click="hrrHelpOpen = !hrrHelpOpen">?</button>
             </div>
+            <span class="source-tag source-tag-trend">Calculated trend</span>
             <span class="badge-chip" :style="hrrTrendBadgeStyle(selectedHrrSport() && selectedHrrSport().summary)" x-text="hrrTrendBadgeLabel(selectedHrrSport() && selectedHrrSport().summary)"></span>
           </div>
           <div class="hrr-trend-pills" x-show="hrrTrendSports().length > 1" role="group" aria-label="Cardio sport">
@@ -1300,7 +1308,7 @@
                     <span class="info-chip warn-chip tabular-nums" x-text="'! ' + w"></span>
                   </template>
                 </div>
-                <div class="meta-label tabular-nums" x-text="fmtBriefMeta(b)"></div>
+                <div class="meta-label tabular-nums" :title="fmtBriefDiagnostics(b)" x-text="fmtBriefMeta(b)"></div>
               </div>
             </div>
           </template>
@@ -1341,7 +1349,7 @@
           </div>
         </div>
         <div class="year-stale-banner" x-show="yearReview && yearReview.stale_stats">
-          <span class="info-chip warn-chip">New data in archive — recalculate stats to stay current.</span>
+          <span class="info-chip warn-chip">New Garmin data available — refresh stats to stay current.</span>
           <button type="button" class="activity-review-btn" :disabled="yearRecalculating || yearGeneratingAi" @click="recalculateYear()">
             <span x-text="yearRecalculating ? 'Recalculating…' : 'Recalculate'"></span>
           </button>
@@ -1354,7 +1362,7 @@
         </div>
         <div class="year-cov-notes" x-show="yearReview && yearReview.stats && yearReview.stats.coverage && yearReview.stats.coverage.is_partial">
           <span class="meta-label">
-            Tip: load older history with <code>uv run garmin-hub backfill --days 365</code>, then click recalculate.
+            Showing partial year history. Sync earlier Garmin history to complete the full year.
           </span>
         </div>
       </div>
@@ -1370,12 +1378,14 @@
             <div class="brief-head">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h3 class="insight-title" x-text="selectedYear + ' Year Story'"></h3>
+                <span class="source-tag source-tag-ai" x-show="yearReview.ai_review">AI summary</span>
                 <span class="badge-chip" x-show="yearReview.ai_review && yearReview.ai_review.archetype"
                       style="background:rgba(56,189,248,0.16);color:var(--primary);"
                       x-text="yearReview.ai_review ? yearReview.ai_review.archetype : ''"></span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span class="meta-label tabular-nums" x-show="yearReview.ai_meta && yearReview.ai_meta.generated_at"
+                      :title="fmtYearAiDiagnostics()"
                       x-text="fmtYearAiMeta()"></span>
                 <button type="button" class="icon-btn year-icon-btn"
                         x-show="yearReview.ai_review && yearLlmConfigured()"
@@ -1397,7 +1407,29 @@
                 <h4 class="year-headline" x-text="yearReview.ai_review.headline"></h4>
                 <p class="year-overview-text" x-text="yearReview.ai_review.overview"></p>
 
-                <div class="year-takeaways-grid">
+                <ul class="year-highlights" x-show="yearStoryHighlights().length > 0">
+                  <template x-for="hl in yearStoryHighlights()" :key="'yhl-' + hl.key">
+                    <li class="year-highlight-item">
+                      <span class="year-highlight-dot" :style="{ background: hl.color }" aria-hidden="true"></span>
+                      <span><span class="year-highlight-label" x-text="hl.label + ':'"></span> <span x-text="hl.text"></span></span>
+                    </li>
+                  </template>
+                </ul>
+
+                <div class="year-story-toggles">
+                  <button type="button" class="link-btn year-chapters-toggle"
+                          x-show="(yearReview.ai_review.what_worked && yearReview.ai_review.what_worked.length) || yearBlindSpotBullets().length || (yearReview.ai_review.next_year_focus && yearReview.ai_review.next_year_focus.length)"
+                          :aria-expanded="yearTakeawaysOpen ? 'true' : 'false'"
+                          @click="yearTakeawaysOpen = !yearTakeawaysOpen"
+                          x-text="yearTakeawaysOpen ? 'Hide full takeaways ▴' : 'Show full takeaways ▾'"></button>
+                  <button type="button" class="link-btn year-chapters-toggle"
+                          x-show="yearReview.ai_review.chapters && yearReview.ai_review.chapters.length"
+                          :aria-expanded="yearChaptersOpen ? 'true' : 'false'"
+                          @click="yearChaptersOpen = !yearChaptersOpen"
+                          x-text="yearChaptersOpen ? 'Hide chapters ▴' : ('Show ' + yearReview.ai_review.chapters.length + ' seasonal chapters ▾')"></button>
+                </div>
+
+                <div class="year-takeaways-grid" x-show="yearTakeawaysOpen">
                   <div class="year-takeaway-box" x-show="yearReview.ai_review.what_worked && yearReview.ai_review.what_worked.length">
                     <div class="meta-label" style="color:var(--success);font-weight:700;">What Worked</div>
                     <ul class="brief-bullet-list year-takeaway-list">
@@ -1424,22 +1456,16 @@
                   </div>
                 </div>
 
-                <div x-show="yearReview.ai_review.chapters && yearReview.ai_review.chapters.length">
-                  <button type="button" class="link-btn year-chapters-toggle"
-                          :aria-expanded="yearChaptersOpen ? 'true' : 'false'"
-                          @click="yearChaptersOpen = !yearChaptersOpen"
-                          x-text="yearChaptersOpen ? 'Hide chapters ▴' : ('Show ' + yearReview.ai_review.chapters.length + ' seasonal chapters ▾')"></button>
-                  <div class="year-chapters-grid" x-show="yearChaptersOpen" style="margin-top:8px;">
-                    <template x-for="(ch, idx) in yearReview.ai_review.chapters" :key="'ych-' + idx">
-                      <div class="year-chapter-card">
-                        <div class="signal-top">
-                          <strong style="font-size:13.5px;" x-text="ch.title"></strong>
-                          <span class="meta-label tabular-nums" x-show="ch.period" x-text="ch.period"></span>
-                        </div>
-                        <p class="year-chapter-text" x-text="ch.insight"></p>
+                <div class="year-chapters-grid" x-show="yearChaptersOpen && yearReview.ai_review.chapters && yearReview.ai_review.chapters.length" style="margin-top:8px;">
+                  <template x-for="(ch, idx) in yearReview.ai_review.chapters" :key="'ych-' + idx">
+                    <div class="year-chapter-card">
+                      <div class="signal-top">
+                        <strong style="font-size:13.5px;" x-text="ch.title"></strong>
+                        <span class="meta-label tabular-nums" x-show="ch.period" x-text="ch.period"></span>
                       </div>
-                    </template>
-                  </div>
+                      <p class="year-chapter-text" x-text="ch.insight"></p>
+                    </div>
+                  </template>
                 </div>
               </div>
             </template>
@@ -1453,7 +1479,7 @@
                   <span x-text="yearGeneratingAi ? 'Generating…' : 'Generate AI Review'"></span>
                 </button>
                 <p class="meta-label" style="margin:0;" x-show="!yearLlmConfigured()">
-                  Configure <code>LLM_PROVIDER</code> and <code>LLM_MODEL</code> in <code>.env</code> to enable the personalized AI Year Story. All deterministic charts below work offline.
+                  AI Year Story is not enabled yet. Configure an AI provider in settings to generate it. All charts below work offline.
                 </p>
               </div>
             </template>
@@ -1462,7 +1488,10 @@
           <!-- Block 1: Body Trajectory (Hero card) -->
           <article class="card insight-card insight-pad year-hero-card" x-show="yearAvailableMetrics().length > 0">
             <div class="brief-head">
-              <h3 class="insight-title">Body Trajectory</h3>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h3 class="insight-title">Body Trajectory</h3>
+                <span class="source-tag source-tag-trend">Calculated trend</span>
+              </div>
               <div class="hrr-trend-pills" x-show="yearShifts().length === 0" role="group" aria-label="Trajectory metric">
                 <template x-for="m in yearAvailableMetrics()" :key="'ym-' + m.key">
                   <button type="button" class="range-btn" :class="{ 'is-active': yearMetric === m.key }" @click="selectYearMetric(m.key)" x-text="m.label"></button>
@@ -1473,6 +1502,7 @@
               <template x-for="sh in yearShifts()" :key="'ysh-' + sh.metric">
                 <button type="button" class="info-chip year-shift-btn tabular-nums"
                         :class="{ 'is-selected': yearMetric === sh.metric }"
+                        :title="metricTooltip(sh.metric)"
                         @click="selectYearMetric(sh.metric)">
                   <span x-text="yearShiftBaseText(sh)"></span>
                   <span class="year-shift-delta" :style="yearShiftDeltaStyle(sh)" x-text="yearShiftDeltaText(sh)"></span>
@@ -1487,7 +1517,10 @@
           <!-- Block 2: Year Heatmap & Seasons (Quiet secondary section) -->
           <article class="year-quiet-card" x-show="yearReview.stats.heatmap && yearReview.stats.heatmap.length > 0">
             <div class="brief-head">
-              <h3 class="insight-title">Year Heatmap &amp; Seasons</h3>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h3 class="insight-title">Year Heatmap &amp; Seasons</h3>
+                <span class="source-tag source-tag-measured">Measured</span>
+              </div>
               <div class="hrr-trend-pills" role="group" aria-label="Heatmap mode">
                 <button type="button" class="range-btn" :class="{ 'is-active': yearHeatmapMode === 'load' }" @click="yearHeatmapMode = 'load'">Load</button>
                 <button type="button" class="range-btn" x-show="!isYearDomainUnavailable('sleep')" :class="{ 'is-active': yearHeatmapMode === 'sleep' }" @click="yearHeatmapMode = 'sleep'">Sleep</button>
