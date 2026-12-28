@@ -1283,10 +1283,16 @@ function garminHub() {
         tiles.push({ label: 'Best Recovery Month', value: s.best_month.label, sub: s.best_month.reason });
       }
       if (s.most_active_month) {
+        const parts = [`${s.most_active_month.workouts} workouts`];
+        if ((s.most_active_month.load || 0) > 0) {
+          parts.push(`load ${Math.round(s.most_active_month.load)}`);
+        } else if (s.most_active_month.steps_avg) {
+          parts.push(`${Number(s.most_active_month.steps_avg).toLocaleString()} steps/d`);
+        }
         tiles.push({
           label: 'Most Active Month',
           value: s.most_active_month.label,
-          sub: `${s.most_active_month.workouts} workouts · load ${Math.round(s.most_active_month.load)}`,
+          sub: parts.join(' · '),
         });
       }
       if (s.toughest_month) {

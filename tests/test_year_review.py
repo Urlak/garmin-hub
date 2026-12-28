@@ -313,6 +313,69 @@ class TestYearReview(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_year_review_json('{"archetype": "Empty"}')
 
+    def test_trimp_fallback_when_native_training_load_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                now_iso = "2026-12-27T12:00:00Z"
+                for day_num in range(1, 21):
+                    d_iso = f"2026-09-{day_num:02d}"
+                    upsert_daily_metric(
+                        conn,
+                        d_iso,
+                        {
+                            "steps": 7000,
+                            "resting_hr": 58,
+                            "hrv_last_night": 42.0,
+                            "sleep_seconds": 25200,
+                            "body_battery_high": 75,
+                            "stress_avg": 28,
+                        },
+                        now_iso,
+                    )
+                    if day_num % 3 == 0:
+                        # training_load is None (e.g. Venu/Vivoactive); raw_json carries HR zone durations
+                        upsert_activity(
+                            conn,
+                            {
+                                "activity_id": f"venu-{day_num}",
+                                "date_iso": d_iso,
+                                "activity_type": "indoor_cardio",
+                                "name": "PRIVATE CARDIO",
+                                "duration_s": 3600.0,
+                                "avg_hr": 142.0,
+                                "training_load": None,
+                                "raw_json": json.dumps(
+                                    {
+                                        "hrTimeInZone_2": 1800,
+                                        "hrTimeInZone_3": 1200,
+                                        "hrTimeInZone_4": 600,
+                                    }
+                                ),
+                            },
+                            now_iso,
+                        )
+                # Another month with more steps but zero workouts should NOT beat Sep
+                for day_num in range(1, 21):
+                    upsert_daily_metric(
+                        conn,
+                        f"2026-11-{day_num:02d}",
+                        {"steps": 12000, "resting_hr": 60, "body_battery_high": 70},
+                        now_iso,
+                    )
+                conn.commit()
+                stats = compute_year_review_stats(conn, 2026, today=dt.date(2026, 12, 27))
+                sep = next(m for m in stats["trajectory"]["monthly"] if m["month"] == 9)
+                self.assertGreater(sep["training_load_total"], 0.0)
+                self.assertEqual(stats["seasons"]["most_active_month"]["label"], "Sep")
+                self.assertGreater(stats["seasons"]["most_active_month"]["load"], 0.0)
+                self.assertIsNotNone(stats["patterns"]["post_hard_workout"])
+                self.assertGreaterEqual(stats["patterns"]["post_hard_workout"]["hard_days"], 5)
+                self.assertTrue(any(c["load_lvl"] > 0 for c in stats["heatmap"]))
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ from garmin_hub.analytics import (
     _easy_hard_from_zones,
     _normalize_pr_sport,
     compute_activity_hrr,
+    compute_activity_load,
     compute_activity_prs,
     compute_data_coverage,
     compute_sport_hrr_summary,
@@ -375,7 +376,18 @@ def _compute_seasons(
                     "reason": " · ".join(t_parts) or "Highest recovery strain",
                 }
 
-        active_key = lambda m: (float(m.get("training_load_total") or 0.0), float(m.get("steps_avg") or 0.0))
+        has_any_load = any(float(m.get("training_load_total") or 0.0) > 0.0 for m in populated)
+        if has_any_load:
+            active_key = lambda m: (
+                float(m.get("training_load_total") or 0.0),
+                int(m.get("workout_count") or 0),
+                float(m.get("steps_avg") or 0.0),
+            )
+        else:
+            active_key = lambda m: (
+                int(m.get("workout_count") or 0),
+                float(m.get("steps_avg") or 0.0),
+            )
         top_active = max(populated, key=active_key)
         most_active_month = {
             "month": int(top_active["month"]),
@@ -776,7 +788,7 @@ def compute_year_review_stats(
             training_dates.append(dt.date.fromisoformat(d_iso))
         except ValueError:
             continue
-        load_val = _as_float(act.get("training_load")) or 0.0
+        load_val = compute_activity_load(act)[0] or 0.0
         daily_load[d_iso] = daily_load.get(d_iso, 0.0) + max(0.0, load_val)
 
     # Monthly trajectory aggregation.
@@ -817,7 +829,7 @@ def compute_year_review_stats(
             and a["hrr"].get("hrr_2m_bpm") is not None
             and _normalize_pr_sport(a.get("activity_type")) != "strength_training"
         ]
-        load_tot = sum(float(a.get("training_load") or 0.0) for a in acts_m)
+        load_tot = sum(max(0.0, compute_activity_load(a)[0] or 0.0) for a in acts_m)
         rhr_med = _safe_median(rhr_vals)
         hrv_med = _safe_median(hrv_vals)
         sl_avg = _safe_mean(sl_vals)
