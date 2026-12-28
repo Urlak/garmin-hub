@@ -766,7 +766,7 @@ function garminHub() {
       }
       if (ctx.hrr && ctx.hrr.hrr_2m_bpm !== null && ctx.hrr.hrr_2m_bpm !== undefined) {
         const suffix = ctx.hrr.cooldown_detected ? ' (cd)' : '';
-        push('HRR 2m', `−${ctx.hrr.hrr_2m_bpm} bpm${suffix}`);
+        push('HR Recovery (2m)', `${ctx.hrr.hrr_2m_bpm} bpm drop${suffix}`);
       }
       return out;
     },
@@ -862,8 +862,8 @@ function garminHub() {
       const stat = this.activityHrrBySport && this.activityHrrBySport[sport];
       if (!stat || stat.avg_2m_bpm === null || stat.avg_2m_bpm === undefined) return null;
       return {
-        label: 'Avg HRR (2m)',
-        value: `−${stat.avg_2m_bpm} bpm`,
+        label: 'Avg HR Recovery (2m)',
+        value: `${stat.avg_2m_bpm} bpm`,
         sub: `${stat.count} ${stat.count === 1 ? 'session' : 'sessions'}${stat.trend ? ' · ' + stat.trend : ''}`,
       };
     },
@@ -941,7 +941,7 @@ function garminHub() {
       if (summary.trend === 'slower') {
         return 'background:rgba(245,185,66,0.16);color:var(--warning);';
       }
-      return 'background:rgba(56,189,248,0.16);color:var(--primary);';
+      return 'background:rgba(148,163,184,0.16);color:var(--text-muted);';
     },
 
     hrrTrendDeltaText(summary) {
@@ -1000,6 +1000,7 @@ function garminHub() {
           borderColor: accent,
           backgroundColor: 'transparent',
           borderWidth: 2.2,
+          cubicInterpolationMode: 'monotone',
           tension: 0.35,
           pointRadius: 0,
           pointHoverRadius: 0,
@@ -1026,7 +1027,7 @@ function garminHub() {
                 label: (item) => {
                   const pt = entry.points[item.dataIndex];
                   const fromTxt = pt && pt.hr_end !== null && pt.hr_end !== undefined ? ` (from ${pt.hr_end} bpm)` : '';
-                  return `−${item.raw} bpm${fromTxt}`;
+                  return `${item.raw} bpm drop${fromTxt}`;
                 },
               },
             },
@@ -1165,10 +1166,21 @@ function garminHub() {
     yearCoverageBadge() {
       const cov = this.yearReview && this.yearReview.stats && this.yearReview.stats.coverage;
       if (!cov) return '';
-      if (cov.is_ytd) {
-        return `YTD · ${cov.days_with_data} / ${cov.calendar_days_elapsed} elapsed days`;
+      const isYtd = Boolean(
+        cov.is_ytd || (cov.calendar_days_elapsed && cov.calendar_days_total && cov.calendar_days_elapsed < cov.calendar_days_total),
+      );
+      const denom = isYtd
+        ? Number(cov.calendar_days_elapsed || 0)
+        : Number(cov.calendar_days_total || cov.calendar_days_elapsed || 0);
+      const days = Number(cov.days_with_data || 0);
+      const pct = denom > 0
+        ? (days >= denom ? 100 : Math.min(99.9, Math.round((days / denom) * 1000) / 10))
+        : 0;
+      const pctStr = pct === 100 || Number.isInteger(pct) ? String(pct) : pct.toFixed(1);
+      if (isYtd) {
+        return `YTD · ${days} / ${denom} elapsed days · ${pctStr}%`;
       }
-      return `${cov.days_with_data} / ${cov.calendar_days_total || cov.calendar_days_elapsed} days · ${Math.round(cov.coverage_pct)}%`;
+      return `${days} / ${denom} days · ${pctStr}%`;
     },
 
     yearStaleAiText() {
@@ -1241,7 +1253,7 @@ function garminHub() {
 
     yearShiftDeltaStyle(sh) {
       if (sh.direction === 'improving') return 'color:var(--success);font-weight:700;';
-      if (sh.direction === 'declining') return 'color:var(--warning);font-weight:700;';
+      if (sh.direction === 'declining') return 'color:var(--error);font-weight:700;';
       return 'color:var(--text-muted);font-weight:600;';
     },
 
@@ -1430,19 +1442,27 @@ function garminHub() {
       if (!ph) return [];
       const chips = [];
       if (ph.hrv_delta !== null && ph.hrv_delta !== undefined) {
-        const good = ph.hrv_delta >= 0;
+        const hrvStyle = ph.hrv_delta >= 2
+          ? 'background:rgba(45,212,143,0.14);color:var(--success);'
+          : (ph.hrv_delta <= -2
+            ? 'background:rgba(245,185,66,0.14);color:var(--warning);'
+            : 'background:rgba(148,163,184,0.14);color:var(--text-muted);');
         chips.push({
           label: 'HRV',
           text: `HRV ${ph.hrv_delta >= 0 ? '+' : '−'}${Math.abs(ph.hrv_delta)} ms`,
-          style: good ? 'background:rgba(45,212,143,0.14);color:var(--success);' : 'background:rgba(245,185,66,0.14);color:var(--warning);',
+          style: hrvStyle,
         });
       }
       if (ph.rhr_delta !== null && ph.rhr_delta !== undefined) {
-        const good = ph.rhr_delta <= 0;
+        const rhrStyle = ph.rhr_delta <= -1
+          ? 'background:rgba(45,212,143,0.14);color:var(--success);'
+          : (ph.rhr_delta >= 1
+            ? 'background:rgba(245,185,66,0.14);color:var(--warning);'
+            : 'background:rgba(148,163,184,0.14);color:var(--text-muted);');
         chips.push({
           label: 'RHR',
           text: `RHR ${ph.rhr_delta >= 0 ? '+' : '−'}${Math.abs(ph.rhr_delta)} bpm`,
-          style: good ? 'background:rgba(45,212,143,0.14);color:var(--success);' : 'background:rgba(245,185,66,0.14);color:var(--warning);',
+          style: rhrStyle,
         });
       }
       if (ph.sleep_delta_min !== null && ph.sleep_delta_min !== undefined) {
@@ -1458,10 +1478,15 @@ function garminHub() {
         });
       }
       if (ph.bb_delta !== null && ph.bb_delta !== undefined) {
+        const bbStyle = ph.bb_delta >= 3
+          ? 'background:rgba(45,212,143,0.14);color:var(--success);'
+          : (ph.bb_delta <= -3
+            ? 'background:rgba(245,185,66,0.14);color:var(--warning);'
+            : 'background:rgba(148,163,184,0.14);color:var(--text-muted);');
         chips.push({
           label: 'Body Battery',
           text: `Body Battery ${ph.bb_delta >= 0 ? '+' : '−'}${Math.abs(ph.bb_delta)}`,
-          style: ph.bb_delta >= 0 ? 'background:rgba(45,212,143,0.14);color:var(--success);' : 'background:rgba(245,185,66,0.14);color:var(--warning);',
+          style: bbStyle,
         });
       }
       return chips;
@@ -1510,7 +1535,7 @@ function garminHub() {
       const val = h.recent_median_2m_bpm !== undefined && h.recent_median_2m_bpm !== null
         ? h.recent_median_2m_bpm
         : h.avg_2m_bpm;
-      return `HR Recovery: −${val} bpm · ${this.hrrTrendBadgeLabel(h)}`;
+      return `HR Recovery: ${val} bpm · ${this.hrrTrendBadgeLabel(h)}`;
     },
 
     yearHasMonthlyMix() {
@@ -1569,7 +1594,11 @@ function garminHub() {
             pointBorderColor: cardBg,
             pointBorderWidth: 1.5,
             spanGaps: true,
+            cubicInterpolationMode: 'monotone',
             tension: 0.3,
+            segment: {
+              borderDash: (ctx) => (ctx.p0.skip || ctx.p1.skip ? [4, 4] : undefined),
+            },
           }],
         },
         options: {
@@ -1815,12 +1844,12 @@ function garminHub() {
         });
       }
       if (a.hrr && a.hrr.hrr_2m_bpm !== null && a.hrr.hrr_2m_bpm !== undefined) {
-        const titleParts = [`HR recovery (2m): −${a.hrr.hrr_2m_bpm} bpm`];
+        const titleParts = [`HR Recovery (2m): ${a.hrr.hrr_2m_bpm} bpm drop`];
         if (a.hrr.cooldown_detected) titleParts.push('cooldown detected');
         else if (a.hrr.rating) titleParts.push(a.hrr.rating);
         chips.push({
           key: 'hrr',
-          text: `HRR −${a.hrr.hrr_2m_bpm}`,
+          text: `HR Rec ${a.hrr.hrr_2m_bpm} bpm`,
           title: titleParts.join(' · '),
           cls: 'hrr-chip tabular-nums',
           style: this.hrrBadgeStyle(a.hrr),
@@ -2086,6 +2115,19 @@ function garminHub() {
         overreaching: 'Overreaching: heavy fatigue accumulated — schedule recovery days.',
       };
       return notes[pmc.form_status] || 'Shaded amber when Fatigue is above Fitness; blue when rested.';
+    },
+
+    loadDivergenceNote(pmc, acwr) {
+      const aStatus = acwr && acwr.status;
+      const fStatus = pmc && pmc.form_status;
+      const acwrHigh = aStatus === 'elevated' || aStatus === 'high';
+      const formFresh = fStatus === 'fresh' || fStatus === 'light';
+      const acwrLow = aStatus === 'low';
+      const formTired = fStatus === 'fatigued' || fStatus === 'overreaching';
+      if ((acwrHigh && formFresh) || (acwrLow && formTired)) {
+        return 'Why these can differ: Load Ratio compares your last 7d to your 28d average, while Fitness/Fatigue uses a 42d curve — a recent ramp after a lighter month can raise Load Ratio while 42d form still reads fresh.';
+      }
+      return '';
     },
 
     loadRatioMeter() {
@@ -2725,7 +2767,15 @@ function garminHub() {
           delta: w && w.to_goal_kg !== null && w.to_goal_kg !== undefined
             ? (Math.abs(w.to_goal_kg) < 0.1 ? 'Goal reached' : `${Math.abs(w.to_goal_kg).toFixed(1)} kg to goal`)
             : (w && w.delta_30d !== null ? `${w.delta_30d > 0 ? '+' : ''}${w.delta_30d.toFixed(1)} kg · 30d` : (w ? `${w.days_ago}d ago` : 'No readings')),
-          tone: w && ((w.to_goal_kg !== null && Math.abs(w.to_goal_kg) < 0.1) || (w.delta_30d !== null && w.delta_30d <= 0)) ? 'var(--success)' : 'var(--text-muted)',
+          tone: (() => {
+            if (!w || w.goal_kg === null || w.goal_kg === undefined) return 'var(--text-muted)';
+            if (w.to_goal_kg !== null && w.to_goal_kg !== undefined && Math.abs(w.to_goal_kg) < 0.1) return 'var(--success)';
+            if (w.delta_30d !== null && w.delta_30d !== undefined && w.to_goal_kg !== null && w.to_goal_kg !== undefined) {
+              const movingTowardGoal = (w.to_goal_kg > 0 && w.delta_30d < 0) || (w.to_goal_kg < 0 && w.delta_30d > 0);
+              if (movingTowardGoal) return 'var(--success)';
+            }
+            return 'var(--text-muted)';
+          })(),
           color: 'var(--c-weight)',
           sparkline: this.buildSparklinePoints(last30.map((r) => r.weight_kg)),
           sparklineCaption: '',
@@ -3224,15 +3274,20 @@ function garminHub() {
               ],
               stages: [],
               factors: [],
-              note: this.formStatusNote(pmc),
+              note: [this.formStatusNote(pmc), this.loadDivergenceNote(pmc, acwr)].filter(Boolean).join(' '),
             };
           }
           const insufficient = !acwr.status || acwr.status === 'insufficient_data';
+          const acwrBadgeColor = acwr.status === 'optimal'
+            ? 'var(--success)'
+            : (acwr.status === 'elevated'
+              ? 'var(--warning)'
+              : (acwr.status === 'high' ? 'var(--error)' : 'var(--text-muted)'));
           return {
-            title: 'Load Ratio (ACWR)',
+            title: 'Load Ratio',
             latest: acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—',
             badge: this.formatAcwrStatus(acwr.status),
-            badgeColor: acwr.status === 'optimal' ? 'var(--success)' : 'var(--c-load)',
+            badgeColor: acwrBadgeColor,
             type: 'line',
             colorVar: '--c-load',
             targetBand: { min: 0.8, max: 1.3, label: 'Optimal 0.8–1.3' },
@@ -3248,7 +3303,7 @@ function garminHub() {
             ],
             stages: [],
             factors: [],
-            note: 'Green shaded band (0.8–1.3) is the sweet spot: enough load to build fitness without overloading.',
+            note: ['Green shaded band (0.8–1.3) is the sweet spot: enough load to build fitness without overloading.', this.loadDivergenceNote(pmc, acwr)].filter(Boolean).join(' '),
           };
         }
         default: {
@@ -3399,8 +3454,12 @@ function garminHub() {
               borderDash: cfg.sparse ? [4, 4] : [],
               backgroundColor: (cfg.sparse || cfg.noFill) ? 'transparent' : hexToRgba(accent, 0.16),
               fill: !(cfg.sparse || cfg.noFill),
+              cubicInterpolationMode: 'monotone',
               tension: 0.3,
               spanGaps: Boolean(cfg.sparse),
+              segment: cfg.sparse
+                ? { borderDash: (ctx) => (ctx.p0.skip || ctx.p1.skip ? [4, 4] : undefined) }
+                : undefined,
               pointRadius: values.map((v, i) => (v === null || v === undefined ? 0 : (i === lastNonNullIdx ? 4.5 : (cfg.pointsOnly ? 3.8 : baseRadius)))),
               pointHoverRadius: 6.5,
               pointHoverBorderWidth: 2,
@@ -3421,8 +3480,12 @@ function garminHub() {
             borderColor: accent,
             borderWidth: 2.5,
             fill: false,
+            cubicInterpolationMode: 'monotone',
             tension: 0.35,
             spanGaps: true,
+            segment: {
+              borderDash: (ctx) => (ctx.p0.skip || ctx.p1.skip ? [4, 4] : undefined),
+            },
             pointRadius: 0,
             pointHoverRadius: 3.5,
             pointBackgroundColor: accent,
@@ -3445,8 +3508,12 @@ function garminHub() {
                   below: 'rgba(56, 189, 248, 0.14)',
                 }
               : false,
+            cubicInterpolationMode: 'monotone',
             tension: 0.3,
             spanGaps: true,
+            segment: {
+              borderDash: (ctx) => (ctx.p0.skip || ctx.p1.skip ? [4, 4] : undefined),
+            },
             pointRadius: 0,
             pointHoverRadius: 3.5,
             pointBackgroundColor: cfg.secondaryColor || '#f5b942',
@@ -3483,6 +3550,7 @@ function garminHub() {
             borderWidth: 1,
             borderDash: [4, 4],
             fill: false,
+            cubicInterpolationMode: 'monotone',
             tension: 0.2,
             spanGaps: true,
             pointRadius: 0,
@@ -3498,6 +3566,7 @@ function garminHub() {
             borderDash: [4, 4],
             backgroundColor: hexToRgba(greenBand, 0.14),
             fill: '-1',
+            cubicInterpolationMode: 'monotone',
             tension: 0.2,
             spanGaps: true,
             pointRadius: 0,
@@ -3514,6 +3583,7 @@ function garminHub() {
             borderWidth: 1.75,
             borderDash: [5, 4],
             fill: false,
+            cubicInterpolationMode: 'monotone',
             tension: 0.2,
             spanGaps: false,
             pointRadius: 0,

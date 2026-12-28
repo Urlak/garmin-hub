@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=34" />
+  <link rel="stylesheet" href="/static/app.css?v=35" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=37" defer></script>
+  <script src="/static/app.js?v=38" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -233,7 +233,7 @@
           </svg>
           <div class="hero-body">
             <div class="hero-head">
-              <span class="gradient-title">Body battery</span>
+              <span class="hero-title">Body Battery</span>
               <span class="selected-chip" x-show="metric === 'body_battery'">Selected</span>
               <span class="chevron" x-show="metric !== 'body_battery'" aria-hidden="true">›</span>
             </div>
@@ -655,7 +655,7 @@
           <span class="hrr-chip tabular-nums"
                 x-show="displayedTrainingContext() && displayedTrainingContext().hrr && displayedTrainingContext().hrr.hrr_2m_bpm !== null"
                 :style="hrrBadgeStyle(displayedTrainingContext() ? displayedTrainingContext().hrr : null)"
-                x-text="displayedTrainingContext() && displayedTrainingContext().hrr ? ('HRR −' + displayedTrainingContext().hrr.hrr_2m_bpm + ' bpm' + (displayedTrainingContext().hrr.cooldown_detected ? ' · Cooldown' : '')) : ''"></span>
+                x-text="displayedTrainingContext() && displayedTrainingContext().hrr ? ('HR Recovery (2m): ' + displayedTrainingContext().hrr.hrr_2m_bpm + ' bpm' + (displayedTrainingContext().hrr.cooldown_detected ? ' · Cooldown' : '')) : ''"></span>
           <span class="hrr-chip"
                 style="background:rgba(148,163,184,0.14);color:var(--text-muted);"
                 x-show="displayedTrainingContext() && displayedTrainingContext().hrr && displayedTrainingContext().hrr.cooldown_detected && displayedTrainingContext().hrr.hrr_2m_bpm === null">Cooldown</span>
@@ -788,12 +788,12 @@
               </div>
               <div class="hrr-detail-grid tabular-nums">
                 <div>
-                  <span class="meta-label">2m drop</span>
-                  <strong x-text="a.hrr && a.hrr.hrr_2m_bpm !== null ? ('−' + a.hrr.hrr_2m_bpm + ' bpm') : '—'"></strong>
+                  <span class="meta-label">2-min drop</span>
+                  <strong x-text="a.hrr && a.hrr.hrr_2m_bpm !== null ? (a.hrr.hrr_2m_bpm + ' bpm') : '—'"></strong>
                 </div>
                 <div>
-                  <span class="meta-label">5m drop</span>
-                  <strong x-text="a.hrr && a.hrr.hrr_5m_bpm !== null ? ('−' + a.hrr.hrr_5m_bpm + ' bpm') : '—'"></strong>
+                  <span class="meta-label">5-min drop</span>
+                  <strong x-text="a.hrr && a.hrr.hrr_5m_bpm !== null ? (a.hrr.hrr_5m_bpm + ' bpm') : '—'"></strong>
                 </div>
                 <div>
                   <span class="meta-label">Calm</span>
@@ -1256,7 +1256,7 @@
         </div>
         <div class="hrr-trend-hero" x-show="selectedHrrSport()">
           <div class="hrr-trend-val-row">
-            <span class="hrr-trend-val tabular-nums" x-text="selectedHrrSport() ? ('−' + selectedHrrSport().summary.recent_median_2m_bpm + ' bpm') : '—'"></span>
+            <span class="hrr-trend-val tabular-nums" x-text="selectedHrrSport() ? (selectedHrrSport().summary.recent_median_2m_bpm + ' bpm') : '—'"></span>
             <span class="meta-label tabular-nums" x-text="selectedHrrSport() ? ('2-min drop after ' + selectedHrrSport().label + hrrTrendDeltaText(selectedHrrSport().summary)) : ''"></span>
           </div>
           <p class="hrr-trend-advice" x-text="selectedHrrSport() ? selectedHrrSport().advice : ''"></p>
@@ -1598,7 +1598,7 @@
                   <div class="meta-label tabular-nums" style="font-size:12.5px;" x-text="fmtYearSportStats(sp)"></div>
                   <div class="meta-label tabular-nums" x-show="sp.hrr_summary && sp.hrr_summary.trend"
                        style="font-size:12px;"
-                       :style="{ color: sp.hrr_summary && sp.hrr_summary.trend === 'improving' ? 'var(--success)' : (sp.hrr_summary && sp.hrr_summary.trend === 'slower' ? 'var(--warning)' : 'var(--primary)') }"
+                       :style="{ color: sp.hrr_summary && sp.hrr_summary.trend === 'improving' ? 'var(--success)' : (sp.hrr_summary && sp.hrr_summary.trend === 'slower' ? 'var(--warning)' : 'var(--text-muted)') }"
                        x-text="fmtYearSportHrr(sp)"></div>
                   <div class="chip-row" style="margin-top:4px;" x-show="sp.year_best && sp.year_best.length">
                     <template x-for="pb in sp.year_best.slice(0, 2)" :key="'ypb-' + sp.sport + '-' + pb.label">

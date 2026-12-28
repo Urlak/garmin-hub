@@ -54,6 +54,7 @@ from garmin_hub.db import (
     user_today,
 )
 from garmin_hub.year_review import (
+    YEAR_REVIEW_STATS_VERSION,
     compute_year_review_stats,
     run_year_review_ai,
 )
@@ -758,11 +759,14 @@ def create_app(
                 "latency_ms": saved.get("ai_latency_ms"),
             }
         stale_stats = (db_days != saved["coverage_days"]) or (db_acts != saved["activity_count"])
+        computed_at = saved.get("computed_at") or ""
+        ai_generated_at = saved.get("ai_generated_at") or ""
         stale_ai = bool(
             saved.get("ai_review") is not None
             and (
                 saved.get("ai_coverage_days") != saved["coverage_days"]
                 or stale_stats
+                or (computed_at > ai_generated_at)
             )
         )
         return {
@@ -825,8 +829,20 @@ def create_app(
         try:
             init_db(conn)
             today = user_today(conn)
+            db_days, db_acts = count_year_data(conn, year)
             saved = get_year_review(conn, year)
-            if saved is None:
+            saved_version = (
+                ((saved.get("stats") or {}).get("meta") or {}).get("stats_version")
+                if saved is not None
+                else None
+            )
+            needs_recompute = (
+                saved is None
+                or db_days != saved["coverage_days"]
+                or db_acts != saved["activity_count"]
+                or saved_version != YEAR_REVIEW_STATS_VERSION
+            )
+            if needs_recompute:
                 stats = compute_year_review_stats(conn, year, today=today, hrr_loader=_attach_hrr_cached)
                 now_iso = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
                 cov = stats.get("coverage") or {}
@@ -840,7 +856,6 @@ def create_app(
                 )
                 conn.commit()
                 saved = get_year_review(conn, year)
-            db_days, db_acts = count_year_data(conn, year)
         finally:
             conn.close()
         assert saved is not None

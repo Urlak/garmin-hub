@@ -334,8 +334,10 @@ def _load_by_date(activities: Sequence[Mapping[str, Any]]) -> dict[dt.date, floa
     totals: dict[dt.date, float] = {}
     for act in activities:
         day = _parse_date(act.get("date_iso"))
-        load = _as_float(act.get("training_load"))
-        if day is not None and load is not None and load > 0:
+        if day is None:
+            continue
+        load, _ = compute_activity_load(act)
+        if load is not None and load > 0:
             totals[day] = totals.get(day, 0.0) + load
     return totals
 

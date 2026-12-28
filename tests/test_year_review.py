@@ -24,6 +24,7 @@ from garmin_hub.db import (
     upsert_year_review_stats,
 )
 from garmin_hub.year_review import (
+    YEAR_REVIEW_STATS_VERSION,
     build_year_review_llm_context,
     build_year_review_prompts,
     compute_year_review_stats,
@@ -182,6 +183,17 @@ class TestYearReview(unittest.TestCase):
                 # Completed past year has is_ytd=False
                 past_stats = compute_year_review_stats(conn, 2026, today=dt.date(2027, 1, 5))
                 self.assertFalse(past_stats["coverage"]["is_ytd"])
+                self.assertEqual(stats["meta"]["stats_version"], YEAR_REVIEW_STATS_VERSION)
+
+                # Near-complete coverage (362/365) must never round up to 100.0
+                for d_idx in range(362):
+                    d_iso = (dt.date(2025, 1, 1) + dt.timedelta(days=d_idx)).isoformat()
+                    upsert_daily_metric(conn, d_iso, {"steps": 5000}, "2026-01-01T00:00:00Z")
+                conn.commit()
+                near_full = compute_year_review_stats(conn, 2025, today=dt.date(2026, 1, 5))
+                self.assertEqual(near_full["coverage"]["days_with_data"], 362)
+                self.assertEqual(near_full["coverage"]["calendar_days_elapsed"], 365)
+                self.assertEqual(near_full["coverage"]["coverage_pct"], 99.2)
 
                 shifts = {s["metric"]: s for s in stats["trajectory"]["shifts"]}
                 for sh in shifts.values():

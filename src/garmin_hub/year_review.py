@@ -39,6 +39,7 @@ from garmin_hub.llm import call_llm
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, load_hr_zone_bounds
 
 MONTH_LABELS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+YEAR_REVIEW_STATS_VERSION = 2
 
 HrrLoader = Callable[[sqlite3.Connection, list[Any]], dict[str, dict[str, Any] | None]]
 
@@ -911,12 +912,14 @@ def compute_year_review_stats(
     days_with_data = len(daily_by_date)
     is_partial = days_with_data < 180
     is_ytd = year == target_today.year and target_today < year_end
+    raw_pct = (days_with_data / calendar_days_elapsed) * 100.0 if calendar_days_elapsed > 0 else 0.0
+    coverage_pct = 100.0 if days_with_data >= calendar_days_elapsed else min(99.9, round(raw_pct, 1))
     coverage = {
         "year": year,
         "days_with_data": days_with_data,
         "calendar_days_elapsed": calendar_days_elapsed,
         "calendar_days_total": calendar_days_total,
-        "coverage_pct": round(min(100.0, (days_with_data / calendar_days_elapsed) * 100.0), 1),
+        "coverage_pct": coverage_pct,
         "first_date": dates_sorted[0] if dates_sorted else None,
         "last_date": dates_sorted[-1] if dates_sorted else None,
         "active_months": sum(1 for m in monthly if m["days"] > 0),
@@ -929,6 +932,7 @@ def compute_year_review_stats(
     }
 
     return {
+        "meta": {"stats_version": YEAR_REVIEW_STATS_VERSION},
         "coverage": coverage,
         "trajectory": {
             "monthly": monthly,
@@ -1010,6 +1014,8 @@ def build_year_review_prompts(
         "say 'were followed by 19m less sleep', NEVER 'cost you 19 minutes of sleep' or 'caused'. "
         "ANCHOR CLAIMS: Pair subjective labels (e.g. 'well polarized', 'recovery improved') with their baseline or rule "
         "(e.g. '81% easy vs 80/20 target', 'HR Recovery +3 bpm vs winter'). "
+        "EXACT NUMERIC FIDELITY: Cite ONLY the exact canonical numbers from coverage, shifts, seasons, patterns, and sports "
+        "(never estimate, round differently, or alter active weeks, sleep deltas, or Body Battery values). "
         "Focus on meaningful trends, shifts over time, recovery vs training patterns, and actionable next-year focus — "
         "NOT a boring list of raw totals. "
         f"Write all user-facing strings in language '{lang_label}'. "

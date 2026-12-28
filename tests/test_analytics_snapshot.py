@@ -201,6 +201,22 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertIsNone(short_acwr["ratio"])
         self.assertEqual(short_acwr["status"], "insufficient_data")
 
+        # TRIMP fallback: activities without native training_load share canonical load with PMC.
+        trimp_acts = [
+            {
+                "date_iso": (today - dt.timedelta(days=offset)).isoformat(),
+                "training_load": None,
+                "duration_s": 1800,
+                "avg_hr": 140,
+                "raw_json": json.dumps({"hrTimeInZone_2": 1800}),
+            }
+            for offset in (2, 10, 17, 24)
+        ]
+        trimp_acwr = compute_acwr(trimp_acts, today=today)
+        self.assertGreater(trimp_acwr["acute_7d"], 0.0)
+        self.assertEqual(trimp_acwr["ratio"], 1.0)
+        self.assertEqual(trimp_acwr["status"], "optimal")
+
         # Readiness re-normalizes weights cleanly when HRV/RHR baselines are absent.
         baselines = {"medians_28d": {"hrv_last_night": None, "resting_hr": None}}
         readiness = compute_readiness(

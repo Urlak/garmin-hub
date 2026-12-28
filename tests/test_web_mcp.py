@@ -257,8 +257,8 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=37", index_resp.text)
-                self.assertIn("app.css?v=34", index_resp.text)
+                self.assertIn("app.js?v=38", index_resp.text)
+                self.assertIn("app.css?v=35", index_resp.text)
                 self.assertIn("triggerSync()", index_resp.text)
                 self.assertIn("Sleep Efficiency", index_resp.text)
                 self.assertIn("hr-curve-stage", index_resp.text)
@@ -888,6 +888,32 @@ class TestWebAndMcp(unittest.TestCase):
                 recalc = client.post("/api/year-review/recalculate?year=2026")
                 self.assertEqual(recalc.status_code, 200)
                 self.assertEqual(recalc.json()["ai_review"]["archetype"], "Steady Climber")
+                self.assertTrue(recalc.json()["stale_ai"])
+
+                # Simulate an older cached stats_version in DB; GET /api/year-review must auto-recalculate.
+                from garmin_hub.db import upsert_year_review_stats
+                from garmin_hub.year_review import YEAR_REVIEW_STATS_VERSION
+
+                conn = connect_db(data_dir / "garmin.sqlite")
+                try:
+                    upsert_year_review_stats(
+                        conn,
+                        year=2026,
+                        coverage_days=1,
+                        activity_count=0,
+                        computed_at="2026-12-27T12:00:00Z",
+                        stats={"meta": {"stats_version": 1}, "coverage": {"days_with_data": 1}},
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                refreshed = client.get("/api/year-review?year=2026")
+                self.assertEqual(refreshed.status_code, 200)
+                rbody = refreshed.json()
+                self.assertEqual(rbody["stats"]["meta"]["stats_version"], YEAR_REVIEW_STATS_VERSION)
+                self.assertIn("heatmap", rbody["stats"])
+                self.assertTrue(rbody["stale_ai"])
 
 
 if __name__ == "__main__":

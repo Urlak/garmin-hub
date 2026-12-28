@@ -361,13 +361,10 @@ button {
   gap: 8px;
 }
 
-.gradient-title {
+.hero-title {
   font-size: 16px;
   font-weight: 700;
-  background: linear-gradient(90deg, var(--c-steps), var(--c-floors));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--text);
 }
 
 .hero-stat {
