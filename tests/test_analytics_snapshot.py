@@ -33,6 +33,7 @@ from garmin_hub.analytics import (
     compute_sleep_schedule_7d,
     compute_sport_context,
     compute_sport_hrr_summary,
+    format_sport_label,
     compute_weight_analytics,
     compute_window_comparison,
     enrich_activity,
@@ -1641,6 +1642,14 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertIn("trending up", trends["sports"][0]["advice"])
         running_entry = next(s for s in trends["sports"] if s["sport"] == "running")
         self.assertIn("1 more clean cardio session", running_entry["advice"])
+
+        self.assertEqual(format_sport_label("kayaking_v2"), "Kayaking")
+        self.assertEqual(format_sport_label("floor_climbing"), "Floor Climbing")
+        kayak_trends = compute_hrr_trends(
+            [_act("k1", "2026-12-10", "kayaking_v2", 24)],
+            today=dt.date(2026, 12, 15),
+        )
+        self.assertEqual(kayak_trends["sports"][0]["label"], "Kayaking")
 
 
 if __name__ == "__main__":

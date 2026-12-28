@@ -23,6 +23,7 @@ from garmin_hub.analytics import (
     compute_data_coverage,
     compute_sport_hrr_summary,
     enrich_activity,
+    format_sport_label,
     is_training_activity,
 )
 from garmin_hub.config import Settings
@@ -196,11 +197,6 @@ def _level_from_bb(bb: int | None) -> int:
     if bb < 85:
         return 3
     return 4
-
-
-def _format_sport_label(sport: str) -> str:
-    cleaned = re.sub(r"_v\d+$", "", (sport or "").strip().lower())
-    return (cleaned or sport or "other").replace("_", " ").title()
 
 
 def _compute_shifts(monthly: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -691,7 +687,7 @@ def _compute_sports(enriched_activities: Sequence[Mapping[str, Any]]) -> dict[st
                 total = easy_pct + hard_pct
                 easy_min += dur_min * (easy_pct / total)
                 hard_min += dur_min * (hard_pct / total)
-        top_sport = _format_sport_label(max(sport_counts.items(), key=lambda kv: kv[1])[0]) if sport_counts else None
+        top_sport = format_sport_label(max(sport_counts.items(), key=lambda kv: kv[1])[0]) if sport_counts else None
         monthly_mix.append(
             {
                 "month": m,
@@ -730,7 +726,7 @@ def _compute_sports(enriched_activities: Sequence[Mapping[str, Any]]) -> dict[st
         by_sport.append(
             {
                 "sport": sp,
-                "label": _format_sport_label(sp),
+                "label": format_sport_label(sp),
                 "sessions": len(acts),
                 "hours": round(total_s / 3600.0, 1),
                 "distance_km": round(total_m / 1000.0, 1) if total_m > 0 else 0.0,

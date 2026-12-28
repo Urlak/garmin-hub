@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import re
 import statistics
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -825,6 +826,12 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
     return 2.0 * radius_m * math.asin(min(1.0, math.sqrt(a)))
+
+
+def format_sport_label(sport: str) -> str:
+    """Format a Garmin activity_type key into a clean Title Case user label (strips _v2 suffixes)."""
+    cleaned = re.sub(r"_v\d+$", "", (sport or "").strip().lower())
+    return (cleaned or (sport or "").strip() or "other").replace("_", " ").title()
 
 
 def _humanize_training_effect(raw_label: Any) -> str | None:
@@ -3263,7 +3270,7 @@ def compute_hrr_trends(
                 sport,
                 {
                     "sport": sport,
-                    "label": sport.replace("_", " ").title(),
+                    "label": format_sport_label(sport),
                     "summary": summary,
                     "advice": advice,
                     "points": points,

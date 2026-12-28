@@ -5021,7 +5021,8 @@ function garminHub() {
 
     formatActivityType(raw) {
       if (!raw || raw === 'All') return raw || 'Other';
-      return raw.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+      const cleaned = String(raw).trim().replace(/_v\d+$/i, '');
+      return (cleaned || String(raw).trim()).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
     },
 
     formatDate(iso) {
