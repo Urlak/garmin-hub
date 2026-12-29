@@ -258,7 +258,7 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
                 self.assertIn("app.js?v=43", index_resp.text)
-                self.assertIn("app.css?v=38", index_resp.text)
+                self.assertIn("app.css?v=39", index_resp.text)
                 self.assertIn("source-tag", index_resp.text)
                 self.assertIn("driverMetricLabel", index_resp.text)
                 self.assertIn("yearStoryHighlights", index_resp.text)

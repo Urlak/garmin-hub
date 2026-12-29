@@ -2955,8 +2955,9 @@ button.trend-strip-card:hover {
 }
 
 .hm-cell {
-  width: var(--hm-cell);
-  height: var(--hm-cell);
+  width: var(--hm-cell, 11px);
+  height: var(--hm-cell, 11px);
+  flex-shrink: 0;
   border-radius: 3px;
   display: inline-block;
   background: rgba(148, 163, 184, 0.14);
@@ -3055,10 +3056,15 @@ button.trend-strip-card:hover {
 
 .year-habit-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(60px, 1fr) 36px;
+  grid-template-columns: minmax(0, 1.25fr) minmax(56px, 0.9fr) auto;
   gap: 8px;
   align-items: center;
   font-size: 12.5px;
+}
+
+.year-habit-row > span:last-child {
+  white-space: nowrap;
+  text-align: right;
 }
 
 .year-habit-track {

@@ -40,7 +40,7 @@ from garmin_hub.llm import call_llm
 from garmin_hub.snapshot import ACTIVITY_SNAPSHOT_FIELDS, DAILY_SERIES_FIELDS, load_hr_zone_bounds
 
 MONTH_LABELS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-YEAR_REVIEW_STATS_VERSION = 4
+YEAR_REVIEW_STATS_VERSION = 5
 
 HrrLoader = Callable[[sqlite3.Connection, list[Any]], dict[str, dict[str, Any] | None]]
 
@@ -352,7 +352,7 @@ def _compute_seasons(
             if top.get("sleep_hours_median") is not None:
                 reason_parts.append(f"{top['sleep_hours_median']:.1f}h sleep")
             if top.get("hrv_median") is not None:
-                reason_parts.append(f"HRV {top['hrv_median']} ms")
+                reason_parts.append(f"HRV {top['hrv_median']}\u00a0ms")
             best_month = {
                 "month": int(top["month"]),
                 "label": str(top["label"]),
@@ -362,7 +362,7 @@ def _compute_seasons(
                 bot = scored[-1][1]
                 t_parts: list[str] = []
                 if bot.get("stress_avg") is not None:
-                    t_parts.append(f"stress {bot['stress_avg']}")
+                    t_parts.append(f"Stress {bot['stress_avg']}")
                 if bot.get("bb_high_avg") is not None:
                     t_parts.append(f"Body Battery {bot['bb_high_avg']}")
                 if bot.get("sleep_hours_median") is not None:
