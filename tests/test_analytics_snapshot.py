@@ -1813,6 +1813,82 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         )
         self.assertEqual(kayak_trends["sports"][0]["label"], "Kayaking")
 
+    def test_parse_activity_detail_watch_hrr_priority_and_deltas(self) -> None:
+        from garmin_hub.analytics import compute_activity_detail_deltas, parse_activity_detail
+
+        raw_detail = {
+            "userProfileId": 9999999,
+            "locationName": "SECRET HOME",
+            "summaryDTO": {
+                "recoveryHeartRate": 31,
+                "minHR": 112,
+                "averageTemperature": 14.3,
+                "averageMovingSpeed": 2.8,
+                "averagePower": 265,
+                "normalizedPower": 274,
+                "groundContactTime": 248.4,
+                "verticalOscillation": 84.0,  # mm -> 8.4 cm
+                "verticalRatio": 8.1,
+                "beginPotentialStamina": 100,
+                "endPotentialStamina": 72,
+                "minAvailableStamina": 68,
+                "directWorkoutRpe": 60,  # -> 6
+                "directWorkoutFeel": 75,  # -> Strong
+                "startLatitude": 45.123,
+                "startLongitude": 13.456,
+            },
+            "splitSummaries": [
+                {
+                    "splitType": "RWD_RUN",
+                    "noOfSplits": 1,
+                    "duration": 1200.0,
+                    "distance": 3000.0,
+                    "averageHR": 153,
+                    "averageMovingSpeed": 2.5,
+                    "averagePower": 260,
+                }
+            ],
+        }
+        parsed = parse_activity_detail(raw_detail, include_splits=True)
+        assert parsed is not None
+        self.assertEqual(parsed["watch_hrr_2m_bpm"], 31)
+        self.assertEqual(parsed["vertical_osc_cm"], 8.4)
+        self.assertEqual(parsed["workout_rpe"], 6)
+        self.assertEqual(parsed["workout_feel_label"], "Strong")
+        self.assertEqual(len(parsed["splits"]), 1)
+        serialized = json.dumps(parsed)
+        self.assertNotIn("SECRET HOME", serialized)
+        self.assertNotIn("9999999", serialized)
+        self.assertNotIn("startLatitude", serialized)
+
+        # enrich_activity prefers watch_hrr_2m_bpm over intraday estimate
+        enriched = enrich_activity(
+            {
+                "activity_id": "r1",
+                "activity_type": "running",
+                "duration_s": 1200.0,
+                "raw_json": "{}",
+            },
+            hrr={"hrr_2m_bpm": 12, "hrr_5m_bpm": 22, "rating": "Slow", "cooldown_detected": False, "is_strength": False},
+            detail_row={"detail_json": json.dumps(raw_detail)},
+        )
+        self.assertTrue(enriched["has_detail"])
+        self.assertFalse(enriched["has_fit"])
+        self.assertEqual(enriched["hrr"]["source"], "watch_2m")
+        self.assertEqual(enriched["hrr"]["watch_hrr_2m_bpm"], 31)
+        self.assertEqual(enriched["hrr"]["rating"], "Good")
+
+        deltas = compute_activity_detail_deltas(
+            parsed,
+            [
+                {"watch_hrr_2m_bpm": 27, "gct_ms": 254.4, "avg_power_w": 255},
+                {"watch_hrr_2m_bpm": 29, "gct_ms": 256.4, "avg_power_w": 261},
+            ],
+        )
+        self.assertEqual(deltas["watch_hrr_2m_bpm"]["delta"], 3.0)
+        self.assertEqual(deltas["gct_ms"]["delta"], -7.0)
+        self.assertEqual(deltas["avg_power_w"]["sessions"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,9 +34,11 @@ from garmin_hub.analytics import (
     enrich_activity,
     format_minutes_hm,
     has_core_daily_metrics,
+    parse_activity_detail,
     select_latest_vo2_max,
 )
 from garmin_hub.db import (
+    get_activity_detail,
     insert_llm_run,
     load_hr_values_for_dates,
     next_date_iso,
@@ -705,6 +707,23 @@ def build_analysis_context(
         )
         lt_cooldown = bool(lt_hrr and lt_hrr.get("cooldown_detected"))
         lt_suppress_hrr = lt_is_strength or lt_cooldown
+        lt_detail_row = (
+            get_activity_detail(conn, str(latest_training_raw["activity_id"]))
+            if latest_training_raw.get("activity_id") is not None
+            else None
+        )
+        lt_detail = (
+            parse_activity_detail(lt_detail_row["detail_json"], include_splits=False)
+            if (lt_detail_row and lt_detail_row.get("detail_json"))
+            else None
+        )
+        stamina_drop_pct = None
+        if (
+            lt_detail
+            and lt_detail.get("stamina_start_pct") is not None
+            and lt_detail.get("stamina_end_pct") is not None
+        ):
+            stamina_drop_pct = int(lt_detail["stamina_start_pct"]) - int(lt_detail["stamina_end_pct"])
         latest_training_ctx = _compact_dict(
             {
                 "activity_id": latest_training_raw.get("activity_id"),
@@ -736,9 +755,19 @@ def build_analysis_context(
                 "anaerobic_te": latest_training_raw.get("anaerobic_te"),
                 "effort_tag": latest_training_raw.get("effort_tag"),
                 "hrr_2m_bpm": None if (lt_suppress_hrr or not lt_hrr) else lt_hrr.get("hrr_2m_bpm"),
+                "watch_hrr_2m_bpm": (
+                    None if (lt_suppress_hrr or not lt_detail) else lt_detail.get("watch_hrr_2m_bpm")
+                ),
                 "hrr_rating": None if (lt_suppress_hrr or not lt_hrr) else lt_hrr.get("rating"),
                 "cooldown_detected": True if lt_cooldown else None,
                 "calm_status": None if (lt_suppress_hrr or not lt_hrr) else lt_hrr.get("calm_status"),
+                "gct_ms": lt_detail.get("gct_ms") if lt_detail else None,
+                "vertical_ratio_pct": lt_detail.get("vertical_ratio_pct") if lt_detail else None,
+                "vertical_osc_cm": lt_detail.get("vertical_osc_cm") if lt_detail else None,
+                "avg_power_w": lt_detail.get("avg_power_w") if lt_detail else None,
+                "stamina_drop_pct": stamina_drop_pct,
+                "workout_rpe": lt_detail.get("workout_rpe") if lt_detail else None,
+                "workout_feel": lt_detail.get("workout_feel_label") if lt_detail else None,
                 "physiology": phys_ctx or None,
             }
         )

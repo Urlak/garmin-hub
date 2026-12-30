@@ -146,3 +146,7 @@ class GarminClientWrapper:
             start_date=start_date,
             end_date=end_date,
         )
+
+    def get_activity(self, activity_id: int | str) -> Any:
+        client = self._ensure_client()
+        return self._call(client.get_activity, activity_id)

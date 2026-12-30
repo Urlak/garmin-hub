@@ -7,7 +7,7 @@ import json
 import os
 import sqlite3
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -286,6 +286,16 @@ CREATE TABLE IF NOT EXISTS year_reviews (
     ai_output_tokens INTEGER,
     ai_latency_ms INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS activity_details (
+    activity_id TEXT PRIMARY KEY,
+    detail_json TEXT,
+    detail_fetched_at TEXT,
+    fit_summary_json TEXT,
+    fit_status TEXT,
+    fit_parser_version INTEGER,
+    fit_fetched_at TEXT
+);
 """
 
 
@@ -530,6 +540,67 @@ def insert_service_event(
             (max_rows - 1,),
         )
     return int(cursor.lastrowid)
+
+
+def upsert_activity_detail(
+    conn: sqlite3.Connection,
+    activity_id: str,
+    detail_payload: Mapping[str, Any],
+    fetched_at: str,
+) -> None:
+    """Persist get_activity JSON payload without clobbering any cached FIT fields."""
+    detail_json = json.dumps(dict(detail_payload), ensure_ascii=False, separators=(",", ":"))
+    conn.execute(
+        """
+        INSERT INTO activity_details (activity_id, detail_json, detail_fetched_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(activity_id) DO UPDATE SET
+            detail_json = excluded.detail_json,
+            detail_fetched_at = excluded.detail_fetched_at
+        """,
+        (str(activity_id), detail_json, fetched_at),
+    )
+
+
+def get_activity_detail(conn: sqlite3.Connection, activity_id: str) -> dict[str, Any] | None:
+    """Load cached activity_details row for a single activity_id."""
+    row = conn.execute(
+        """
+        SELECT activity_id, detail_json, detail_fetched_at,
+               fit_summary_json, fit_status, fit_parser_version, fit_fetched_at
+        FROM activity_details
+        WHERE activity_id = ?
+        """,
+        (str(activity_id),),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def load_activity_details_map(
+    conn: sqlite3.Connection,
+    activity_ids: Sequence[str],
+) -> dict[str, dict[str, Any]]:
+    """Batch-load cached activity_details rows keyed by activity_id."""
+    clean_ids = sorted({str(aid) for aid in activity_ids if aid is not None and str(aid).strip()})
+    if not clean_ids:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    chunk_size = 400
+    for i in range(0, len(clean_ids), chunk_size):
+        chunk = clean_ids[i : i + chunk_size]
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT activity_id, detail_json, detail_fetched_at,
+                   fit_summary_json, fit_status, fit_parser_version, fit_fetched_at
+            FROM activity_details
+            WHERE activity_id IN ({placeholders})
+            """,
+            chunk,
+        ).fetchall()
+        for row in rows:
+            out[str(row["activity_id"])] = dict(row)
+    return out
 
 
 def list_service_events(

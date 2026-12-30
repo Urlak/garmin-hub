@@ -263,12 +263,12 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertIn("fitnessAgeCards", index_resp.text)
                 self.assertIn("insightSection", index_resp.text)
                 self.assertIn("Insights", index_resp.text)
-                self.assertIn("app.js?v=49", index_resp.text)
+                self.assertIn("app.js?v=50", index_resp.text)
                 self.assertIn("app-footer", index_resp.text)
                 self.assertIn("buildLabel", index_resp.text)
                 self.assertIn("hiddenVitalsSummary", index_resp.text)
                 self.assertIn("signalStaleDateLabel", index_resp.text)
-                self.assertIn("app.css?v=43", index_resp.text)
+                self.assertIn("app.css?v=44", index_resp.text)
                 self.assertIn("range-select", index_resp.text)
                 self.assertIn("activityMoreOptions", index_resp.text)
                 self.assertIn("source-tag", index_resp.text)
@@ -939,6 +939,84 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertEqual(rbody["stats"]["meta"]["stats_version"], YEAR_REVIEW_STATS_VERSION)
                 self.assertIn("heatmap", rbody["stats"])
                 self.assertTrue(rbody["stale_ai"])
+
+    def test_activity_details_endpoint_deltas_and_404(self) -> None:
+        from garmin_hub.db import upsert_activity, upsert_activity_detail
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            _seed_db(data_dir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "run-prev",
+                        "start_time_utc": "2026-12-10 08:00:00",
+                        "start_time_local": "2026-12-10 08:00:00",
+                        "date_iso": "2026-12-10",
+                        "activity_type": "running",
+                        "duration_s": 1200.0,
+                        "distance_m": 3000.0,
+                        "raw_json": "{}",
+                    },
+                    "2026-12-10T09:00:00Z",
+                )
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "run-cur",
+                        "start_time_utc": "2026-12-20 08:00:00",
+                        "start_time_local": "2026-12-20 08:00:00",
+                        "date_iso": "2026-12-20",
+                        "activity_type": "running",
+                        "duration_s": 1200.0,
+                        "distance_m": 3100.0,
+                        "raw_json": "{}",
+                    },
+                    "2026-12-20T09:00:00Z",
+                )
+                upsert_activity_detail(
+                    conn,
+                    "run-prev",
+                    {"summaryDTO": {"recoveryHeartRate": 25, "groundContactTime": 256.0}},
+                    "2026-12-20T10:00:00Z",
+                )
+                upsert_activity_detail(
+                    conn,
+                    "run-cur",
+                    {
+                        "userProfileId": 123456,
+                        "locationName": "PRIVATE PLACE",
+                        "summaryDTO": {"recoveryHeartRate": 31, "groundContactTime": 248.0, "averagePower": 260},
+                        "splitSummaries": [{"splitType": "RWD_RUN", "distance": 3100.0, "averageHR": 152, "averageMovingSpeed": 2.58}],
+                    },
+                    "2026-12-20T10:00:00Z",
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            app = create_app(_make_settings(data_dir, mcp_api_key=""))
+            with TestClient(app) as client:
+                missing = client.get("/api/activities/does-not-exist/details")
+                self.assertEqual(missing.status_code, 404)
+
+                acts = client.get("/api/activities?days=30").json()
+                cur_in_list = next(a for a in acts["activities"] if a["activity_id"] == "run-cur")
+                self.assertTrue(cur_in_list["has_detail"])
+                self.assertFalse(cur_in_list["has_fit"])
+                self.assertEqual(cur_in_list["detail_summary"]["watch_hrr_2m_bpm"], 31)
+
+                det = client.get("/api/activities/run-cur/details")
+                self.assertEqual(det.status_code, 200)
+                body = det.json()
+                self.assertTrue(body["has_detail"])
+                self.assertEqual(body["deltas"]["gct_ms"]["delta"], -8.0)
+                self.assertEqual(body["deltas"]["watch_hrr_2m_bpm"]["delta"], 6.0)
+                self.assertEqual(len(body["detail"]["splits"]), 1)
+                self.assertNotIn("PRIVATE PLACE", det.text)
+                self.assertNotIn("123456", det.text)
 
 
 if __name__ == "__main__":

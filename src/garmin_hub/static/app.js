@@ -1,6 +1,5 @@
 /* Alpine.js state + Chart.js renderer for garmin-hub (100% local, zero external CDNs). */
 
-const UI_BUILD_VERSION = 'v48';
 const _charts = { mobile: null, desktop: null, hrrTrend: null, yearTrajectory: null, yearSports: null };
 
 const referenceOverlayPlugin = {
@@ -310,6 +309,8 @@ function garminHub() {
   return {
     loading: true,
     activitiesLoading: false,
+    activityDetailsCache: {},
+    activityDetailsLoading: {},
     loadError: '',
     trendsError: '',
     syncing: false,
@@ -1925,19 +1926,22 @@ function garminHub() {
     },
 
     fmtHrrCompactParts(hrr) {
-      if (!hrr || hrr.cooldown_detected) return { primary: '', secondary: [] };
+      if (!hrr || hrr.cooldown_detected) return { primary: '', secondary: [], sourceLabel: '' };
+      const hasWatch2 = hrr.watch_hrr_2m_bpm !== null && hrr.watch_hrr_2m_bpm !== undefined;
       const has5 = hrr.hrr_5m_bpm !== null && hrr.hrr_5m_bpm !== undefined;
       const has2 = hrr.hrr_2m_bpm !== null && hrr.hrr_2m_bpm !== undefined;
-      const primary = has5
-        ? `5m drop: ${hrr.hrr_5m_bpm} bpm`
-        : (has2 ? `2m drop: ${hrr.hrr_2m_bpm} bpm` : '');
+      const primary = hasWatch2
+        ? `Watch 2m drop: ${hrr.watch_hrr_2m_bpm} bpm`
+        : (has5 ? `5m drop: ${hrr.hrr_5m_bpm} bpm` : (has2 ? `2m drop: ${hrr.hrr_2m_bpm} bpm` : ''));
+      const sourceLabel = hasWatch2 ? 'Watch sensor' : '2m HR samples';
       const secondary = [];
-      if (has5 && has2) secondary.push(`2m: ${hrr.hrr_2m_bpm} bpm`);
+      if (hasWatch2 && has5) secondary.push(`5m: ${hrr.hrr_5m_bpm} bpm`);
+      else if (!hasWatch2 && has5 && has2) secondary.push(`2m: ${hrr.hrr_2m_bpm} bpm`);
       const thr = hrr.calm_threshold_bpm ? Math.round(Number(hrr.calm_threshold_bpm)) : 100;
       const calm = this.fmtHrrCalm(hrr);
       if (calm && calm !== '—') secondary.push(`Calm (<${thr}): ${calm}`);
       if (hrr.hr_end !== null && hrr.hr_end !== undefined) secondary.push(`End HR: ${hrr.hr_end} bpm`);
-      return { primary, secondary };
+      return { primary, secondary, sourceLabel };
     },
 
     sportPersonalBests() {
@@ -1980,8 +1984,16 @@ function garminHub() {
       }
     },
 
+    _detectUiVersion() {
+      const el = document.querySelector('script[src*="/static/app.js?v="]');
+      const src = el ? (el.getAttribute('src') || '') : '';
+      const match = src.match(/[?&]v=([^&#]+)/);
+      return match && match[1] ? `v${match[1]}` : 'dev';
+    },
+
     buildLabel() {
-      return this.buildSha ? `Build ${UI_BUILD_VERSION} · ${this.buildSha}` : `Build ${UI_BUILD_VERSION}`;
+      const ver = this._detectUiVersion();
+      return this.buildSha ? `Build ${ver} · ${this.buildSha}` : `Build ${ver}`;
     },
 
     async setActivityRange(nextRange) {
@@ -2033,7 +2045,122 @@ function garminHub() {
     },
 
     toggleActivity(id) {
-      this.expandedActivityId = this.expandedActivityId === id ? null : id;
+      const next = this.expandedActivityId === id ? null : id;
+      this.expandedActivityId = next;
+      if (next !== null) {
+        const act = this.activities.find((item) => item.activity_id === next);
+        if (act && act.has_detail) {
+          this.loadActivityDetails(next);
+        }
+      }
+    },
+
+    async loadActivityDetails(activityId) {
+      const key = String(activityId);
+      if (this.activityDetailsCache[key] || this.activityDetailsLoading[key]) return;
+      this.activityDetailsLoading = { ...this.activityDetailsLoading, [key]: true };
+      try {
+        const resp = await fetch(`/api/activities/${encodeURIComponent(key)}/details`, { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        this.activityDetailsCache = { ...this.activityDetailsCache, [key]: data };
+      } catch (_err) {
+        // Non-fatal lazy details fetch error
+      } finally {
+        const nextLoading = { ...this.activityDetailsLoading };
+        delete nextLoading[key];
+        this.activityDetailsLoading = nextLoading;
+      }
+    },
+
+    _fmtDeltaTag(deltas, key, unit, lowerIsBetter = false) {
+      const d = deltas && deltas[key];
+      if (!d || d.delta === null || d.delta === undefined || !Number.isFinite(Number(d.delta))) return '';
+      const val = Number(d.delta);
+      if (Math.abs(val) < 0.1) return `same vs ${d.sessions}d`;
+      const sign = val > 0 ? '+' : '−';
+      const rounded = Math.abs(val) >= 10 ? Math.round(Math.abs(val)) : Math.abs(val).toFixed(1);
+      const hint = lowerIsBetter ? (val < 0 ? ' (better)' : '') : (val > 0 ? '' : '');
+      return `${sign}${rounded} ${unit} vs avg${hint}`;
+    },
+
+    activityAdvancedMetrics(a) {
+      if (!a) return [];
+      const key = String(a.activity_id);
+      const cached = this.activityDetailsCache[key];
+      const ds = (cached && cached.detail) || a.detail_summary;
+      if (!ds) return [];
+      const deltas = (cached && cached.deltas) || {};
+      const items = [];
+      const push = (mKey, label, value, sub = '') => {
+        if (value !== null && value !== undefined && value !== '') {
+          items.push({ key: mKey, label, value, sub });
+        }
+      };
+      if (ds.gct_ms !== undefined && ds.gct_ms !== null) {
+        const d = this._fmtDeltaTag(deltas, 'gct_ms', 'ms', true);
+        push('gct', 'Ground contact', `${ds.gct_ms} ms`, ['good <250 ms', d].filter(Boolean).join(' · '));
+      }
+      if (ds.vertical_ratio_pct !== undefined && ds.vertical_ratio_pct !== null) {
+        const d = this._fmtDeltaTag(deltas, 'vertical_ratio_pct', '%', true);
+        push('vratio', 'Vertical ratio', `${ds.vertical_ratio_pct}%`, ['efficient <8.5%', d].filter(Boolean).join(' · '));
+      }
+      if (ds.vertical_osc_cm !== undefined && ds.vertical_osc_cm !== null) {
+        const d = this._fmtDeltaTag(deltas, 'vertical_osc_cm', 'cm', true);
+        push('vosc', 'Vertical bounce', `${ds.vertical_osc_cm} cm`, ['typical 6–10 cm', d].filter(Boolean).join(' · '));
+      }
+      if (ds.avg_power_w !== undefined && ds.avg_power_w !== null) {
+        const np = ds.norm_power_w ? `NP ${ds.norm_power_w} W` : '';
+        const d = this._fmtDeltaTag(deltas, 'avg_power_w', 'W', false);
+        push('power', 'Running power', `${ds.avg_power_w} W`, [np, d].filter(Boolean).join(' · '));
+      }
+      if (ds.stamina_start_pct !== undefined && ds.stamina_end_pct !== undefined) {
+        const minTag = ds.stamina_min_pct !== undefined && ds.stamina_min_pct !== ds.stamina_end_pct
+          ? `min ${ds.stamina_min_pct}%`
+          : '';
+        push('stamina', 'Stamina', `${ds.stamina_start_pct}% → ${ds.stamina_end_pct}%`, minTag);
+      }
+      if (ds.workout_feel_label || ds.workout_rpe) {
+        const parts = [];
+        if (ds.workout_feel_label) parts.push(ds.workout_feel_label);
+        if (ds.workout_rpe) parts.push(`RPE ${ds.workout_rpe}/10`);
+        push('rpe_feel', 'Feel / RPE', parts.join(' · '));
+      }
+      if (ds.avg_temp_c !== undefined && ds.avg_temp_c !== null) {
+        push('temp', 'Avg temp', `${ds.avg_temp_c}°C`);
+      }
+      if (ds.min_hr !== undefined && ds.min_hr !== null && !ds.gct_ms) {
+        push('min_hr', 'Min HR', `${ds.min_hr} bpm`);
+      }
+      return items;
+    },
+
+    activitySplits(a) {
+      if (!a) return [];
+      const cached = this.activityDetailsCache[String(a.activity_id)];
+      const splits = cached && cached.detail && Array.isArray(cached.detail.splits) ? cached.detail.splits : [];
+      return splits.map((sp, idx) => {
+        const rawType = String(sp.split_type || `Split ${idx + 1}`);
+        const type = rawType.replace(/^RWD_/, '').replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+        const dist = sp.distance_m > 0 ? this.fmtDistance(sp.distance_m) : '—';
+        let speedText = '—';
+        if (sp.avg_speed_kmh > 0) {
+          if (this.isRunning(a)) {
+            const secPerKm = Math.round(3600 / sp.avg_speed_kmh);
+            speedText = `${Math.floor(secPerKm / 60)}:${String(secPerKm % 60).padStart(2, '0')} /km`;
+          } else {
+            speedText = `${Number(sp.avg_speed_kmh).toFixed(1)} km/h`;
+          }
+        }
+        return {
+          key: `${a.activity_id}-sp-${idx}`,
+          type: sp.count > 1 ? `${type} (×${sp.count})` : type,
+          dist,
+          speed: speedText,
+          hr: sp.avg_hr ? `${sp.avg_hr} bpm` : '—',
+          power: sp.avg_power_w ? `${sp.avg_power_w} W` : '',
+        };
+      });
     },
 
     isRunning(a) {

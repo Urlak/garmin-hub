@@ -5,23 +5,28 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from garmin_personal_api.errors import HttpError
 
-from garmin_hub.analytics import compute_nocturnal_hr_metrics
+from garmin_hub.analytics import compute_nocturnal_hr_metrics, is_training_activity
 from garmin_hub.db import (
     USER_TZ_OFFSET_KEY,
     get_user_tz_offset_minutes,
     set_sync_state,
     upsert_activity,
+    upsert_activity_detail,
     upsert_daily_metric,
     upsert_raw_snapshot,
     upsert_vo2_max,
     user_today,
 )
+
+MAX_ACTIVITY_DETAIL_FETCHES_PER_RUN = 10
+ACTIVITY_DETAIL_LOOKBACK_DAYS = 90
 
 
 @dataclass
@@ -31,6 +36,7 @@ class SyncStats:
     daily_rows: int = 0
     vo2_rows: int = 0
     activity_rows: int = 0
+    detail_rows: int = 0
     raw_rows: int = 0
     warnings: list[str] = field(default_factory=list)
 
@@ -683,6 +689,61 @@ def reparse_all_from_raw(conn: sqlite3.Connection) -> dict[str, int]:
     return counts
 
 
+def sync_missing_activity_details(
+    conn: sqlite3.Connection,
+    client: Any,
+    *,
+    today: dt.date,
+    fetched_at: str,
+    max_fetches: int = MAX_ACTIVITY_DETAIL_FETCHES_PER_RUN,
+    lookback_days: int = ACTIVITY_DETAIL_LOOKBACK_DAYS,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    pace_s: float = 0.35,
+) -> tuple[int, list[str]]:
+    """Drip-feed get_activity details for recent training workouts missing cached detail_json."""
+    get_activity_fn = getattr(client, "get_activity", None)
+    if not callable(get_activity_fn) or max_fetches <= 0:
+        return 0, []
+
+    since_iso = (today - dt.timedelta(days=max(lookback_days, 1) - 1)).isoformat()
+    rows = conn.execute(
+        """
+        SELECT a.activity_id, a.date_iso, a.activity_type, a.training_load,
+               a.elevation_gain_m, a.max_hr
+        FROM activities a
+        LEFT JOIN activity_details d ON d.activity_id = a.activity_id
+        WHERE a.date_iso >= ? AND d.detail_json IS NULL
+        ORDER BY COALESCE(a.start_time_utc, a.start_time_local, a.date_iso) DESC
+        """,
+        (since_iso,),
+    ).fetchall()
+
+    candidates = [str(r["activity_id"]) for r in rows if is_training_activity(dict(r))][:max_fetches]
+    if not candidates:
+        return 0, []
+
+    fetched = 0
+    warnings: list[str] = []
+    for idx, aid in enumerate(candidates):
+        if idx > 0 and pace_s > 0:
+            sleep_fn(pace_s)
+        try:
+            payload = get_activity_fn(aid)
+        except HttpError as exc:
+            if exc.status_code == 429:
+                warnings.append("activity_details: stopped early on HTTP 429")
+                break
+            warnings.append(f"activity_details({aid}): HTTP {exc.status_code}")
+            continue
+        except Exception as exc:
+            warnings.append(f"activity_details({aid}): {type(exc).__name__}")
+            continue
+        if isinstance(payload, Mapping):
+            upsert_activity_detail(conn, aid, payload, fetched_at)
+            fetched += 1
+    return fetched, warnings
+
+
 def sync_window(
     conn: sqlite3.Connection,
     client: Any,
@@ -690,6 +751,8 @@ def sync_window(
     end_date: dt.date,
     *,
     vo2_lookback_days: int = 30,
+    max_detail_fetches: int = MAX_ACTIVITY_DETAIL_FETCHES_PER_RUN,
+    detail_pace_s: float = 0.35,
     now: dt.datetime | None = None,
 ) -> SyncStats:
     """Sync a closed [start_date, end_date] date window into SQLite."""
@@ -1033,6 +1096,17 @@ def sync_window(
                 fetched_at,
             )
             stats.activity_rows += 1
+
+        detail_rows, detail_warnings = sync_missing_activity_details(
+            conn,
+            client,
+            today=end_date,
+            fetched_at=fetched_at,
+            max_fetches=max_detail_fetches,
+            pace_s=detail_pace_s,
+        )
+        stats.detail_rows = detail_rows
+        stats.warnings.extend(detail_warnings)
 
         stats.daily_rows = len(daily_touched)
         stats.vo2_rows = len(vo2_touched)

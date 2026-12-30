@@ -15,6 +15,6 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev && date -u +%m%d-%H%M > /app/.build_time
 
 CMD ["garmin-hub", "serve", "--host", "0.0.0.0", "--port", "8080"]

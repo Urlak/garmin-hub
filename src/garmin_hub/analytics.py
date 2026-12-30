@@ -925,11 +925,207 @@ def _classify_activity(
     return training_effect_label
 
 
+def _hrr_rating_from_2m(bpm: int | float | None) -> str | None:
+    if bpm is None:
+        return None
+    if bpm >= 35:
+        return "Excellent"
+    if bpm >= 25:
+        return "Good"
+    if bpm >= 15:
+        return "Fair"
+    return "Slow"
+
+
+def _feel_label_from_garmin(raw_feel: Any) -> str | None:
+    val = _as_float(raw_feel)
+    if val is None:
+        return None
+    if val <= 12:
+        return "Very weak"
+    if val <= 37:
+        return "Weak"
+    if val <= 62:
+        return "Normal"
+    if val <= 87:
+        return "Strong"
+    return "Very strong"
+
+
+def parse_activity_detail(
+    detail_raw: str | Mapping[str, Any] | None,
+    *,
+    include_splits: bool = False,
+) -> dict[str, Any] | None:
+    """Extract compact non-PII, non-GPS metrics (and optional splitSummaries) from get_activity JSON."""
+    if not detail_raw:
+        return None
+    if isinstance(detail_raw, str):
+        try:
+            parsed = json.loads(detail_raw)
+        except (TypeError, json.JSONDecodeError):
+            return None
+    elif isinstance(detail_raw, Mapping):
+        parsed = detail_raw
+    else:
+        return None
+    if not isinstance(parsed, Mapping):
+        return None
+
+    summary = parsed.get("summaryDTO")
+    if not isinstance(summary, Mapping):
+        summary = {}
+
+    out: dict[str, Any] = {}
+
+    def _put(key: str, val: Any) -> None:
+        if val is not None:
+            out[key] = val
+
+    watch_hrr = _as_float(summary.get("recoveryHeartRate"))
+    if watch_hrr is not None and watch_hrr > 0:
+        _put("watch_hrr_2m_bpm", int(round(watch_hrr)))
+
+    min_hr = _as_float(summary.get("minHR"))
+    if min_hr is not None and min_hr > 0:
+        _put("min_hr", int(round(min_hr)))
+
+    avg_temp = _as_float(summary.get("averageTemperature"))
+    if avg_temp is not None:
+        _put("avg_temp_c", round(avg_temp, 1))
+
+    avg_mov_spd = _as_float(summary.get("averageMovingSpeed"))
+    if avg_mov_spd is not None and avg_mov_spd > 0:
+        _put("avg_moving_speed_kmh", round(avg_mov_spd * 3.6, 1))
+
+    avg_pow = _as_float(summary.get("averagePower"))
+    if avg_pow is not None and avg_pow > 0:
+        _put("avg_power_w", int(round(avg_pow)))
+
+    norm_pow = _as_float(summary.get("normalizedPower"))
+    if norm_pow is not None and norm_pow > 0:
+        _put("norm_power_w", int(round(norm_pow)))
+
+    gct = _as_float(summary.get("groundContactTime"))
+    if gct is not None and gct > 0:
+        _put("gct_ms", round(gct, 1))
+
+    v_osc = _as_float(summary.get("verticalOscillation"))
+    if v_osc is not None and v_osc > 0:
+        _put("vertical_osc_cm", round(v_osc / 10.0, 1) if v_osc > 25.0 else round(v_osc, 1))
+
+    v_ratio = _as_float(summary.get("verticalRatio"))
+    if v_ratio is not None and v_ratio > 0:
+        _put("vertical_ratio_pct", round(v_ratio, 1))
+
+    max_cad = _as_float(summary.get("maxRunCadence"))
+    if max_cad is not None and max_cad > 0:
+        _put("max_cadence_spm", int(round(max_cad)))
+
+    st_start = _as_float(summary.get("beginPotentialStamina"))
+    if st_start is not None and 0.0 <= st_start <= 100.0:
+        _put("stamina_start_pct", int(round(st_start)))
+
+    st_end = _as_float(summary.get("endPotentialStamina"))
+    if st_end is not None and 0.0 <= st_end <= 100.0:
+        _put("stamina_end_pct", int(round(st_end)))
+
+    st_min = _as_float(summary.get("minAvailableStamina"))
+    if st_min is not None and 0.0 <= st_min <= 100.0:
+        _put("stamina_min_pct", int(round(st_min)))
+
+    rpe_raw = _as_float(summary.get("directWorkoutRpe"))
+    if rpe_raw is not None and rpe_raw > 0:
+        _put("workout_rpe", int(round(rpe_raw / 10.0)) if rpe_raw > 10.0 else int(round(rpe_raw)))
+
+    _put("workout_feel_label", _feel_label_from_garmin(summary.get("directWorkoutFeel")))
+
+    if include_splits:
+        raw_splits = parsed.get("splitSummaries")
+        if isinstance(raw_splits, list):
+            splits: list[dict[str, Any]] = []
+            for sp in raw_splits:
+                if not isinstance(sp, Mapping):
+                    continue
+                item: dict[str, Any] = {}
+                sp_type = sp.get("splitType")
+                if isinstance(sp_type, str) and sp_type.strip():
+                    item["split_type"] = sp_type.strip()
+                no_splits = _as_float(sp.get("noOfSplits"))
+                if no_splits is not None and no_splits > 0:
+                    item["count"] = int(round(no_splits))
+                dur = _as_float(sp.get("duration"))
+                if dur is not None and dur > 0:
+                    item["duration_s"] = round(dur, 1)
+                dist = _as_float(sp.get("distance"))
+                if dist is not None and dist >= 0:
+                    item["distance_m"] = round(dist, 1)
+                avg_hr = _as_float(sp.get("averageHR"))
+                if avg_hr is not None and avg_hr > 0:
+                    item["avg_hr"] = int(round(avg_hr))
+                max_hr = _as_float(sp.get("maxHR"))
+                if max_hr is not None and max_hr > 0:
+                    item["max_hr"] = int(round(max_hr))
+                spd = _as_float(sp.get("averageMovingSpeed")) or _as_float(sp.get("averageSpeed"))
+                if spd is not None and spd > 0:
+                    item["avg_speed_kmh"] = round(spd * 3.6, 1)
+                gap_spd = _as_float(sp.get("avgGradeAdjustedSpeed"))
+                if gap_spd is not None and gap_spd > 0:
+                    item["gap_speed_kmh"] = round(gap_spd * 3.6, 1)
+                pow_w = _as_float(sp.get("averagePower"))
+                if pow_w is not None and pow_w > 0:
+                    item["avg_power_w"] = int(round(pow_w))
+                cad = _as_float(sp.get("averageRunCadence"))
+                if cad is not None and cad > 0:
+                    item["cadence_spm"] = int(round(cad))
+                stride = _as_float(sp.get("strideLength"))
+                if stride is not None and stride > 0:
+                    item["stride_cm"] = round(stride * 100.0, 1) if stride < 5.0 else round(stride, 1)
+                eg = _as_float(sp.get("elevationGain"))
+                if eg is not None and eg > 0:
+                    item["elevation_gain_m"] = round(eg, 1)
+                el = _as_float(sp.get("elevationLoss"))
+                if el is not None and el > 0:
+                    item["elevation_loss_m"] = round(el, 1)
+                if item:
+                    splits.append(item)
+            if splits:
+                out["splits"] = splits
+
+    return out if out else None
+
+
+def compute_activity_detail_deltas(
+    target_summary: Mapping[str, Any] | None,
+    prior_summaries: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Compute deltas for key detail metrics vs up to 5 prior same-sport sessions."""
+    if not target_summary or not prior_summaries:
+        return {}
+    recent = list(prior_summaries[:5])
+    deltas: dict[str, dict[str, Any]] = {}
+    for key in ("watch_hrr_2m_bpm", "gct_ms", "vertical_ratio_pct", "vertical_osc_cm", "avg_power_w"):
+        cur = _as_float(target_summary.get(key))
+        if cur is None:
+            continue
+        vals = [v for s in recent if isinstance(s, Mapping) and (v := _as_float(s.get(key))) is not None]
+        if not vals:
+            continue
+        prev_avg = round(sum(vals) / len(vals), 1)
+        deltas[key] = {
+            "prev_avg": prev_avg,
+            "delta": round(cur - prev_avg, 1),
+            "sessions": len(vals),
+        }
+    return deltas
+
+
 def enrich_activity(
     row: Mapping[str, Any],
     *,
     hr_zone_bounds: Mapping[int, Mapping[str, int]] | None = None,
     hrr: dict[str, Any] | None = None,
+    detail_row: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Derive human-readable activity analytics purely locally from raw_json (omits raw_json & GPS)."""
     base = {k: v for k, v in row.items() if k != "raw_json"}
@@ -1080,6 +1276,36 @@ def enrich_activity(
         training_effect_label=training_effect_label,
     )
 
+    has_detail = bool(detail_row and detail_row.get("detail_json"))
+    has_fit = bool(detail_row and detail_row.get("fit_summary_json"))
+    fit_status = str(detail_row["fit_status"]) if (detail_row and detail_row.get("fit_status")) else None
+    detail_summary = parse_activity_detail(detail_row.get("detail_json"), include_splits=False) if has_detail else None
+
+    effective_hrr: dict[str, Any] | None = dict(hrr) if isinstance(hrr, Mapping) else None
+    watch_hrr = detail_summary.get("watch_hrr_2m_bpm") if detail_summary else None
+    if watch_hrr is not None:
+        is_str = kind == "strength_training"
+        watch_rating = _hrr_rating_from_2m(watch_hrr)
+        if effective_hrr is not None:
+            effective_hrr["watch_hrr_2m_bpm"] = watch_hrr
+            effective_hrr["source"] = "watch_2m"
+            if not effective_hrr.get("cooldown_detected") and not is_str:
+                effective_hrr["rating"] = watch_rating
+        elif is_training_activity(base):
+            effective_hrr = {
+                "watch_hrr_2m_bpm": watch_hrr,
+                "hrr_2m_bpm": watch_hrr,
+                "hrr_5m_bpm": None,
+                "hr_end": None,
+                "rating": None if is_str else watch_rating,
+                "cooldown_detected": False,
+                "is_strength": is_str,
+                "calm_min": None,
+                "calm_status": "incomplete",
+                "source": "watch_2m",
+                "is_estimated": False,
+            }
+
     return {
         **base,
         "moving_duration_s": round(moving_duration_s, 1) if moving_duration_s is not None else None,
@@ -1105,7 +1331,11 @@ def enrich_activity(
         "gap_distance_m": gap_distance_m,
         "vam_m_per_h": vam_m_per_h,
         "watch_strength_summary": watch_strength_summary,
-        "hrr": hrr,
+        "hrr": effective_hrr,
+        "has_detail": has_detail,
+        "has_fit": has_fit,
+        "fit_status": fit_status,
+        "detail_summary": detail_summary,
     }
 
 

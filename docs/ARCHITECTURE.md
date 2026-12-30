@@ -15,7 +15,7 @@ flowchart LR
     end
 
     subgraph storage["Local Storage (./data)"]
-        db[("garmin.sqlite\n8 WAL tables")]
+        db[("garmin.sqlite\n9 WAL tables")]
         snap["garmin.json\nAtomic schema v1"]
     end
 
@@ -60,7 +60,7 @@ flowchart LR
 | `probe.py` | Offline SDK introspection (`list_sdk_capabilities`) and PII-free live shape probe (`run_live_probe`) | Garmin API only in live mode; prints structure only |
 | `db.py` | SQLite WAL connection, idempotent DDL, `COALESCE` upserts, `sync_state`, atomic `backup_db()` | Local SQLite file (`./data/garmin.sqlite`) |
 | `garmin_client.py` | Single `GarminClientWrapper` around `garmin-connect-personal-api-python` (`401` force-refresh + `429/5xx` backoff) | Garmin Connect Personal API + token cache in `DATA_DIR` |
-| `collector.py` | `sync_window`, `sync_recent` (4d), chunked `backfill` (28d); handles nested `daily_summaries` and sparse `vo2_max` | Calls injected client, writes SQLite |
+| `collector.py` | `sync_window`, `sync_recent` (4d), chunked `backfill` (28d), and `sync_missing_activity_details` drip-feed (`get_activity`, max `10`/run, 90d lookback, stops cleanly on HTTP 429); handles nested `daily_summaries` and sparse `vo2_max` | Calls injected client, writes SQLite |
 | `analytics.py` | Pure deterministic baselines (`7d/28d/90d`), `Readiness (est.)`, `ACWR`, `PMC` (`CTL`/`ATL`/`TSB` + `Ramp Rate`, TRIMP fallback), `load_target` (daily effort budget + 7d hit rate), `energy_timeline` (chronological BB events), `sleep_schedule_7d` (consistency bars + suggested bedtime), `activity_prs` (per-sport PRs gated to `>= 2` sessions, excl. strength), activity enrichment (`Relative Effort`, `net_active_kcal`, `GAP`, `VAM`, estimated `watch_strength_summary`), `Health Signals` (6 signals incl. `hr_dip`), `Sleep Intelligence` (late-sync fallback + drivers + qualifiers), `Weight EMA/Goal/TDEE/ETA`, `Fitness Age levers`, `Cardio/Load Quality` (`bb_drivers_7d`), and nocturnal HR (`hr_dip_pct`, `hr_nadir_offset_pct`) | None (pure functions) |
 | `snapshot.py` | `build_snapshot()` (schema v1 + `insights`), `build_insights_bundle()`, and `write_snapshot_atomic()` (`tmp` + `os.replace`) | Reads SQLite, writes `./data/garmin.json` |
 | `year_review.py` | Deterministic annual Year in Review stats (`coverage`, `trajectory`, `heatmap`, `seasons`, `patterns`, `sports`), compact PII-free LLM digest, and AI narrative runner | Reads SQLite, calls `llm.call_llm()`, writes `year_reviews` + `llm_runs` |
@@ -77,6 +77,7 @@ flowchart LR
 - `daily_metrics(date_iso PK, ...)` — daily steps, calories (`active_kcal`, `resting_kcal`, `total_kcal`), `wear_hours` (clamped `0..24`), HR (`resting_hr`, `min_hr`, `max_hr`, `hr_dip_pct`, `hr_nadir_ts`, `hr_nadir_offset_pct`), Body Battery (`high`, `low`, `latest`, `charged`, `drained`, `bb_events_json`), `stress_avg`, sleep stages/score/timestamps/`sleep_need_factors_json`/`sleep_score_qualifiers_json`, HRV (`last_night`, `weekly_avg`, `status`, baseline corridor), `spo2_avg`/`spo2_min`, `respiration_avg`, `updated_at`. Merged via `COALESCE(excluded.col, existing.col)`.
 - `vo2_max_records(date_iso PK, ...)` — sparse `vo2_max_running`, `vo2_max_cycling`, `vo2_max_generic`, `fitness_age`, `achievable_fitness_age`, `source_endpoint`, `updated_at`. Merged via `COALESCE`.
 - `activities(activity_id PK, ...)` — workout metadata, training load, aerobic/anaerobic TE, `diff_body_battery`, `vo2_max`, and verbatim `raw_json`.
+- `activity_details(activity_id PK, detail_json, detail_fetched_at, fit_summary_json, fit_status, fit_parser_version, fit_fetched_at)` — cached `get_activity` summaries (no GPS/PII exposed) plus reserved FIT columns for on-demand Stage 2b breakdowns.
 - `llm_runs(id PK, ...)` — schema reserved for Phase 4 model benchmarking (`provider`, `model`, tokens, `cost_usd`, `latency_ms`, `summary_json`, `status`, `error_text`).
 - `sync_state(key PK, value, updated_at)` — tracks `last_attempt_at`, `last_sync_ok_at`, `last_error`, `weight_goal_kg`, `last_llm_brief_date` / `llm_briefs_today` / `last_llm_brief_at` (event-driven post-sync brief trigger: on sleep arrival or noon fallback, then after any workout finished ≥12m ago or any today's training activity missing a saved `workout_review`; no hard daily cap), and `user_tz_offset_minutes` (auto-derived from Garmin local/GMT timestamps so containers can run in UTC without manual `TZ` config).
 - `year_reviews(year PK, ...)` — persisted annual `stats_json` (`coverage_days`, `activity_count`, `computed_at`) plus optional `ai_review_json` and AI run metadata (`ai_coverage_days`, `ai_provider`, `ai_model`, `ai_language`, tokens, cost). Stats recalculation preserves existing AI reviews while exposing `stale_stats` / `stale_ai`.
@@ -97,11 +98,12 @@ flowchart LR
 - `GET /health` — liveness, `db_exists`, `snapshot_exists`, `stale`, `last_sync_ok_at`, `mcp_configured`.
 - `GET /garmin.json` — serves `data/garmin.json` (or builds on demand) with `Cache-Control: no-store`.
 - `GET /api/trends?days=30` — clamped `1..365`; returns enriched `daily` (`active_minutes`, `readiness_est`, `acwr`, `ctl`, `atl`, `tsb`, `weight_ema`, `total_kcal`, `wear_hours`, `hr_dip_pct`, `hr_nadir_offset_pct`, `floors_ascended`), `vo2_max`, `baselines`, `readiness`, `acwr`, `pmc`, `weight`, `insights`.
-- `GET /api/activities?days=90&activity_type=&limit=50` — recent workouts from SQLite + archive-wide conditional `prs` (`by_sport`, `pr_badges_by_activity`) + `workout_reviews` map (`activity_id → latest saved review`).
+- `GET /api/activities?days=90&activity_type=&limit=50` — recent workouts from SQLite + lightweight `detail_summary`/`has_detail`/`has_fit` + archive-wide conditional `prs` (`by_sport`, `pr_badges_by_activity`) + `workout_reviews` map (`activity_id → latest saved review`).
+- `GET /api/activities/{activity_id}/details` — lazy non-PII/non-GPS activity details (`splits`, Running Dynamics, Stamina, RPE/Feel, `watch_hrr_2m_bpm`) plus same-sport deltas vs up to 5 prior sessions (`404` if missing).
 - `GET /api/briefs?limit=14` — recent successful AI briefs from `llm_runs`.
 - `POST /api/brief[?activity_id=...]` — force-generate an LLM brief immediately (optionally targeting any past `activity_id` regardless of age; shares sync lock, 10s double-click cooldown, `503` if LLM disabled, `404` if activity missing, classified `502` on provider rate-limit/quota/auth errors).
 - `POST /mcp` — Streamable HTTP (`stateless_http=True`, `json_response=True`). Protected by `BearerAuthMiddleware`: returns `503` if `MCP_API_KEY` is unset (fail closed), `401` with `WWW-Authenticate: Bearer` on invalid/missing token. Mounted last at `/` to avoid `307` redirects.
-  - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`.
+  - Tools (all read-only, bounded): `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`, `garmin_get_year_review`.
 
 ## Deployment & Security Boundary
 - **Single process:** `garmin-hub serve` runs FastAPI plus a daemon sync thread (shares `/api/sync` lock). **Docker Compose:** one `web` container (`python:3.12-slim`, bound to `127.0.0.1:8080`) with `./data:/app/data`.

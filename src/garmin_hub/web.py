@@ -23,6 +23,7 @@ from garmin_hub import __version__
 from garmin_hub.analytics import (
     _normalize_pr_sport,
     compute_active_minutes,
+    compute_activity_detail_deltas,
     compute_activity_hrr,
     compute_activity_prs,
     compute_acwr,
@@ -40,15 +41,18 @@ from garmin_hub.analytics import (
     compute_weight_analytics,
     enrich_activity,
     is_training_activity,
+    parse_activity_detail,
 )
 from garmin_hub.config import Settings
 from garmin_hub.db import (
     connect_db,
     count_year_data,
+    get_activity_detail,
     get_sync_state,
     get_year_review,
     init_db,
     list_available_years,
+    load_activity_details_map,
     load_hr_meta_and_resting,
     load_hr_values_for_dates,
     next_date_iso,
@@ -188,7 +192,7 @@ def _format_brief_error_detail(exc: Exception) -> str:
 
 
 def _resolve_build_sha() -> str | None:
-    """Resolve short build SHA from GARMIN_HUB_BUILD_SHA env var or local git HEAD."""
+    """Resolve short build SHA from GARMIN_HUB_BUILD_SHA, local git HEAD, or Docker .build_time."""
     env_sha = os.environ.get("GARMIN_HUB_BUILD_SHA", "").strip()
     if env_sha:
         return env_sha[:12]
@@ -202,9 +206,19 @@ def _resolve_build_sha() -> str | None:
             check=False,
         )
         sha = res.stdout.strip()
-        return sha[:12] if (res.returncode == 0 and sha) else None
+        if res.returncode == 0 and sha:
+            return sha[:12]
     except Exception:
-        return None
+        pass
+    for stamp_path in (Path("/app/.build_time"), Path.cwd() / ".build_time"):
+        try:
+            if stamp_path.is_file():
+                stamp = stamp_path.read_text(encoding="utf-8").strip()
+                if stamp:
+                    return stamp[:16]
+        except Exception:
+            pass
+    return None
 
 
 def create_app(
@@ -582,6 +596,7 @@ def create_app(
             ).fetchall()
             hr_bounds = load_hr_zone_bounds(conn)
             workout_reviews = _load_workout_reviews_by_activity(conn)
+            details_map = load_activity_details_map(conn, [str(r["activity_id"]) for r in rows])
             hrr_by_activity_id = _attach_hrr_cached(conn, list(rows))
         finally:
             conn.close()
@@ -591,6 +606,7 @@ def create_app(
                 dict(r),
                 hr_zone_bounds=hr_bounds,
                 hrr=hrr_by_activity_id.get(str(r["activity_id"])),
+                detail_row=details_map.get(str(r["activity_id"])),
             )
             for r in rows
         ]
@@ -647,6 +663,67 @@ def create_app(
             "training_context_by_sport": training_context_by_sport,
             "workout_reviews": workout_reviews,
         }
+
+    @app.get("/api/activities/{activity_id}/details")
+    def get_activity_details(activity_id: str) -> Response:
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            act_row = conn.execute(
+                "SELECT activity_id, activity_type, date_iso, start_time_utc, start_time_local FROM activities WHERE activity_id = ?",
+                (str(activity_id),),
+            ).fetchone()
+            if act_row is None:
+                return JSONResponse(status_code=404, content={"detail": "Activity not found"})
+            detail_row = get_activity_detail(conn, str(activity_id))
+            target_sport = _normalize_pr_sport(act_row["activity_type"])
+            target_date = str(act_row["date_iso"] or "")
+            target_ts = str(act_row["start_time_utc"] or act_row["start_time_local"] or target_date)
+            prior_rows = conn.execute(
+                """
+                SELECT a.activity_id, a.activity_type, a.date_iso, a.start_time_utc, a.start_time_local, d.detail_json
+                FROM activities a
+                JOIN activity_details d ON d.activity_id = a.activity_id
+                WHERE a.activity_id != ? AND d.detail_json IS NOT NULL AND a.date_iso <= ?
+                ORDER BY COALESCE(a.start_time_utc, a.start_time_local, a.date_iso) DESC
+                LIMIT 40
+                """,
+                (str(activity_id), target_date),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        detail = (
+            parse_activity_detail(detail_row["detail_json"], include_splits=True)
+            if (detail_row and detail_row.get("detail_json"))
+            else None
+        )
+        prior_summaries: list[dict[str, Any]] = []
+        for prow in prior_rows:
+            if _normalize_pr_sport(prow["activity_type"]) != target_sport:
+                continue
+            p_ts = str(prow["start_time_utc"] or prow["start_time_local"] or prow["date_iso"] or "")
+            if str(prow["date_iso"] or "") == target_date and p_ts >= target_ts:
+                continue
+            parsed = parse_activity_detail(prow["detail_json"], include_splits=False)
+            if parsed is not None:
+                prior_summaries.append(parsed)
+            if len(prior_summaries) >= 10:
+                break
+
+        deltas = compute_activity_detail_deltas(detail, prior_summaries)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "activity_id": str(activity_id),
+                "has_detail": bool(detail),
+                "has_fit": bool(detail_row and detail_row.get("fit_summary_json")),
+                "fit_status": detail_row.get("fit_status") if detail_row else None,
+                "detail_fetched_at": detail_row.get("detail_fetched_at") if detail_row else None,
+                "detail": detail,
+                "deltas": deltas,
+            },
+        )
 
     @app.get("/api/briefs")
     def get_briefs(limit: int = Query(default=14, ge=1, le=50)) -> dict[str, Any]:

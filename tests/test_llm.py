@@ -928,6 +928,47 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         sys_str, _ = build_prompts(ctx_str, language="en")
         self.assertIn("STRENGTH WORKOUT RULE", sys_str)
 
+    def test_llm_context_includes_activity_detail_metrics_and_suppresses_watch_hrr(self) -> None:
+        from garmin_hub.db import upsert_activity_detail
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                upsert_activity_detail(
+                    conn,
+                    "act-99",
+                    {
+                        "summaryDTO": {
+                            "recoveryHeartRate": 32,
+                            "groundContactTime": 247.0,
+                            "verticalRatio": 8.0,
+                            "verticalOscillation": 83.0,
+                            "averagePower": 268,
+                            "beginPotentialStamina": 100,
+                            "endPotentialStamina": 74,
+                            "directWorkoutRpe": 60,
+                            "directWorkoutFeel": 75,
+                        }
+                    },
+                    "2026-12-22T09:00:00Z",
+                )
+                conn.commit()
+                ctx = build_analysis_context(conn, window_days=14, today=today, target_activity_id="act-99")
+            finally:
+                conn.close()
+
+        lt = ctx["latest_training"]
+        self.assertEqual(lt["watch_hrr_2m_bpm"], 32)
+        self.assertEqual(lt["gct_ms"], 247.0)
+        self.assertEqual(lt["vertical_osc_cm"], 8.3)
+        self.assertEqual(lt["avg_power_w"], 268)
+        self.assertEqual(lt["stamina_drop_pct"], 26)
+        self.assertEqual(lt["workout_rpe"], 6)
+        self.assertEqual(lt["workout_feel"], "Strong")
+
+
     def test_build_analysis_context_targets_old_activity_and_errors_on_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             conn = connect_db(Path(tmpdir) / "garmin.sqlite")

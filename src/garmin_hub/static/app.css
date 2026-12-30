@@ -2678,6 +2678,66 @@ button.trend-strip-card:hover {
   margin-top: 2px;
 }
 
+.activity-review-refresh-btn {
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.activity-review-refresh-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--primary);
+}
+
+.activity-review-refresh-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.activity-advanced-box,
+.activity-splits-box {
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+  margin-top: 2px;
+}
+
+.activity-advanced-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+@media (min-width: 640px) {
+  .activity-advanced-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.activity-splits-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.activity-split-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+
+.activity-split-type {
+  font-weight: 600;
+  color: var(--text);
+  min-width: 110px;
+}
+
 .activity-review-btn {
   display: inline-flex;
   align-items: center;

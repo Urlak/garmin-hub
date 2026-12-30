@@ -869,6 +869,88 @@ class TestDbAndCollector(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_activity_details_upsert_drip_feed_cap_and_429_stop(self) -> None:
+        from garmin_hub.collector import sync_missing_activity_details
+        from garmin_hub.db import get_activity_detail, upsert_activity, upsert_activity_detail
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                # Preserve fit_* columns on detail upsert
+                conn.execute(
+                    """
+                    INSERT INTO activity_details (activity_id, fit_summary_json, fit_status, fit_parser_version, fit_fetched_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    ("a1", '{"pts":[]}', "ok", 1, "2026-12-20T00:00:00Z"),
+                )
+                upsert_activity_detail(conn, "a1", {"summaryDTO": {"minHR": 110}}, "2026-12-21T00:00:00Z")
+                row = get_activity_detail(conn, "a1")
+                assert row is not None
+                self.assertEqual(row["fit_status"], "ok")
+                self.assertEqual(row["fit_parser_version"], 1)
+                self.assertIn("minHR", row["detail_json"])
+
+                # Seed 3 training + 1 walk missing details
+                for aid, atype, day in (
+                    ("t1", "running", "2026-12-29"),
+                    ("t2", "strength_training", "2026-12-28"),
+                    ("t3", "floor_climbing", "2026-12-27"),
+                    ("w1", "walking", "2026-12-29"),
+                ):
+                    upsert_activity(
+                        conn,
+                        {
+                            "activity_id": aid,
+                            "start_time_utc": f"{day} 10:00:00",
+                            "start_time_local": f"{day} 10:00:00",
+                            "date_iso": day,
+                            "activity_type": atype,
+                            "duration_s": 1200.0,
+                            "raw_json": "{}",
+                        },
+                        "2026-12-29T12:00:00Z",
+                    )
+                conn.commit()
+
+                calls: list[str] = []
+
+                class _FakeDetailClient:
+                    def get_activity(self, aid: str) -> dict[str, Any]:
+                        calls.append(aid)
+                        return {"summaryDTO": {"recoveryHeartRate": 28}}
+
+                fetched, warns = sync_missing_activity_details(
+                    conn,
+                    _FakeDetailClient(),
+                    today=dt.date(2026, 12, 29),
+                    fetched_at="2026-12-29T13:00:00Z",
+                    max_fetches=2,
+                    pace_s=0.0,
+                )
+                self.assertEqual(fetched, 2)
+                self.assertEqual(warns, [])
+                self.assertEqual(calls, ["t1", "t2"])  # skips w1 walk, caps at 2
+
+                # HTTP 429 stops early cleanly without raising
+                class _RateLimitedClient:
+                    def get_activity(self, aid: str) -> dict[str, Any]:
+                        raise HttpError(status_code=429, method="GET", url=f"/activity/{aid}", response_text="rate limited")
+
+                fetched_429, warns_429 = sync_missing_activity_details(
+                    conn,
+                    _RateLimitedClient(),
+                    today=dt.date(2026, 12, 29),
+                    fetched_at="2026-12-29T14:00:00Z",
+                    max_fetches=5,
+                    pace_s=0.0,
+                )
+                self.assertEqual(fetched_429, 0)
+                self.assertTrue(any("429" in w for w in warns_429))
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

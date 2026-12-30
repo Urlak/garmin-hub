@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=43" />
+  <link rel="stylesheet" href="/static/app.css?v=44" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=49" defer></script>
+  <script src="/static/app.js?v=50" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -812,7 +812,7 @@
                         x-show="a.hrr && !a.hrr.cooldown_detected && !a.hrr.is_strength && a.hrr.rating"
                         x-text="a.hrr ? a.hrr.rating : ''"></span>
                 </div>
-                <span class="meta-label" style="font-size:11px;">2m HR samples</span>
+                <span class="meta-label" style="font-size:11px;" x-text="fmtHrrCompactParts(a.hrr).sourceLabel || '2m HR samples'"></span>
               </div>
               <div class="meta-label" x-show="a.hrr && a.hrr.cooldown_detected">Cooldown detected — post-workout HR drop skipped.</div>
               <div class="hrr-compact-stats tabular-nums" x-show="a.hrr && !a.hrr.cooldown_detected && fmtHrrCompactParts(a.hrr).primary">
@@ -822,13 +822,46 @@
                 </template>
               </div>
             </div>
+            <div class="activity-advanced-box" style="grid-column:1 / -1;" x-show="activityAdvancedMetrics(a).length > 0">
+              <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:6px;">Advanced metrics</div>
+              <div class="activity-advanced-grid tabular-nums">
+                <template x-for="am in activityAdvancedMetrics(a)" :key="a.activity_id + '-am-' + am.key">
+                  <div>
+                    <div class="meta-label" x-text="am.label"></div>
+                    <div class="stat-val" x-text="am.value"></div>
+                    <div class="meta-label" style="font-size:11px;" x-show="am.sub" x-text="am.sub"></div>
+                  </div>
+                </template>
+              </div>
+            </div>
+            <div class="activity-splits-box" style="grid-column:1 / -1;" x-show="activitySplits(a).length > 0">
+              <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:6px;">Splits</div>
+              <div class="activity-splits-table tabular-nums">
+                <template x-for="sp in activitySplits(a)" :key="sp.key">
+                  <div class="activity-split-row">
+                    <span class="activity-split-type" x-text="sp.type"></span>
+                    <span x-text="sp.dist"></span>
+                    <span x-text="sp.speed"></span>
+                    <span x-text="sp.hr"></span>
+                    <span class="meta-label" x-show="sp.power" x-text="sp.power"></span>
+                  </div>
+                </template>
+              </div>
+            </div>
             <div class="activity-review-section" style="grid-column:1 / -1;" x-show="activityWorkoutReview(a) || isTrainingActivity(a)">
               <template x-if="activityWorkoutReview(a)">
                 <div>
-                  <button type="button" class="activity-review-btn"
-                          :aria-expanded="openActivityReviewId === String(a.activity_id) ? 'true' : 'false'"
-                          @click.stop="toggleActivityReview(a.activity_id)"
-                          x-text="openActivityReviewId === String(a.activity_id) ? 'Hide AI review ▴' : 'AI review ▾'"></button>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="activity-review-btn"
+                            :aria-expanded="openActivityReviewId === String(a.activity_id) ? 'true' : 'false'"
+                            @click.stop="toggleActivityReview(a.activity_id)"
+                            x-text="openActivityReviewId === String(a.activity_id) ? 'Hide AI review ▴' : 'AI review ▾'"></button>
+                    <button type="button" class="activity-review-refresh-btn" :disabled="generatingBrief || syncing"
+                            @click.stop="triggerManualBrief(a.activity_id)"
+                            x-text="(generatingBrief && generatingActivityId === String(a.activity_id)) ? 'Refreshing…' : 'Refresh'"></button>
+                  </div>
+                  <div class="activity-review-error" x-show="briefErrorFor(a.activity_id)"
+                       x-text="briefErrorFor(a.activity_id)"></div>
                   <div class="workout-review-box" style="margin-top:8px;" x-show="openActivityReviewId === String(a.activity_id)">
                     <div class="workout-review-head" x-text="activityWorkoutReview(a) ? activityWorkoutReview(a).headline : ''"></div>
                     <p class="workout-review-text" x-show="activityWorkoutReview(a) && activityWorkoutReview(a).takeaway"
