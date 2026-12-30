@@ -1459,7 +1459,10 @@ def compute_health_signals(
     disruption = str(latest.get("breathing_disruption") or "").strip().upper()
     disruption_flag = disruption not in {"", "NONE", "MINIMAL", "UNKNOWN"}
     spo2_missing = spo2_min is None and spo2_avg is None and not disruption_flag
-    spo2_flag = bool((spo2_min is not None and spo2_min < 90.0) or disruption_flag)
+    spo2_low_avg = spo2_avg is not None and spo2_avg < 94.0
+    spo2_deep_dip = spo2_min is not None and spo2_min < 85.0
+    spo2_severe = bool(disruption_flag or spo2_low_avg or spo2_deep_dip)
+    spo2_flag = bool(spo2_severe or (spo2_min is not None and spo2_min < 90.0))
     spo2_status = "no_data" if spo2_missing else ("flagged" if spo2_flag else "ok")
     if spo2_avg is not None and spo2_min is not None:
         spo2_val = f"avg {int(round(spo2_avg))}% · min {int(round(spo2_min))}%"
@@ -1473,6 +1476,15 @@ def compute_health_signals(
         spo2_note = "No overnight reading"
     elif disruption_flag:
         spo2_note = f"Breathing disruption: {disruption.capitalize()}"
+    elif spo2_low_avg:
+        spo2_note = f"Low overnight average ({int(round(spo2_avg))}%) — worth monitoring"
+    elif spo2_deep_dip:
+        spo2_note = f"Deep dip to {int(round(spo2_min))}% — check sensor fit or sleep breathing"
+    elif spo2_flag and spo2_avg is not None and spo2_avg >= 95.0:
+        if spo2_dips_7d <= 1:
+            spo2_note = f"Avg {int(round(spo2_avg))}% is normal — brief dip <90% is usually a strap shift"
+        else:
+            spo2_note = f"Avg {int(round(spo2_avg))}% is normal; brief min <90% ({spo2_dips_7d}/{max(spo2_nights_7d, spo2_dips_7d)} nights) is usually strap fit or sleep position"
     elif spo2_flag:
         if spo2_dips_7d <= 1:
             spo2_note = "1st dip <90% in 7d — often a brief strap shift; watch if it repeats"
@@ -1485,6 +1497,7 @@ def compute_health_signals(
             "key": "spo2_breathing",
             "label": "SpO2 / Breathing",
             "status": spo2_status,
+            "severe": spo2_severe,
             "value": spo2_val,
             "baseline": ">= 90% min",
             "baseline_kind": "range",
@@ -1573,13 +1586,7 @@ def compute_health_signals(
     )
 
     has_severe_flag = any(
-        s["key"] == "spo2_breathing"
-        and s["status"] == "flagged"
-        and (
-            int(s.get("dips_7d") or 0) >= 2
-            or (s.get("numeric_value") is not None and float(s["numeric_value"]) < 80.0)
-            or str(s.get("note") or "").startswith("Breathing disruption:")
-        )
+        s.get("status") == "flagged" and bool(s.get("severe"))
         for s in signals
     )
     anomaly_count = sum(1 for s in signals if s["status"] == "flagged")

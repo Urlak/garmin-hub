@@ -205,7 +205,7 @@ const SIGNAL_HELP = {
   resting_hr: 'Lowest steady heart rate overnight. A rise of +3 bpm or more vs your 28-day norm often reflects fatigue, stress, late alcohol/meals, or coming down with something.',
   hrv: 'Heart rate variability measures nervous-system recovery overnight. Below your personal green corridor means your body is under extra strain.',
   respiration: 'Average breathing rate per minute during sleep. A jump of +1.5 breaths/min above normal can point to fatigue, dry air, congestion, or early illness.',
-  spo2_breathing: 'Lowest blood-oxygen reading overnight (Pulse Ox). Readings normally stay at or above 90%; occasional sensor dips happen, so watch if it repeats.',
+  spo2_breathing: 'Overnight blood oxygen (Pulse Ox). Average ≥ 95% is healthy; brief single-sample dips (85–89%) on a wrist sensor are commonly strap-shift artifacts. Sustained low average (<94%) or deep dips (<85%) are flagged as alerts.',
   sleep_stress: 'Physiological stress measured overnight (0–100). Below 25 is calm recovery; higher values mean your body stayed revved up from late meals, alcohol, illness, or stress.',
   hr_dip: 'How much your heart rate drops during sleep compared to daytime. A 10–20% drop is healthy; a shallow drop (<10%) often signals incomplete recovery, late meals, alcohol, or stress.',
 };
@@ -4494,17 +4494,18 @@ function garminHub() {
       if (sig.status !== 'flagged') return 'Normal';
       if (sig.key === 'hrv') return 'Below normal';
       if (sig.key === 'hr_dip') return 'Shallow drop';
-      if (sig.key === 'spo2_breathing') return 'Low dip';
+      if (sig.key === 'spo2_breathing') return this.isSevereSignal(sig) ? 'Low oxygen' : 'Brief dip';
       return 'Elevated';
     },
 
     isSevereSignal(sig) {
       if (!sig || sig.status !== 'flagged') return false;
       if (sig.key !== 'spo2_breathing') return false;
-      const isSevere = sig.numeric_value !== null && sig.numeric_value !== undefined && Number(sig.numeric_value) < 80;
-      const isRepeated = Number(sig.dips_7d || 0) >= 2;
+      if (typeof sig.severe === 'boolean') return sig.severe;
+      const isLowAvg = sig.avg_value !== null && sig.avg_value !== undefined && Number(sig.avg_value) < 94;
+      const isDeepDip = sig.numeric_value !== null && sig.numeric_value !== undefined && Number(sig.numeric_value) < 85;
       const isDisruption = typeof sig.note === 'string' && sig.note.startsWith('Breathing disruption:');
-      return isSevere || isRepeated || isDisruption;
+      return isLowAvg || isDeepDip || isDisruption;
     },
 
     signalBadgeStyle(sig) {

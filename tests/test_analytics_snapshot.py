@@ -454,18 +454,37 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         sf_signals = {s["key"]: s for s in hs_single["signals"]}
         sf_spo2 = sf_signals["spo2_breathing"]
         self.assertEqual(sf_spo2["value"], "avg 96% · min 86%")
-        self.assertIn("1st dip <90% in 7d", sf_spo2["note"])
+        self.assertFalse(sf_spo2["severe"])
+        self.assertIn("Avg 96% is normal", sf_spo2["note"])
         self.assertEqual(sf_signals["resting_hr"]["baseline_kind"], "avg")
         self.assertEqual(sf_signals["resting_hr"]["baseline"], "50 bpm")
 
-        # Repeated SpO2 dips (2+ nights) bubble status="alert" so tile/badge/card match red.
+        # Repeated brief SpO2 dips (85-89%) with healthy avg (>=95%) stay calm amber "watch".
         repeated_rows = [dict(r) for r in single_flag_rows]
         for r in repeated_rows:
             if r["date_iso"] == (today - dt.timedelta(days=1)).isoformat():
                 r["spo2_min"] = 87
         hs_repeat = compute_health_signals(repeated_rows, today=today)
-        self.assertEqual(hs_repeat["status"], "alert")
+        self.assertEqual(hs_repeat["status"], "watch")
         self.assertEqual(hs_repeat["label"], "1 flag · 5 normal")
+        rep_spo2 = {s["key"]: s for s in hs_repeat["signals"]}["spo2_breathing"]
+        self.assertFalse(rep_spo2["severe"])
+        self.assertIn("Avg 96% is normal", rep_spo2["note"])
+
+        # True severe SpO2 triggers (low avg <94%, deep dip <85%, or breathing disruption) escalate to alert.
+        for patch in (
+            {"spo2_avg": 93.0, "spo2_min": 88},
+            {"spo2_avg": 96.0, "spo2_min": 84},
+            {"spo2_avg": 96.0, "spo2_min": 91, "breathing_disruption": "MODERATE"},
+        ):
+            sev_rows = [dict(r) for r in single_flag_rows]
+            for r in sev_rows:
+                if r["date_iso"] == today.isoformat():
+                    r.update(patch)
+            hs_sev = compute_health_signals(sev_rows, today=today)
+            self.assertEqual(hs_sev["status"], "alert")
+            sev_spo2 = {s["key"]: s for s in hs_sev["signals"]}["spo2_breathing"]
+            self.assertTrue(sev_spo2["severe"])
 
         # User profile parsing (zero PII) & VO2 max classification.
         prof = parse_user_profile(
