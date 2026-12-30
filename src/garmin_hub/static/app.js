@@ -359,7 +359,8 @@ function garminHub() {
     latestTrainingContext: null,
     trainingContextBySport: {},
     activityRange: '90d',
-    activityRanges: ['7d', '30d', '90d', 'all'],
+    activityRanges: ['7d', '30d', '90d'],
+    activityAvailableYears: [],
     activitiesCache: {},
     workoutReviewsByActivity: {},
     openActivityReviewId: null,
@@ -648,6 +649,21 @@ function garminHub() {
       }
     },
 
+    activityMoreOptions() {
+      const opts = [
+        { value: '180d', label: '180d' },
+        { value: '365d', label: 'Last 12m' },
+      ];
+      for (const yr of this.activityAvailableYears || []) {
+        opts.push({ value: `y:${yr}`, label: String(yr) });
+      }
+      return opts;
+    },
+
+    isActivityMoreSelected() {
+      return !this.activityRanges.includes(this.activityRange);
+    },
+
     async loadActivities(force = false, targetRange = null) {
       const key = targetRange || this.activityRange;
       if (!force && this.activitiesCache[key]) {
@@ -663,15 +679,24 @@ function garminHub() {
         );
         return;
       }
-      const isAll = key === 'all';
-      const days = isAll ? 365 : parseInt(key, 10);
-      const limit = isAll ? 100 : 50;
+      let url = '';
+      if (String(key).startsWith('y:')) {
+        const year = parseInt(String(key).slice(2), 10);
+        url = `/api/activities?year=${year}&limit=400`;
+      } else {
+        const days = key === 'all' ? 365 : parseInt(key, 10);
+        const limit = days >= 180 ? 300 : 100;
+        url = `/api/activities?days=${days}&limit=${limit}`;
+      }
       this.activitiesLoading = true;
       this._activitiesReqKey = key;
       try {
-        const resp = await fetch(`/api/activities?days=${days}&limit=${limit}`, { cache: 'no-store' });
+        const resp = await fetch(url, { cache: 'no-store' });
         if (!resp.ok) return;
         const data = await resp.json();
+        if (Array.isArray(data.available_years) && data.available_years.length > 0) {
+          this.activityAvailableYears = data.available_years;
+        }
         const items = data.activities || [];
         const prs = data.prs || { by_sport: {}, pr_badges_by_activity: {} };
         const hrrBySport = data.hrr_by_sport || {};
@@ -1948,7 +1973,10 @@ function garminHub() {
     },
 
     activitiesSubtitle() {
-      const label = this.activityRange === 'all' ? 'All (365d)' : `Last ${this.activityRange}`;
+      const key = String(this.activityRange || '90d');
+      const label = key.startsWith('y:')
+        ? key.slice(2)
+        : (key === '365d' || key === 'all' ? 'Last 12m' : `Last ${key}`);
       const list = this.filteredActivities();
       const count = list.length;
       const noun = count === 1 ? 'activity' : 'activities';
@@ -1963,6 +1991,13 @@ function garminHub() {
         line += ` · +${Math.round(totalElevM)} m`;
       }
       return line;
+    },
+
+    activitiesEmptyMessage() {
+      const key = String(this.activityRange || '90d');
+      if (key.startsWith('y:')) return `No activities found in ${key.slice(2)}.`;
+      if (key === '365d' || key === 'all') return 'No activities found in the last 12 months.';
+      return `No activities found in the last ${key}.`;
     },
 
     async loadBriefs() {

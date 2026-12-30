@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=39" />
+  <link rel="stylesheet" href="/static/app.css?v=40" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=45" defer></script>
+  <script src="/static/app.js?v=46" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -640,8 +640,18 @@
           </div>
           <div class="range-toggle" role="group" aria-label="Activity time range">
             <template x-for="r in activityRanges" :key="'ar-' + r">
-              <button class="range-btn" :class="{ 'is-active': activityRange === r }" @click="setActivityRange(r)" x-text="r === 'all' ? 'All' : r"></button>
+              <button class="range-btn" :class="{ 'is-active': activityRange === r }" @click="setActivityRange(r)" x-text="r"></button>
             </template>
+            <select class="range-select"
+                    :class="{ 'is-active': isActivityMoreSelected() }"
+                    aria-label="Longer activity time range"
+                    :value="isActivityMoreSelected() ? activityRange : ''"
+                    @change="if ($event.target.value) setActivityRange($event.target.value)">
+              <option value="" disabled hidden>More ▾</option>
+              <template x-for="opt in activityMoreOptions()" :key="opt.value">
+                <option :value="opt.value" :selected="isActivityMoreSelected() && opt.value === activityRange" x-text="opt.label"></option>
+              </template>
+            </select>
           </div>
         </div>
         <div class="filter-strip">
@@ -714,7 +724,7 @@
       </div>
 
       <div class="card empty-state" x-show="activitiesLoading && filteredActivities().length === 0">Loading activities…</div>
-      <div class="card empty-state" x-show="!activitiesLoading && filteredActivities().length === 0" x-text="activityRange === 'all' ? 'No activities found in the last 365 days.' : 'No activities found in the last ' + activityRange + '.'"></div>
+      <div class="card empty-state" x-show="!activitiesLoading && filteredActivities().length === 0" x-text="activitiesEmptyMessage()"></div>
 
       <template x-for="a in filteredActivities()" :key="a.activity_id">
         <article class="card activity-card-v2" :class="{ 'is-secondary': !isTrainingActivity(a) }">

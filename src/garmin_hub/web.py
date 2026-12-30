@@ -515,15 +515,24 @@ def create_app(
     @app.get("/api/activities")
     def get_activities(
         days: int = Query(default=90, ge=1, le=365),
+        year: int | None = Query(default=None, ge=2000, le=2100),
         activity_type: str | None = Query(default=None),
-        limit: int = Query(default=50, ge=1, le=100),
+        limit: int = Query(default=50, ge=1, le=400),
     ) -> dict[str, Any]:
         conn = connect_db(db_path)
         try:
             init_db(conn)
             today = user_today(conn)
-            since = (today - dt.timedelta(days=days - 1)).isoformat()
-            params: list[Any] = [since]
+            params: list[Any] = []
+            if year is not None:
+                since = f"{year}-01-01"
+                until = f"{year}-12-31"
+                date_clause = "date_iso >= ? AND date_iso <= ?"
+                params.extend([since, until])
+            else:
+                since = (today - dt.timedelta(days=days - 1)).isoformat()
+                date_clause = "date_iso >= ?"
+                params.append(since)
             type_clause = ""
             if activity_type and activity_type.strip():
                 type_clause = "AND LOWER(activity_type) = LOWER(?)"
@@ -533,7 +542,7 @@ def create_app(
                 f"""
                 SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
                 FROM activities
-                WHERE date_iso >= ? {type_clause}
+                WHERE {date_clause} {type_clause}
                 ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
                 LIMIT ?
                 """,
@@ -594,8 +603,18 @@ def create_app(
             if ctx is not None:
                 training_context_by_sport[sp] = ctx
 
+        available_years = sorted(
+            {
+                int(str(r["date_iso"])[:4])
+                for r in all_pr_rows
+                if r["date_iso"] and str(r["date_iso"])[:4].isdigit()
+            },
+            reverse=True,
+        )
         return {
             "since": since,
+            "year": year,
+            "available_years": available_years,
             "count": len(enriched_rows),
             "activities": enriched_rows,
             "prs": compute_activity_prs(enriched_all_for_prs),
