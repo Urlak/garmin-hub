@@ -830,6 +830,104 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertEqual(parsed["workout_review"]["activity_id"], "act-99")
         self.assertLessEqual(len(parsed["workout_review"]["headline"]), 65)
 
+    def test_llm_context_omits_cardio_hrr_for_strength_and_cooldown(self) -> None:
+        from garmin_hub.db import upsert_raw_snapshot
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conn = connect_db(Path(tmpdir) / "garmin.sqlite")
+            try:
+                init_db(conn)
+                today = _seed_sample_db(conn)
+                # Replace latest workout with a cooldown cycling ride (end HR << avg HR)
+                end_dt = dt.datetime(2026, 12, 22, 10, 0, 0, tzinfo=dt.UTC)
+                end_ms = int(end_dt.timestamp() * 1000)
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "bike-cd",
+                        "start_time_utc": "2026-12-22 09:00:00",
+                        "start_time_local": "2026-12-22 09:00:00",
+                        "date_iso": today.isoformat(),
+                        "activity_type": "road_biking",
+                        "name": "PRIVATE RIDE",
+                        "duration_s": 3600.0,
+                        "distance_m": 18000.0,
+                        "avg_hr": 145.0,
+                        "max_hr": 172.0,
+                        "training_load": 70.0,
+                        "raw_json": json.dumps(
+                            {
+                                "endTimeGMT": "2026-12-22 10:00:00",
+                                "hrTimeInZone_1": 600.0,
+                                "hrTimeInZone_2": 1200.0,
+                                "hrTimeInZone_3": 600.0,
+                            }
+                        ),
+                    },
+                    "2026-12-22T10:15:00Z",
+                )
+                upsert_raw_snapshot(
+                    conn,
+                    "daily_heart_rate",
+                    today.isoformat(),
+                    {
+                        "heartRateValues": [
+                            [end_ms - 60_000, 117],
+                            [end_ms + 60_000, 117],
+                            [end_ms + 180_000, 116],
+                            [end_ms + 300_000, 112],
+                        ]
+                    },
+                    "2026-12-22T10:20:00Z",
+                )
+                conn.commit()
+                ctx_cd = build_analysis_context(conn, window_days=14, today=today, target_activity_id="bike-cd")
+
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "str-99",
+                        "start_time_utc": "2026-12-22 12:00:00",
+                        "start_time_local": "2026-12-22 12:00:00",
+                        "date_iso": today.isoformat(),
+                        "activity_type": "strength_training",
+                        "name": "PRIVATE GYM",
+                        "duration_s": 2400.0,
+                        "avg_hr": 125.0,
+                        "max_hr": 160.0,
+                        "training_load": 50.0,
+                        "raw_json": json.dumps(
+                            {
+                                "endTimeGMT": "2026-12-22 12:40:00",
+                                "hrTimeInZone_1": 600.0,
+                                "hrTimeInZone_2": 1200.0,
+                                "hrTimeInZone_3": 600.0,
+                            }
+                        ),
+                    },
+                    "2026-12-22T12:45:00Z",
+                )
+                conn.commit()
+                ctx_str = build_analysis_context(conn, window_days=14, today=today, target_activity_id="str-99")
+            finally:
+                conn.close()
+
+        lt_cd = ctx_cd["latest_training"]
+        self.assertTrue(lt_cd.get("cooldown_detected"))
+        self.assertNotIn("hrr_2m_bpm", lt_cd)
+        self.assertNotIn("hrr_rating", lt_cd)
+        self.assertNotIn("calm_status", lt_cd)
+        sys_cd, _ = build_prompts(ctx_cd, language="en")
+        self.assertIn("NEVER suggest adding a cooldown", sys_cd)
+
+        lt_str = ctx_str["latest_training"]
+        self.assertEqual(lt_str["sport"], "strength_training")
+        self.assertNotIn("easy_pct", lt_str)
+        self.assertNotIn("hard_pct", lt_str)
+        self.assertNotIn("hrr_2m_bpm", lt_str)
+        sys_str, _ = build_prompts(ctx_str, language="en")
+        self.assertIn("STRENGTH WORKOUT RULE", sys_str)
+
     def test_build_analysis_context_targets_old_activity_and_errors_on_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             conn = connect_db(Path(tmpdir) / "garmin.sqlite")

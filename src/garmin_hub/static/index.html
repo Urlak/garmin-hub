@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=40" />
+  <link rel="stylesheet" href="/static/app.css?v=41" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=46" defer></script>
+  <script src="/static/app.js?v=47" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -670,12 +670,12 @@
             <span class="stage-chip" x-text="trainingStageLabel(displayedTrainingContext())"></span>
           </div>
           <span class="hrr-chip tabular-nums"
-                x-show="displayedTrainingContext() && displayedTrainingContext().hrr && displayedTrainingContext().hrr.hrr_2m_bpm !== null"
+                x-show="displayedTrainingContext() && displayedTrainingContext().hrr && !displayedTrainingContext().hrr.cooldown_detected && !displayedTrainingContext().hrr.is_strength && (displayedTrainingContext().hrr.hrr_5m_bpm !== null || displayedTrainingContext().hrr.hrr_2m_bpm !== null)"
                 :style="hrrBadgeStyle(displayedTrainingContext() ? displayedTrainingContext().hrr : null)"
-                x-text="displayedTrainingContext() && displayedTrainingContext().hrr ? ('HR Recovery (2m): ' + displayedTrainingContext().hrr.hrr_2m_bpm + ' bpm' + (displayedTrainingContext().hrr.cooldown_detected ? ' · Cooldown' : '')) : ''"></span>
+                x-text="displayedTrainingContext() && displayedTrainingContext().hrr ? (displayedTrainingContext().hrr.hrr_5m_bpm !== null ? ('HR Recovery (5m): ' + displayedTrainingContext().hrr.hrr_5m_bpm + ' bpm') : ('HR Recovery (2m): ' + displayedTrainingContext().hrr.hrr_2m_bpm + ' bpm')) : ''"></span>
           <span class="hrr-chip"
                 style="background:rgba(148,163,184,0.14);color:var(--text-muted);"
-                x-show="displayedTrainingContext() && displayedTrainingContext().hrr && displayedTrainingContext().hrr.cooldown_detected && displayedTrainingContext().hrr.hrr_2m_bpm === null">Cooldown</span>
+                x-show="displayedTrainingContext() && displayedTrainingContext().hrr && displayedTrainingContext().hrr.cooldown_detected">Cooldown</span>
         </div>
 
         <div class="workout-coach-facts tabular-nums">
@@ -744,16 +744,23 @@
               </div>
             </div>
 
-            <div class="activity-metrics-v2 tabular-nums">
+            <div class="activity-hero-grid tabular-nums">
               <template x-for="m in activitySummaryMetrics(a)" :key="a.activity_id + '-sm-' + m.key">
                 <div>
                   <div class="meta-label" x-text="m.label"></div>
-                  <div class="stat-val" x-text="m.value"></div>
+                  <div class="activity-hero-val">
+                    <span x-text="m.value"></span><span class="activity-hero-sub" x-show="m.sub" x-text="m.sub"></span>
+                  </div>
                 </div>
               </template>
             </div>
 
-            <div class="cardio-bar-wrap" x-show="activityZoneBar(a)">
+            <div class="strength-preview-row" x-show="isStrength(a) && fmtWatchStrengthExercises(a)">
+              <span class="strength-preview-exercises" x-text="fmtWatchStrengthExercises(a)"></span>
+              <span class="meta-label strength-preview-note">Watch estimate · approximate on gym machines</span>
+            </div>
+
+            <div class="cardio-bar-wrap" x-show="!isStrength(a) && activityZoneBar(a)">
               <div class="zone-bar-5" role="img" aria-label="Heart rate zones Z1 to Z5">
                 <template x-for="seg in (activityZoneBar(a) ? activityZoneBar(a).segments : [])" :key="a.activity_id + '-z-' + seg.zone">
                   <div class="zone-seg-5" :style="{ width: seg.widthPct + '%', background: seg.color }" :title="seg.label + ' ' + seg.pct + '%'"></div>
@@ -777,58 +784,42 @@
                 <div class="stat-val" x-text="d.value"></div>
               </div>
             </template>
-            <div x-show="fmtEffortMeter(a)">
-              <div class="meta-label">Effort score</div>
-              <div class="effort-meter">
-                <div class="effort-segs" aria-hidden="true">
-                  <template x-for="i in [1, 2, 3, 4]" :key="'ef-' + a.activity_id + '-' + i">
-                    <span class="effort-seg" :style="fmtEffortMeter(a) && !fmtEffortMeter(a).muted && i <= fmtEffortMeter(a).level ? 'background:' + fmtEffortMeter(a).color : ''"></span>
-                  </template>
-                </div>
-                <span class="stat-val" x-text="fmtEffortMeter(a) ? fmtEffortMeter(a).label : ''"></span>
-                <span class="meta-label" x-text="fmtEffortMeter(a) ? fmtEffortMeter(a).sub : ''"></span>
-              </div>
-            </div>
-            <div class="strength-est-row" style="grid-column:1 / -1;" x-show="fmtWatchStrength(a)">
+            <div class="strength-est-row" style="grid-column:1 / -1;" x-show="isStrength(a) && fmtWatchStrength(a) && !fmtWatchStrengthExercises(a)">
               <div class="meta-label">Watch estimate (approximate on gym machines)</div>
               <div class="stat-val" x-text="fmtWatchStrength(a)"></div>
             </div>
-            <div class="hrr-detail-box" style="grid-column:1 / -1;" x-show="a.hrr">
+            <div class="cardio-bar-wrap" style="grid-column:1 / -1;" x-show="isStrength(a) && activityZoneBar(a)">
+              <div class="meta-label" style="margin-bottom:4px;">Heart rate zones</div>
+              <div class="zone-bar-5" role="img" aria-label="Heart rate zones Z1 to Z5">
+                <template x-for="seg in (activityZoneBar(a) ? activityZoneBar(a).segments : [])" :key="a.activity_id + '-sz-' + seg.zone">
+                  <div class="zone-seg-5" :style="{ width: seg.widthPct + '%', background: seg.color }" :title="seg.label + ' ' + seg.pct + '%'"></div>
+                </template>
+              </div>
+              <div class="cardio-bar-labels tabular-nums">
+                <span class="zone-breakdown-row">
+                  <template x-for="seg in (activityZoneBar(a) ? activityZoneBar(a).segments : [])" :key="a.activity_id + '-szl-' + seg.zone">
+                    <span><span class="cardio-dot" :style="{ background: seg.color }"></span><span x-text="seg.label + ' ' + seg.pct + '%'"></span></span>
+                  </template>
+                </span>
+                <span x-text="activityZoneBar(a) ? activityZoneBar(a).easyHardText : ''"></span>
+              </div>
+            </div>
+            <div class="hrr-compact-row" style="grid-column:1 / -1;" x-show="a.hrr">
               <div class="hrr-detail-head">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <span class="meta-label" style="font-weight:600;color:var(--text);">Post-workout HR recovery</span>
                   <span class="hrr-chip" :style="hrrBadgeStyle(a.hrr)"
-                        x-show="a.hrr && (a.hrr.rating || a.hrr.cooldown_detected || a.hrr.is_strength)"
-                        x-text="a.hrr && a.hrr.cooldown_detected ? 'Cooldown detected' : (a.hrr && a.hrr.is_strength ? 'Strength' : (a.hrr ? a.hrr.rating : ''))"></span>
+                        x-show="a.hrr && !a.hrr.cooldown_detected && !a.hrr.is_strength && a.hrr.rating"
+                        x-text="a.hrr ? a.hrr.rating : ''"></span>
                 </div>
                 <span class="meta-label" style="font-size:11px;">2m HR samples</span>
               </div>
-              <div class="hrr-detail-grid tabular-nums">
-                <div>
-                  <span class="meta-label">2-min drop</span>
-                  <strong x-text="a.hrr && a.hrr.hrr_2m_bpm !== null ? (a.hrr.hrr_2m_bpm + ' bpm') : '—'"></strong>
-                </div>
-                <div>
-                  <span class="meta-label">5-min drop</span>
-                  <strong x-text="a.hrr && a.hrr.hrr_5m_bpm !== null ? (a.hrr.hrr_5m_bpm + ' bpm') : '—'"></strong>
-                </div>
-                <div>
-                  <span class="meta-label">Calm</span>
-                  <strong x-text="fmtHrrCalm(a.hrr)"></strong>
-                </div>
-                <div>
-                  <span class="meta-label">End HR</span>
-                  <strong x-text="a.hrr && a.hrr.hr_end !== null ? (a.hrr.hr_end + ' bpm') : '—'"></strong>
-                </div>
-              </div>
-              <div x-show="activityHrrCurvePoints(a.hrr)">
-                <svg class="hrr-curve-svg" viewBox="0 0 180 40" preserveAspectRatio="none" role="img" aria-label="Post-workout heart rate recovery curve">
-                  <polyline fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-                            :points="activityHrrCurvePoints(a.hrr)"></polyline>
-                </svg>
-                <div class="meter-ends meta-label tabular-nums" style="font-size:10.5px;">
-                  <span>0m</span><span>+5m</span><span>+10m</span>
-                </div>
+              <div class="meta-label" x-show="a.hrr && a.hrr.cooldown_detected">Cooldown detected — post-workout HR drop skipped.</div>
+              <div class="hrr-compact-stats tabular-nums" x-show="a.hrr && !a.hrr.cooldown_detected && fmtHrrCompactParts(a.hrr).primary">
+                <strong x-text="fmtHrrCompactParts(a.hrr).primary"></strong>
+                <template x-for="part in fmtHrrCompactParts(a.hrr).secondary" :key="a.activity_id + '-hrr-' + part">
+                  <span class="meta-label" x-text="'· ' + part"></span>
+                </template>
               </div>
             </div>
             <div style="grid-column:1 / -1;" x-show="activityWorkoutReview(a) || isTrainingActivity(a)">

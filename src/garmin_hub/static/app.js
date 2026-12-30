@@ -803,9 +803,12 @@ function garminHub() {
       if (ctx.training_load !== null && ctx.training_load !== undefined) {
         push('Load', String(Math.round(Number(ctx.training_load))));
       }
-      if (ctx.hrr && ctx.hrr.hrr_2m_bpm !== null && ctx.hrr.hrr_2m_bpm !== undefined) {
-        const suffix = ctx.hrr.cooldown_detected ? ' (cooldown)' : '';
-        push('HR Recovery (2m)', `${ctx.hrr.hrr_2m_bpm} bpm drop${suffix}`);
+      if (ctx.hrr && !ctx.hrr.cooldown_detected && !ctx.hrr.is_strength) {
+        if (ctx.hrr.hrr_5m_bpm !== null && ctx.hrr.hrr_5m_bpm !== undefined) {
+          push('HR Recovery (5m)', `${ctx.hrr.hrr_5m_bpm} bpm drop`);
+        } else if (ctx.hrr.hrr_2m_bpm !== null && ctx.hrr.hrr_2m_bpm !== undefined) {
+          push('HR Recovery (2m)', `${ctx.hrr.hrr_2m_bpm} bpm drop`);
+        }
       }
       return out;
     },
@@ -1917,26 +1920,20 @@ function garminHub() {
       });
     },
 
-    activityHrrCurvePoints(hrr) {
-      if (!hrr || !Array.isArray(hrr.curve) || hrr.curve.length < 2) return '';
-      const pts = hrr.curve;
-      const bpms = pts.map((p) => Number(p.bpm)).filter(Number.isFinite);
-      const mins = pts.map((p) => Number(p.min)).filter(Number.isFinite);
-      if (bpms.length < 2 || mins.length < 2) return '';
-      const minBpm = Math.min(...bpms) - 3;
-      const maxBpm = Math.max(...bpms) + 3;
-      const spanBpm = Math.max(10, maxBpm - minBpm);
-      const maxMin = Math.max(10, ...mins);
-      const w = 180;
-      const h = 40;
-      const pad = 3;
-      return pts
-        .map((p) => {
-          const x = (Math.max(0, Math.min(maxMin, Number(p.min))) / maxMin) * w;
-          const y = h - pad - ((Number(p.bpm) - minBpm) / spanBpm) * (h - pad * 2);
-          return `${x.toFixed(1)},${y.toFixed(1)}`;
-        })
-        .join(' ');
+    fmtHrrCompactParts(hrr) {
+      if (!hrr || hrr.cooldown_detected) return { primary: '', secondary: [] };
+      const has5 = hrr.hrr_5m_bpm !== null && hrr.hrr_5m_bpm !== undefined;
+      const has2 = hrr.hrr_2m_bpm !== null && hrr.hrr_2m_bpm !== undefined;
+      const primary = has5
+        ? `5m drop: ${hrr.hrr_5m_bpm} bpm`
+        : (has2 ? `2m drop: ${hrr.hrr_2m_bpm} bpm` : '');
+      const secondary = [];
+      if (has5 && has2) secondary.push(`2m: ${hrr.hrr_2m_bpm} bpm`);
+      const thr = hrr.calm_threshold_bpm ? Math.round(Number(hrr.calm_threshold_bpm)) : 100;
+      const calm = this.fmtHrrCalm(hrr);
+      if (calm && calm !== '—') secondary.push(`Calm (<${thr}): ${calm}`);
+      if (hrr.hr_end !== null && hrr.hr_end !== undefined) secondary.push(`End HR: ${hrr.hr_end} bpm`);
+      return { primary, secondary };
     },
 
     sportPersonalBests() {
@@ -2024,10 +2021,67 @@ function garminHub() {
       return typeof a.activity_type === 'string' && a.activity_type.toLowerCase().includes('run');
     },
 
+    isStrength(a) {
+      return String((a && a.activity_type) || '').toLowerCase() === 'strength_training';
+    },
+
+    isCycling(a) {
+      const k = String((a && a.activity_type) || '').toLowerCase();
+      return k === 'cycling' || k === 'road_biking' || k === 'indoor_cycling'
+        || k === 'mountain_biking' || k === 'virtual_ride' || k.includes('cycl') || k.includes('bik');
+    },
+
     hasPauseTime(a) {
       return a.moving_duration_s !== null && a.moving_duration_s !== undefined
         && Number(a.moving_duration_s) > 0
         && a.moving_ratio !== null && a.moving_ratio !== undefined && a.moving_ratio < 0.9;
+    },
+
+    activityLoadBadge(a) {
+      if (!a) return null;
+      const nativeLoad = Number(a.training_load);
+      let val = null;
+      let isEstimated = false;
+      if (Number.isFinite(nativeLoad) && nativeLoad > 0) {
+        val = Math.round(nativeLoad);
+      } else if (a.effective_load !== null && a.effective_load !== undefined && Number(a.effective_load) > 0) {
+        val = Math.round(Number(a.effective_load) * 1.35);
+        isEstimated = a.load_source === 'trimp_fallback';
+      }
+      if (val === null || val <= 0) return null;
+      let label = 'Light';
+      let style = 'background:rgba(56,189,248,0.16);color:var(--primary);';
+      if (val >= 120) {
+        label = 'Very hard';
+        style = 'background:rgba(244,91,105,0.16);color:var(--error);';
+      } else if (val >= 60) {
+        label = 'Hard';
+        style = 'background:rgba(245,185,66,0.16);color:var(--warning);';
+      } else if (val >= 25) {
+        label = 'Moderate';
+        style = 'background:rgba(45,212,143,0.16);color:var(--success);';
+      }
+      return {
+        label,
+        val,
+        text: `${label} · ${isEstimated ? '~' : ''}${val}`,
+        title: isEstimated
+          ? `Estimated load from HR zones (TRIMP calibrated): ~${val}`
+          : `Garmin Training Load: ${val}`,
+        style,
+      };
+    },
+
+    formatPrBadgeText(prLabels) {
+      if (!Array.isArray(prLabels) || prLabels.length === 0) return '';
+      if (prLabels.length > 1) return `PR · ${prLabels.length} bests`;
+      const raw = String(prLabels[0] || '').toLowerCase();
+      if (raw.includes('climb rate')) return 'PR · Climb rate';
+      if (raw.includes('climb')) return 'PR · Climb';
+      if (raw.includes('longest')) return 'PR · Distance';
+      if (raw.includes('pace')) return 'PR · Pace';
+      if (raw.includes('avg') || raw.includes('speed')) return 'PR · Speed';
+      return 'PR';
     },
 
     activityHeaderChips(a) {
@@ -2036,9 +2090,19 @@ function garminHub() {
       const typeLabel = this.formatActivityType(typeRaw);
       const nameLower = String(a.name || '').trim().toLowerCase();
       const typeLower = typeLabel.toLowerCase();
+      const synonymGroups = [
+        ['biking', 'cycling', 'bike', 'ride'],
+        ['running', 'run', 'jog'],
+        ['walking', 'walk', 'stroll'],
+        ['strength', 'weights', 'lifting', 'gym'],
+        ['floor climbing', 'stairs', 'climb', 'stair'],
+      ];
+      const hasSynonymOverlap = synonymGroups.some(
+        (grp) => grp.some((tok) => typeLower.includes(tok)) && grp.some((tok) => nameLower.includes(tok))
+      );
       const typeRedundant = Boolean(
         nameLower
-        && (nameLower === typeLower || nameLower.includes(typeLower) || typeLower.includes(nameLower))
+        && (nameLower === typeLower || nameLower.includes(typeLower) || typeLower.includes(nameLower) || hasSynonymOverlap)
       );
       if (!typeRedundant && typeLabel) {
         chips.push({ key: 'type', text: typeLabel, cls: 'type-chip', style: '' });
@@ -2052,16 +2116,15 @@ function garminHub() {
       if (isWalkLike && effortTag && !effortTagIsTe) {
         chips.push({ key: 'effort', text: effortTag, cls: 'effort-chip', style: '' });
       } else {
-        const meter = this.fmtEffortMeter(a);
-        if (meter) {
-          const styleMap = {
-            Minimal: 'background:rgba(148,163,184,0.16);color:var(--text-muted);',
-            Light: 'background:rgba(56,189,248,0.16);color:var(--primary);',
-            Moderate: 'background:rgba(45,212,143,0.16);color:var(--success);',
-            Hard: 'background:rgba(245,185,66,0.16);color:var(--warning);',
-            'Very hard': 'background:rgba(244,91,105,0.16);color:var(--error);',
-          };
-          chips.push({ key: 'effort', text: meter.label, cls: 'effort-chip', style: styleMap[meter.label] || '' });
+        const loadBadge = this.activityLoadBadge(a);
+        if (loadBadge) {
+          chips.push({
+            key: 'load',
+            text: loadBadge.text,
+            title: loadBadge.title,
+            cls: 'effort-chip tabular-nums',
+            style: loadBadge.style,
+          });
         } else if (effortTag && !effortTagIsTe) {
           chips.push({ key: 'effort', text: effortTag, cls: 'effort-chip', style: '' });
         }
@@ -2078,68 +2141,77 @@ function garminHub() {
       if (prLabels.length > 0) {
         chips.push({
           key: 'pr',
-          text: 'PR',
+          text: this.formatPrBadgeText(prLabels),
           title: prLabels.join(' · '),
           cls: 'pr-badge',
           style: '',
         });
       }
-      if (a.hrr && a.hrr.hrr_2m_bpm !== null && a.hrr.hrr_2m_bpm !== undefined) {
-        const titleParts = [`HR Recovery (2m): ${a.hrr.hrr_2m_bpm} bpm drop`];
-        if (a.hrr.cooldown_detected) titleParts.push('cooldown detected');
-        else if (a.hrr.rating) titleParts.push(a.hrr.rating);
-        chips.push({
-          key: 'hrr',
-          text: `HR Rec ${a.hrr.hrr_2m_bpm} bpm`,
-          title: titleParts.join(' · '),
-          cls: 'hrr-chip tabular-nums',
-          style: this.hrrBadgeStyle(a.hrr),
-        });
-      }
       return chips;
+    },
+
+    fmtCombinedCalories(a) {
+      if (!a || a.calories === null || a.calories === undefined) return '';
+      const total = `${this.fmtInt(a.calories)} kcal`;
+      if (a.net_active_kcal !== null && a.net_active_kcal !== undefined) {
+        return `${total} · ${Math.round(Number(a.net_active_kcal)).toLocaleString()} active`;
+      }
+      return total;
     },
 
     activitySummaryMetrics(a) {
       const items = [];
-      const pushIf = (key, label, value) => {
+      const pushIf = (key, label, value, sub = '') => {
         if (value !== null && value !== undefined && value !== '' && value !== '—') {
-          items.push({ key, label, value });
+          items.push({ key, label, value, sub });
         }
       };
       const kind = String(a.activity_type || '').toLowerCase();
-      const loadVal = a.training_load !== null && a.training_load !== undefined
+      const loadVal = a.training_load !== null && a.training_load !== undefined && Number(a.training_load) > 0
         ? String(Math.round(Number(a.training_load)))
         : '';
-      const calVal = a.calories !== null && a.calories !== undefined
-        ? `${this.fmtInt(a.calories)} kcal`
-        : '';
 
-      if (kind === 'floor_climbing') {
+      if (this.isRunning(a)) {
+        pushIf('time', this.hasPauseTime(a) ? 'Moving / Total' : 'Time', this.fmtMovingTotal(a));
+        pushIf('distance', 'Distance', Number(a.distance_m) > 0 ? this.fmtDistance(a.distance_m) : '');
+        pushIf('speed', 'Pace', this.fmtSpeedOrPace(a));
+        pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
+      } else if (this.isCycling(a)) {
+        pushIf('time', this.hasPauseTime(a) ? 'Moving / Total' : 'Time', this.fmtMovingTotal(a));
+        pushIf('distance', 'Distance', Number(a.distance_m) > 0 ? this.fmtDistance(a.distance_m) : '');
+        pushIf('speed', 'Speed', this.fmtSpeedOrPace(a));
+        pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
+      } else if (kind === 'floor_climbing') {
         pushIf('time', 'Time', this.fmtDuration(a.duration_s));
         pushIf('elevation', 'Elevation', this.fmtElevation(a.elevation_gain_m, a.elevation_loss_m));
         pushIf('vam', 'Climb rate', this.fmtVam(a));
         pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
-        pushIf('steps', 'Steps', a.steps ? this.fmtInt(a.steps) : '');
-        pushIf('load', 'Load', loadVal);
-      } else if (kind === 'strength_training') {
+      } else if (this.isStrength(a)) {
         pushIf('time', 'Time', this.fmtDuration(a.duration_s));
-        pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
-        pushIf('calories', 'Calories', calVal);
+        const sr = this.fmtWatchStrengthSetsReps(a);
+        if (sr) {
+          pushIf('sets_reps', 'Sets / Reps', sr, 'est.');
+        } else {
+          pushIf('calories', 'Calories', this.fmtCombinedCalories(a));
+        }
         pushIf('load', 'Load', loadVal);
-        pushIf('body_battery', 'Body Battery', this.fmtEnergyDrain(a.diff_body_battery));
+        pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
       } else {
         pushIf('time', this.hasPauseTime(a) ? 'Moving / Total' : 'Time', this.fmtMovingTotal(a));
-        pushIf('distance', 'Distance', Number(a.distance_m) > 0 ? this.fmtDistance(a.distance_m) : '');
-        pushIf('speed', this.isRunning(a) ? 'Pace' : 'Speed', this.fmtSpeedOrPace(a));
-        pushIf('avg_hr', 'Avg HR', a.avg_hr ? `${Math.round(a.avg_hr)} bpm` : '');
-        if (a.steps) {
+        if (Number(a.distance_m) > 0) {
+          pushIf('distance', 'Distance', this.fmtDistance(a.distance_m));
+        } else if (a.steps) {
           pushIf('steps', 'Steps', this.fmtInt(a.steps));
-        } else if (a.elevation_gain_m !== null && a.elevation_gain_m !== undefined && Number(a.elevation_gain_m) > 0) {
-          pushIf('elevation_gain', 'Elev. gain', `+${Math.round(a.elevation_gain_m)} m`);
         }
-        pushIf('calories', 'Calories', calVal);
+        const spd = this.fmtSpeedOrPace(a);
+        if (spd && spd !== '—') {
+          pushIf('speed', 'Speed', spd);
+        } else if (a.elevation_gain_m !== null && a.elevation_gain_m !== undefined && Number(a.elevation_gain_m) > 0) {
+          pushIf('elevation', 'Elevation', this.fmtElevation(a.elevation_gain_m, a.elevation_loss_m));
+        }
+        pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
       }
-      return items.slice(0, 6);
+      return items.slice(0, 4);
     },
 
     activityDetailMetrics(a) {
@@ -2151,37 +2223,28 @@ function garminHub() {
         }
       };
 
-      const hasTotalCal = a.calories !== null && a.calories !== undefined;
-      const hasActiveCal = a.net_active_kcal !== null && a.net_active_kcal !== undefined;
-      if (!summaryKeys.has('calories') && hasTotalCal) {
-        const val = hasActiveCal
-          ? `${this.fmtInt(a.calories)} kcal · ${Math.round(Number(a.net_active_kcal)).toLocaleString()} active`
-          : `${this.fmtInt(a.calories)} kcal`;
-        pushIf('calories', 'Calories', val);
-      } else if (summaryKeys.has('calories') && hasActiveCal) {
-        pushIf('active_kcal', 'Active kcal', `${Math.round(Number(a.net_active_kcal)).toLocaleString()} kcal`);
+      if (!summaryKeys.has('calories')) {
+        pushIf('calories', 'Calories', this.fmtCombinedCalories(a));
       }
 
       if (!summaryKeys.has('body_battery')) {
-        pushIf('body_battery', 'Body Battery impact', this.fmtEnergyDrain(a.diff_body_battery));
+        pushIf('body_battery', 'Body Battery', this.fmtEnergyDrain(a.diff_body_battery));
       }
 
       if (!summaryKeys.has('hr_pair')) {
-        if (summaryKeys.has('avg_hr')) {
-          pushIf('max_hr', 'Max HR', a.max_hr ? `${Math.round(a.max_hr)} bpm` : '');
-        } else {
-          pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
-        }
+        pushIf('hr_pair', 'HR avg / max', this.fmtHrPair(a.avg_hr, a.max_hr));
       }
 
       if (!summaryKeys.has('elevation')) {
-        if (summaryKeys.has('elevation_gain')) {
-          if (a.elevation_loss_m !== null && a.elevation_loss_m !== undefined && Number(a.elevation_loss_m) > 0) {
-            pushIf('elevation_loss', 'Elev. loss', `−${Math.round(a.elevation_loss_m)} m`);
-          }
-        } else {
+        const hasElev = (a.elevation_gain_m !== null && a.elevation_gain_m !== undefined && Number(a.elevation_gain_m) > 0)
+          || (a.elevation_loss_m !== null && a.elevation_loss_m !== undefined && Number(a.elevation_loss_m) > 0);
+        if (hasElev) {
           pushIf('elevation', 'Elevation (+ / −)', this.fmtElevation(a.elevation_gain_m, a.elevation_loss_m));
         }
+      }
+
+      if (!summaryKeys.has('steps') && !this.isRunning(a) && !this.isCycling(a) && a.steps) {
+        pushIf('steps', 'Steps', this.fmtInt(a.steps));
       }
 
       pushIf('gap', 'Flat-equiv. dist.', this.fmtGapDistance(a));
@@ -2197,7 +2260,8 @@ function garminHub() {
       }
 
       const teParts = [];
-      if (!summaryKeys.has('load') && a.training_load !== null && a.training_load !== undefined) {
+      const hasLoadInHero = summaryKeys.has('load');
+      if (!hasLoadInHero && a.training_load !== null && a.training_load !== undefined && Number(a.training_load) > 0) {
         teParts.push(`Load ${Math.round(Number(a.training_load))}`);
       }
       const hasAero = a.aerobic_te !== null && a.aerobic_te !== undefined;
@@ -2209,7 +2273,7 @@ function garminHub() {
         teParts.push(a.training_effect_label);
       }
       if (teParts.length > 0) {
-        pushIf('training_effect', 'Training Effect', teParts.join(' · '));
+        pushIf('training_effect', hasLoadInHero ? 'Training Effect' : 'Load & Effect', teParts.join(' · '));
       }
 
       return items;
@@ -2262,24 +2326,6 @@ function garminHub() {
       return parts.length ? parts.join(' · ') : '—';
     },
 
-    fmtEffortMeter(a) {
-      if (!a || a.relative_effort === null || a.relative_effort === undefined) return null;
-      const val = Math.round(Number(a.relative_effort));
-      if (val < 5) {
-        return { level: 1, muted: true, label: 'Minimal', sub: 'below Z1', color: 'var(--text-muted)' };
-      }
-      if (val < 50) {
-        return { level: 1, muted: false, label: 'Light', sub: `${val} pts`, color: 'var(--primary)' };
-      }
-      if (val < 110) {
-        return { level: 2, muted: false, label: 'Moderate', sub: `${val} pts`, color: 'var(--success)' };
-      }
-      if (val < 170) {
-        return { level: 3, muted: false, label: 'Hard', sub: `${val} pts`, color: 'var(--warning)' };
-      }
-      return { level: 4, muted: false, label: 'Very hard', sub: `${val} pts`, color: 'var(--error)' };
-    },
-
     fmtGapDistance(a) {
       if (!a || a.gap_distance_m === null || a.gap_distance_m === undefined) return '';
       const raw = Number(a.distance_m || 0);
@@ -2291,6 +2337,23 @@ function garminHub() {
     fmtVam(a) {
       if (!a || a.vam_m_per_h === null || a.vam_m_per_h === undefined) return '';
       return `${Math.round(Number(a.vam_m_per_h))} m/h`;
+    },
+
+    fmtWatchStrengthSetsReps(a) {
+      const ws = a && a.watch_strength_summary;
+      if (!ws) return '';
+      const parts = [];
+      if (ws.total_sets !== null && ws.total_sets !== undefined) parts.push(`${ws.total_sets} sets`);
+      if (ws.total_reps !== null && ws.total_reps !== undefined) parts.push(`${ws.total_reps} reps`);
+      return parts.join(' · ');
+    },
+
+    fmtWatchStrengthExercises(a) {
+      const ws = a && a.watch_strength_summary;
+      if (!ws || !Array.isArray(ws.categories) || ws.categories.length === 0) return '';
+      const pretty = ws.categories.slice(0, 6).map((c) => this.formatActivityType(c.toLowerCase()));
+      if (ws.categories.length > 6) pretty.push(`+${ws.categories.length - 6} more`);
+      return pretty.join(' · ');
     },
 
     fmtWatchStrength(a) {
@@ -2806,11 +2869,9 @@ function garminHub() {
         .sort((x, y) => Number(x.zone) - Number(y.zone));
       const total = active.reduce((acc, z) => acc + Number(z.pct || 0), 0);
       if (total <= 0) return null;
-      let easy = 0;
       const segments = active.map((z) => {
         const zone = Number(z.zone);
         const pct = Number(z.pct || 0);
-        if (zone <= 2) easy += pct;
         return {
           zone,
           label: z.label || `Z${zone}`,
@@ -2819,8 +2880,8 @@ function garminHub() {
           color: palette[zone] || '#38bdf8',
         };
       });
-      const easyPct = Math.round((easy / total) * 100);
-      const hardPct = 100 - easyPct;
+      const easyPct = segments.filter((s) => s.zone <= 2).reduce((acc, s) => acc + s.pct, 0);
+      const hardPct = Math.max(0, 100 - easyPct);
       return {
         segments,
         breakdownText: segments.map((s) => `${s.label} ${s.pct}%`).join(' · '),

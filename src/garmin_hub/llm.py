@@ -639,6 +639,9 @@ def build_analysis_context(
         dist_m = enriched.get("distance_m")
         easy_pct, hard_pct = _easy_hard_from_zones(enriched.get("hr_zones"))
         hrr = enriched.get("hrr") if isinstance(enriched.get("hrr"), Mapping) else None
+        is_str = str(enriched.get("activity_type") or "").strip().lower() == "strength_training"
+        is_cd = bool(hrr and hrr.get("cooldown_detected"))
+        suppress_hrr = is_str or is_cd
         item: dict[str, Any] = {
             "date_iso": enriched.get("date_iso"),
             "activity_type": enriched.get("activity_type"),
@@ -651,15 +654,15 @@ def build_analysis_context(
             "climb_rate_m_per_h": enriched.get("vam_m_per_h"),
             "avg_hr": enriched.get("avg_hr"),
             "max_hr": enriched.get("max_hr"),
-            "easy_pct": easy_pct,
-            "hard_pct": hard_pct,
+            "easy_pct": None if is_str else easy_pct,
+            "hard_pct": None if is_str else hard_pct,
             "aerobic_te": enriched.get("aerobic_te"),
             "anaerobic_te": enriched.get("anaerobic_te"),
             "training_load": enriched.get("training_load"),
             "diff_body_battery": enriched.get("diff_body_battery"),
-            "hrr_2m_bpm": hrr.get("hrr_2m_bpm") if hrr else None,
-            "hrr_rating": hrr.get("rating") if hrr else None,
-            "cooldown_detected": True if (hrr and hrr.get("cooldown_detected")) else None,
+            "hrr_2m_bpm": None if (suppress_hrr or not hrr) else hrr.get("hrr_2m_bpm"),
+            "hrr_rating": None if (suppress_hrr or not hrr) else hrr.get("rating"),
+            "cooldown_detected": True if is_cd else None,
         }
         recent_activities.append(_compact_dict(item))
 
@@ -696,6 +699,12 @@ def build_analysis_context(
         debt_lt = _fmt_sleep_debt_human(lt_phys.get("sleep_debt_7d_min"))
         if debt_lt is not None:
             phys_ctx["sleep_debt_7d"] = debt_lt
+        lt_is_strength = (
+            str(latest_training_raw.get("sport") or "").strip().lower() == "strength_training"
+            or str(latest_training_raw.get("activity_type") or "").strip().lower() == "strength_training"
+        )
+        lt_cooldown = bool(lt_hrr and lt_hrr.get("cooldown_detected"))
+        lt_suppress_hrr = lt_is_strength or lt_cooldown
         latest_training_ctx = _compact_dict(
             {
                 "activity_id": latest_training_raw.get("activity_id"),
@@ -720,16 +729,16 @@ def build_analysis_context(
                 "avg_hr": latest_training_raw.get("avg_hr"),
                 "max_hr": latest_training_raw.get("max_hr"),
                 "pct_max_hr": latest_training_raw.get("pct_max_hr"),
-                "easy_pct": latest_training_raw.get("easy_pct"),
-                "hard_pct": latest_training_raw.get("hard_pct"),
+                "easy_pct": None if lt_is_strength else latest_training_raw.get("easy_pct"),
+                "hard_pct": None if lt_is_strength else latest_training_raw.get("hard_pct"),
                 "training_load": latest_training_raw.get("training_load"),
                 "aerobic_te": latest_training_raw.get("aerobic_te"),
                 "anaerobic_te": latest_training_raw.get("anaerobic_te"),
                 "effort_tag": latest_training_raw.get("effort_tag"),
-                "hrr_2m_bpm": lt_hrr.get("hrr_2m_bpm") if lt_hrr else None,
-                "hrr_rating": lt_hrr.get("rating") if lt_hrr else None,
-                "cooldown_detected": True if (lt_hrr and lt_hrr.get("cooldown_detected")) else None,
-                "calm_status": lt_hrr.get("calm_status") if lt_hrr else None,
+                "hrr_2m_bpm": None if (lt_suppress_hrr or not lt_hrr) else lt_hrr.get("hrr_2m_bpm"),
+                "hrr_rating": None if (lt_suppress_hrr or not lt_hrr) else lt_hrr.get("rating"),
+                "cooldown_detected": True if lt_cooldown else None,
+                "calm_status": None if (lt_suppress_hrr or not lt_hrr) else lt_hrr.get("calm_status"),
                 "physiology": phys_ctx or None,
             }
         )
@@ -816,6 +825,8 @@ def build_prompts(context: Mapping[str, Any], *, language: str = "en") -> tuple[
         "for 'first_in_archive' or 'returning', NEVER tell the user to run faster or hit elite norms (like 180 spm) — focus on HR/zone control, gentle early-stage form cues (e.g. lighter cadence/shorter stride), gradual progression, and recovery. "
         "For 'regular', compare against prev_same_sport_avg. "
         "If latest_training.hrr_2m_bpm is missing/null OR latest_training.cooldown_detected is true, do NOT comment on or criticize heart rate recovery. "
+        "If latest_training.cooldown_detected is true, the user ALREADY completed a cooldown; NEVER suggest adding a cooldown and NEVER comment on or criticize post-workout heart rate recovery. "
+        "STRENGTH WORKOUT RULE: If latest_training.sport is 'strength_training', NEVER frame it as a cardio or aerobic base-building day and NEVER criticize elevated heart rate peaks between sets; evaluate it strictly on session duration, overall training load, and muscular/central-nervous-system recovery. "
         "Treat insights.hrr_trends (multi-session improving/steady/slower) as a recovery trend signal alongside HRV/RHR rather than overreacting to a single workout's hrr_2m_bpm. "
         "STRICT UNIT RULE: Always express sleep duration, sleep debt, and sleep need in human hours/minutes (and nights for large debt), like '11h 36m (~1.5 nights short)' or '8h 50m'. NEVER write large raw minute totals like '696 min' or '530 min'. "
         "DATA COVERAGE RULE: If insights.data_coverage.unavailable_domains lists metrics (e.g., sleep, hrv, spo2), the user intentionally does not track them. Never treat their absence as an anomaly, never advise wearing the watch to sleep, and base your brief strictly on available metrics. "

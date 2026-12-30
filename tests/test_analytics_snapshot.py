@@ -1369,6 +1369,75 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertIn("Fastest pace (5K+)", prs["pr_badges_by_activity"]["r2"])
         self.assertIn("Biggest climb", prs["pr_badges_by_activity"]["f2"])
 
+        # Cycling speed_10k PR uses moving_duration_s when present
+        bike_prs = compute_activity_prs(
+            [
+                {"activity_id": "b1", "date_iso": "2026-12-01", "activity_type": "road_biking", "distance_m": 18300, "duration_s": 8340, "moving_duration_s": 5820, "elevation_gain_m": 120},
+                {"activity_id": "b2", "date_iso": "2026-12-05", "activity_type": "cycling", "distance_m": 12000, "duration_s": 4000, "moving_duration_s": 3950, "elevation_gain_m": 60},
+            ]
+        )
+        speed_pr = next(p for p in bike_prs["by_sport"]["cycling"] if p["key"] == "speed_10k")
+        self.assertEqual(speed_pr["activity_id"], "b1")
+        self.assertEqual(speed_pr["value"], "11.3 km/h")
+
+    def test_enrich_activity_moving_speed_zone_sum_and_flat_noise_filters(self) -> None:
+        # Paused cycling ride: averageSpeed reflects total time (7.9 km/h), moving speed is 11.3 km/h
+        ride = enrich_activity(
+            {
+                "activity_id": "ride-1",
+                "activity_type": "road_biking",
+                "distance_m": 18300.0,
+                "duration_s": 8340.0,
+                "elevation_gain_m": 110.0,
+                "training_load": 0.0,
+                "raw_json": json.dumps(
+                    {
+                        "movingDuration": 5820.0,
+                        "elapsedDuration": 8340.0,
+                        "averageSpeed": 18300.0 / 8340.0,
+                        # 38.6% + 23.6% + 37.8% -> naive round gives 39+24+38=101; largest remainder sums to 100
+                        "hrTimeInZone_1": 386.0,
+                        "hrTimeInZone_2": 236.0,
+                        "hrTimeInZone_3": 378.0,
+                    }
+                ),
+            }
+        )
+        self.assertEqual(ride["avg_speed_kmh"], 11.3)
+        self.assertEqual(sum(z["pct"] for z in ride["hr_zones"]), 100)
+        self.assertEqual(ride["load_source"], "trimp_fallback")
+        self.assertIsNotNone(ride["effective_load"])
+
+        # Flat short run suppresses GAP and VAM noise
+        flat_run = enrich_activity(
+            {
+                "activity_id": "run-flat",
+                "activity_type": "running",
+                "distance_m": 3092.0,
+                "duration_s": 1280.0,
+                "elevation_gain_m": 25.0,
+                "training_load": 58.0,
+                "raw_json": json.dumps({"movingDuration": 1278.0, "elapsedDuration": 1280.0}),
+            }
+        )
+        self.assertIsNone(flat_run["gap_distance_m"])
+        self.assertIsNone(flat_run["vam_m_per_h"])
+        self.assertEqual(flat_run["effective_load"], 58.0)
+        self.assertEqual(flat_run["load_source"], "garmin_load")
+
+        # Floor climbing keeps VAM even for small elevation gain
+        climb = enrich_activity(
+            {
+                "activity_id": "climb-1",
+                "activity_type": "floor_climbing",
+                "distance_m": 0.0,
+                "duration_s": 665.0,
+                "elevation_gain_m": 40.0,
+                "raw_json": json.dumps({"elapsedDuration": 665.0}),
+            }
+        )
+        self.assertIsNotNone(climb["vam_m_per_h"])
+
     def test_compute_daily_status_all_enums_and_daytime_only(self) -> None:
         today = dt.date(2026, 12, 25)
 
@@ -1490,7 +1559,7 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         }
         # Points at -1m=160, +1m=140, +3m=120 -> linear interp at +2m = 130 (drop = 30 -> Good)
         # +4m=115, +6m=105 -> interp at +5m = 110 (drop = 50)
-        # Never <= resting(60)+25=85 by +14m -> calm_status = over_15m
+        # Never <= resting(60)+35 -> threshold 100 bpm; +10m=96 drops <= 100 -> reached (calm_min=11.0 from -1m anchor)
         hr_vals = [
             _pt(-1, 160),
             _pt(1, 140),
@@ -1509,8 +1578,23 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(hrr["hrr_5m_bpm"], 45)
         self.assertEqual(hrr["rating"], "Fair")
         self.assertFalse(hrr["cooldown_detected"])
-        self.assertEqual(hrr["calm_status"], "over_15m")
-        self.assertIsNone(hrr["calm_min"])
+        self.assertEqual(hrr["calm_threshold_bpm"], 100)
+        self.assertEqual(hrr["calm_status"], "reached")
+        self.assertEqual(hrr["calm_min"], 11.0)
+
+        # Staying above 100 bpm past +12m -> over_15m
+        hr_vals_high = [_pt(-1, 160), _pt(1, 145), _pt(3, 130), _pt(6, 118), _pt(10, 110), _pt(14, 104)]
+        hrr_high = compute_activity_hrr(run_act, hr_vals_high, resting_hr=59.0)
+        assert hrr_high is not None
+        self.assertEqual(hrr_high["calm_threshold_bpm"], 100)
+        self.assertEqual(hrr_high["calm_status"], "over_15m")
+        self.assertIsNone(hrr_high["calm_min"])
+
+        # Higher resting HR lifts threshold above 100 (70 + 35 = 105)
+        hrr_hi_rhr = compute_activity_hrr(run_act, hr_vals_high, resting_hr=70.0)
+        assert hrr_hi_rhr is not None
+        self.assertEqual(hrr_hi_rhr["calm_threshold_bpm"], 105)
+        self.assertEqual(hrr_hi_rhr["calm_status"], "reached")
 
         # Gap > 4.5m around +2m -> hrr_2m_bpm is None (no bogus interpolation)
         gapped = [_pt(-1, 160), _pt(0.5, 145), _pt(6.0, 100)]

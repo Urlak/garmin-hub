@@ -858,10 +858,26 @@ def _extract_hr_zones(
     total = sum(sec for _, sec in raw_secs)
     if total <= 0:
         return []
+    exact = [(zone, sec, (sec / total) * 100.0) for zone, sec in raw_secs]
+    allocations: list[list[Any]] = [
+        [zone, sec, max(1, int(math.floor(p))), p - math.floor(p)]
+        for zone, sec, p in exact
+    ]
+    diff = 100 - sum(int(item[2]) for item in allocations)
+    if diff > 0:
+        order = sorted(range(len(allocations)), key=lambda i: (allocations[i][3], allocations[i][1]), reverse=True)
+        for i in range(diff):
+            allocations[order[i % len(order)]][2] += 1
+    elif diff < 0:
+        for _ in range(-diff):
+            candidates = [i for i, item in enumerate(allocations) if item[2] > 1]
+            if not candidates:
+                break
+            idx = max(candidates, key=lambda i: (allocations[i][2], -allocations[i][3]))
+            allocations[idx][2] -= 1
     zones: list[dict[str, Any]] = []
-    for zone, sec in raw_secs:
-        pct = max(1, int(round((sec / total) * 100.0)))
-        entry: dict[str, Any] = {"zone": zone, "label": f"Z{zone}", "seconds": int(round(sec)), "pct": pct}
+    for zone, sec, pct, _ in allocations:
+        entry: dict[str, Any] = {"zone": zone, "label": f"Z{zone}", "seconds": int(round(sec)), "pct": int(pct)}
         bounds = hr_zone_bounds.get(zone) if hr_zone_bounds else None
         if bounds:
             entry["min_bpm"] = bounds.get("min")
@@ -940,7 +956,19 @@ def enrich_activity(
     if moving_duration_s is not None and elapsed_duration_s and elapsed_duration_s > 0:
         moving_ratio = round(max(0.0, min(1.0, moving_duration_s / elapsed_duration_s)), 2)
 
-    avg_speed_mps = _as_float(raw.get("averageSpeed"))
+    avg_speed_mps: float | None = None
+    if (
+        distance_m is not None
+        and distance_m > 0
+        and moving_duration_s is not None
+        and moving_duration_s >= 30.0
+        and moving_ratio is not None
+        and moving_ratio < 0.95
+        and (elapsed_duration_s is None or moving_duration_s <= elapsed_duration_s)
+    ):
+        avg_speed_mps = distance_m / moving_duration_s
+    else:
+        avg_speed_mps = _as_float(raw.get("averageSpeed"))
     if avg_speed_mps is None and distance_m is not None:
         denom = moving_duration_s if (moving_duration_s and moving_duration_s > 0) else duration_s
         if denom and denom > 0:
@@ -969,14 +997,23 @@ def enrich_activity(
 
     kind = (base.get("activity_type") or "").strip().lower()
     gap_distance_m: float | None = None
-    if kind in (WALKING_TYPES | ENDURANCE_TYPES) and distance_m is not None and distance_m > 0 and elevation_gain_m is not None:
+    if (
+        kind in (WALKING_TYPES | ENDURANCE_TYPES)
+        and distance_m is not None
+        and distance_m >= 500.0
+        and elevation_gain_m is not None
+        and elevation_gain_m >= 50.0
+        and (elevation_gain_m / (distance_m / 1000.0)) >= 20.0
+    ):
         gap_distance_m = round(distance_m + 10.0 * max(0.0, elevation_gain_m), 1)
 
     vam_dur_s = moving_duration_s if (moving_duration_s and moving_duration_s > 0) else duration_s
     vam_m_per_h: float | None = None
     if elevation_gain_m is not None and vam_dur_s is not None and vam_dur_s >= 60.0:
-        if elevation_gain_m >= 20.0 or (kind == "floor_climbing" and elevation_gain_m > 0):
+        if elevation_gain_m >= 80.0 or (kind == "floor_climbing" and elevation_gain_m > 0):
             vam_m_per_h = round(elevation_gain_m / (vam_dur_s / 3600.0), 1)
+
+    effective_load, load_source = compute_activity_load({**base, "hr_zones": hr_zones})
 
     watch_strength_summary: dict[str, Any] | None = None
     if kind == "strength_training":
@@ -1062,6 +1099,8 @@ def enrich_activity(
         "route_shape": route_shape,
         "effort_tag": effort_tag,
         "relative_effort": relative_effort,
+        "effective_load": effective_load,
+        "load_source": load_source,
         "net_active_kcal": net_active_kcal,
         "gap_distance_m": gap_distance_m,
         "vam_m_per_h": vam_m_per_h,
@@ -2817,13 +2856,19 @@ def compute_activity_prs(activities: Sequence[Mapping[str, Any]]) -> dict[str, A
             if with_dist:
                 best = max(with_dist, key=lambda a: float(a["distance_m"]))
                 _record(sport, "longest", "Longest ride", f"{float(best['distance_m']) / 1000.0:.1f} km", best)
+            def _ride_eff_dur(act: Mapping[str, Any]) -> float:
+                mov_s = _as_float(act.get("moving_duration_s"))
+                if mov_s is not None and mov_s >= 60.0:
+                    return mov_s
+                return _as_float(act.get("duration_s")) or 0.0
+
             rides_10k = [
                 a for a in items
-                if (_as_float(a.get("distance_m")) or 0) >= 10000.0 and (_as_float(a.get("duration_s")) or 0) > 0
+                if (_as_float(a.get("distance_m")) or 0) >= 10000.0 and _ride_eff_dur(a) > 0
             ]
             if rides_10k:
-                best = max(rides_10k, key=lambda a: float(a["distance_m"]) / float(a["duration_s"]))
-                speed_kmh = (float(best["distance_m"]) / 1000.0) / (float(best["duration_s"]) / 3600.0)
+                best = max(rides_10k, key=lambda a: float(a["distance_m"]) / _ride_eff_dur(a))
+                speed_kmh = (float(best["distance_m"]) / 1000.0) / (_ride_eff_dur(best) / 3600.0)
                 _record(sport, "speed_10k", "Fastest avg (10K+)", f"{speed_kmh:.1f} km/h", best)
             with_elev = [a for a in items if (_as_float(a.get("elevation_gain_m")) or 0) >= 50.0]
             if with_elev:
@@ -3140,7 +3185,11 @@ def compute_activity_hrr(
         else:
             rating = "Slow"
 
-    threshold = (float(resting_hr) + 25.0) if (resting_hr is not None and resting_hr > 30.0) else 100.0
+    threshold = (
+        max(100.0, float(round(float(resting_hr) + 35.0)))
+        if (resting_hr is not None and resting_hr > 30.0)
+        else 100.0
+    )
     calm_min: float | None = None
     calm_status = "incomplete"
     max_post_offset = 0.0
@@ -3164,6 +3213,7 @@ def compute_activity_hrr(
         "is_strength": is_strength,
         "calm_min": calm_min,
         "calm_status": calm_status,
+        "calm_threshold_bpm": int(round(threshold)),
         "curve": curve,
         "is_estimated": True,
         "sample_interval_s": 120,
