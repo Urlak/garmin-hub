@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Query
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -23,7 +24,6 @@ from garmin_hub import __version__
 from garmin_hub.analytics import (
     _normalize_pr_sport,
     compute_active_minutes,
-    compute_activity_detail_deltas,
     compute_activity_hrr,
     compute_activity_prs,
     compute_acwr,
@@ -41,7 +41,6 @@ from garmin_hub.analytics import (
     compute_weight_analytics,
     enrich_activity,
     is_training_activity,
-    parse_activity_detail,
 )
 from garmin_hub.config import Settings
 from garmin_hub.db import (
@@ -55,6 +54,7 @@ from garmin_hub.db import (
     load_activity_details_map,
     load_hr_meta_and_resting,
     load_hr_values_for_dates,
+    load_workout_reviews_by_activity,
     next_date_iso,
     upsert_activity_detail,
     upsert_activity_fit,
@@ -71,6 +71,7 @@ from garmin_hub.mcp_server import create_mcp_http_app, create_mcp_server
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
     DAILY_SERIES_FIELDS,
+    build_activity_details_payload,
     build_insights_bundle,
     build_snapshot,
     build_system_status,
@@ -151,36 +152,6 @@ class BearerAuthMiddleware:
         await self._app(scope, receive, send)
 
 
-def _load_workout_reviews_by_activity(conn: Any, *, limit: int = 200) -> dict[str, dict[str, Any]]:
-    """Index the latest saved workout_review per activity_id from successful llm_runs."""
-    rows = conn.execute(
-        """
-        SELECT created_at, summary_json
-        FROM llm_runs
-        WHERE status = 'ok' AND summary_json IS NOT NULL
-        ORDER BY id DESC
-        LIMIT ?
-        """,
-        (limit,),
-    ).fetchall()
-    reviews: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        try:
-            summary = json.loads(row["summary_json"])
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if not isinstance(summary, dict):
-            continue
-        wr = summary.get("workout_review")
-        if not isinstance(wr, dict):
-            continue
-        act_id = str(wr.get("activity_id") or "").strip()
-        if not act_id or act_id in reviews:
-            continue
-        reviews[act_id] = {**wr, "created_at": row["created_at"]}
-    return reviews
-
-
 def _format_brief_error_detail(exc: Exception) -> str:
     """Turn raw LLM provider errors into clear, actionable user-facing messages."""
     raw = f"{type(exc).__name__}: {exc}"[:360]
@@ -254,6 +225,25 @@ def create_app(
     _stop_sync = threading.Event()
     _hrr_cache: dict[tuple[str, str, str, float | None], dict[str, Any] | None] = {}
     _hrr_cache_max = 500
+    _db_init_lock = threading.Lock()
+    _db_initialized = False
+    _archive_cache_lock = threading.Lock()
+    _archive_cache_key: tuple[int, str, str] | None = None
+    _archive_cache_value: tuple[list[dict[str, Any]], dict[str, Any], list[int]] | None = None
+
+    def _ensure_db() -> None:
+        nonlocal _db_initialized
+        if _db_initialized:
+            return
+        with _db_init_lock:
+            if _db_initialized:
+                return
+            conn = connect_db(db_path)
+            try:
+                init_db(conn)
+            finally:
+                conn.close()
+            _db_initialized = True
 
     def _attach_hrr_cached(conn: Any, rows: list[Any]) -> dict[str, dict[str, Any] | None]:
         """Load intraday HR only for uncached activity dates and return {activity_id: hrr}."""
@@ -333,16 +323,14 @@ def create_app(
         user_height_cm=settings.user_height_cm,
         user_birth_year=settings.user_birth_year,
         user_gender=settings.user_gender,
+        snapshot_path=snapshot_path,
+        hrr_loader=_attach_hrr_cached,
     )
     mcp_app = create_mcp_http_app(mcp_server)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        conn = connect_db(db_path)
-        try:
-            init_db(conn)
-        finally:
-            conn.close()
+        _ensure_db()
         api_key = settings.garmin_api_key.strip()
         if background_sync:
             if api_key:
@@ -354,6 +342,8 @@ def create_app(
         _stop_sync.set()
 
     app = FastAPI(title="garmin-hub", version=__version__, lifespan=lifespan)
+    # Register GZip before BearerAuth so BearerAuth runs outermost (rejects unauthorized /mcp before compression).
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(BearerAuthMiddleware, mcp_api_key=settings.mcp_api_key)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -366,9 +356,9 @@ def create_app(
         api_key_warning = False
         has_error = False
         if db_exists:
-            conn = connect_db(db_path)
+            _ensure_db()
+            conn = connect_db(db_path, read_only=True)
             try:
-                init_db(conn)
                 sys_status = build_system_status(
                     conn,
                     api_key_expires_at=settings.garmin_api_key_expires_at,
@@ -400,9 +390,9 @@ def create_app(
         if snapshot_path.exists():
             cached = json.loads(snapshot_path.read_text(encoding="utf-8"))
             if db_path.exists():
-                conn = connect_db(db_path)
+                _ensure_db()
+                conn = connect_db(db_path, read_only=True)
                 try:
-                    init_db(conn)
                     state = get_sync_state(conn)
                 finally:
                     conn.close()
@@ -415,9 +405,9 @@ def create_app(
                 api_key_expires_at=settings.garmin_api_key_expires_at,
             )
         else:
-            conn = connect_db(db_path)
+            _ensure_db()
+            conn = connect_db(db_path, read_only=True)
             try:
-                init_db(conn)
                 payload = build_snapshot(
                     conn,
                     api_key_expires_at=settings.garmin_api_key_expires_at,
@@ -431,21 +421,23 @@ def create_app(
 
     @app.get("/api/trends")
     def get_trends(days: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
-        conn = connect_db(db_path)
+        _ensure_db()
+        conn = connect_db(db_path, read_only=True)
         try:
-            init_db(conn)
             today = user_today(conn)
             start_iso = (today - dt.timedelta(days=days - 1)).isoformat()
             baseline_start = (today - dt.timedelta(days=max(days, 90) - 1)).isoformat()
             acwr_load_start = (today - dt.timedelta(days=max(days, 90) + 60)).isoformat()
-            daily_rows = conn.execute(
+            hrr_start = (today - dt.timedelta(days=max(days, 180) - 1)).isoformat()
+            act_query_start = min(acwr_load_start, hrr_start)
+            baseline_rows = conn.execute(
                 f"""
                 SELECT {", ".join(DAILY_SERIES_FIELDS)}
                 FROM daily_metrics
                 WHERE date_iso BETWEEN ? AND ?
                 ORDER BY date_iso ASC
                 """,
-                (start_iso, today.isoformat()),
+                (baseline_start, today.isoformat()),
             ).fetchall()
             vo2_rows = conn.execute(
                 """
@@ -457,43 +449,26 @@ def create_app(
                 """,
                 (start_iso, today.isoformat()),
             ).fetchall()
-            baseline_rows = conn.execute(
-                f"""
-                SELECT {", ".join(DAILY_SERIES_FIELDS)}
-                FROM daily_metrics
-                WHERE date_iso BETWEEN ? AND ?
-                ORDER BY date_iso ASC
-                """,
-                (baseline_start, today.isoformat()),
-            ).fetchall()
-            load_rows = conn.execute(
-                """
-                SELECT date_iso, activity_type, duration_s, distance_m, avg_hr, training_load, raw_json
-                FROM activities
-                WHERE date_iso BETWEEN ? AND ?
-                """,
-                (acwr_load_start, today.isoformat()),
-            ).fetchall()
-            hrr_start = (today - dt.timedelta(days=max(days, 180) - 1)).isoformat()
-            hrr_candidate_rows = conn.execute(
+            act_rows = conn.execute(
                 """
                 SELECT activity_id, date_iso, start_time_utc, start_time_local, activity_type,
-                       duration_s, elevation_gain_m, avg_hr, max_hr, training_load, raw_json
+                       duration_s, distance_m, elevation_gain_m, avg_hr, max_hr, training_load, raw_json
                 FROM activities
                 WHERE date_iso BETWEEN ? AND ?
                 """,
-                (hrr_start, today.isoformat()),
+                (act_query_start, today.isoformat()),
             ).fetchall()
+            baseline_dicts = [dict(row) for row in baseline_rows]
+            daily_dicts = [r for r in baseline_dicts if str(r["date_iso"]) >= start_iso]
+            load_dicts = [dict(r) for r in act_rows if str(r["date_iso"]) >= acwr_load_start]
             cardio_rows = [
                 r
-                for r in hrr_candidate_rows
-                if is_training_activity(dict(r))
+                for r in act_rows
+                if str(r["date_iso"]) >= hrr_start
+                and is_training_activity(dict(r))
                 and _normalize_pr_sport(r["activity_type"]) != "strength_training"
             ]
             cardio_hrr_map = _attach_hrr_cached(conn, cardio_rows)
-            daily_dicts = [dict(row) for row in daily_rows]
-            baseline_dicts = [dict(row) for row in baseline_rows]
-            load_dicts = [dict(row) for row in load_rows]
             insights, weight_goal_kg, _hr_bounds = build_insights_bundle(
                 conn,
                 baseline_dicts,
@@ -565,9 +540,10 @@ def create_app(
         activity_type: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=400),
     ) -> dict[str, Any]:
-        conn = connect_db(db_path)
+        nonlocal _archive_cache_key, _archive_cache_value
+        _ensure_db()
+        conn = connect_db(db_path, read_only=True)
         try:
-            init_db(conn)
             today = user_today(conn)
             params: list[Any] = []
             if year is not None:
@@ -594,16 +570,45 @@ def create_app(
                 """,
                 params,
             ).fetchall()
-            all_pr_rows = conn.execute(
-                """
-                SELECT activity_id, date_iso, start_time_utc, start_time_local, activity_type,
-                       duration_s, distance_m, elevation_gain_m, avg_hr, max_hr, training_load,
-                       aerobic_te, anaerobic_te, diff_body_battery, raw_json
-                FROM activities
-                """
-            ).fetchall()
             hr_bounds = load_hr_zone_bounds(conn)
-            workout_reviews = _load_workout_reviews_by_activity(conn)
+            meta_row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_upd FROM activities"
+            ).fetchone()
+            cache_key = (
+                int(meta_row["cnt"]) if meta_row else 0,
+                str(meta_row["max_upd"]) if meta_row else "",
+                json.dumps(hr_bounds, sort_keys=True),
+            )
+            with _archive_cache_lock:
+                cached_archive = _archive_cache_value if _archive_cache_key == cache_key else None
+            if cached_archive is None:
+                all_pr_rows = conn.execute(
+                    """
+                    SELECT activity_id, date_iso, start_time_utc, start_time_local, activity_type,
+                           duration_s, distance_m, elevation_gain_m, avg_hr, max_hr, training_load,
+                           aerobic_te, anaerobic_te, diff_body_battery, raw_json
+                    FROM activities
+                    """
+                ).fetchall()
+                enriched_all_for_prs = [
+                    enrich_activity(dict(row), hr_zone_bounds=hr_bounds)
+                    for row in all_pr_rows
+                ]
+                prs = compute_activity_prs(enriched_all_for_prs)
+                available_years = sorted(
+                    {
+                        int(str(r["date_iso"])[:4])
+                        for r in all_pr_rows
+                        if r["date_iso"] and str(r["date_iso"])[:4].isdigit()
+                    },
+                    reverse=True,
+                )
+                with _archive_cache_lock:
+                    _archive_cache_key = cache_key
+                    _archive_cache_value = (enriched_all_for_prs, prs, available_years)
+            else:
+                enriched_all_for_prs, prs, available_years = cached_archive
+            workout_reviews = load_workout_reviews_by_activity(conn)
             details_map = load_activity_details_map(conn, [str(r["activity_id"]) for r in rows])
             hrr_by_activity_id = _attach_hrr_cached(conn, list(rows))
         finally:
@@ -619,14 +624,6 @@ def create_app(
             for r in rows
         ]
 
-        enriched_all_for_prs = [
-            enrich_activity(
-                dict(row),
-                hr_zone_bounds=hr_bounds,
-                hrr=hrr_by_activity_id.get(str(row["activity_id"])),
-            )
-            for row in all_pr_rows
-        ]
         hrr_by_sport = compute_sport_hrr_summary(enriched_rows)
         latest_training_context = compute_sport_context(
             enriched_all_for_prs,
@@ -651,96 +648,25 @@ def create_app(
             if ctx is not None:
                 training_context_by_sport[sp] = ctx
 
-        available_years = sorted(
-            {
-                int(str(r["date_iso"])[:4])
-                for r in all_pr_rows
-                if r["date_iso"] and str(r["date_iso"])[:4].isdigit()
-            },
-            reverse=True,
-        )
         return {
             "since": since,
             "year": year,
             "available_years": available_years,
             "count": len(enriched_rows),
             "activities": enriched_rows,
-            "prs": compute_activity_prs(enriched_all_for_prs),
+            "prs": prs,
             "hrr_by_sport": hrr_by_sport,
             "latest_training_context": latest_training_context,
             "training_context_by_sport": training_context_by_sport,
             "workout_reviews": workout_reviews,
         }
 
-    def _build_activity_details_payload(conn: Any, activity_id: str) -> dict[str, Any] | None:
-        act_row = conn.execute(
-            "SELECT activity_id, activity_type, date_iso, start_time_utc, start_time_local FROM activities WHERE activity_id = ?",
-            (str(activity_id),),
-        ).fetchone()
-        if act_row is None:
-            return None
-        detail_row = get_activity_detail(conn, str(activity_id))
-        target_sport = _normalize_pr_sport(act_row["activity_type"])
-        target_date = str(act_row["date_iso"] or "")
-        target_ts = str(act_row["start_time_utc"] or act_row["start_time_local"] or target_date)
-        prior_rows = conn.execute(
-            """
-            SELECT a.activity_id, a.activity_type, a.date_iso, a.start_time_utc, a.start_time_local, d.detail_json
-            FROM activities a
-            JOIN activity_details d ON d.activity_id = a.activity_id
-            WHERE a.activity_id != ? AND d.detail_json IS NOT NULL AND a.date_iso <= ?
-            ORDER BY COALESCE(a.start_time_utc, a.start_time_local, a.date_iso) DESC
-            LIMIT 40
-            """,
-            (str(activity_id), target_date),
-        ).fetchall()
-
-        detail = (
-            parse_activity_detail(detail_row["detail_json"], include_splits=True)
-            if (detail_row and detail_row.get("detail_json"))
-            else None
-        )
-        fit_payload: dict[str, Any] | None = None
-        if detail_row and detail_row.get("fit_summary_json"):
-            try:
-                parsed_fit = json.loads(detail_row["fit_summary_json"])
-                if isinstance(parsed_fit, dict):
-                    fit_payload = parsed_fit
-            except (TypeError, json.JSONDecodeError):
-                fit_payload = None
-
-        prior_summaries: list[dict[str, Any]] = []
-        for prow in prior_rows:
-            if _normalize_pr_sport(prow["activity_type"]) != target_sport:
-                continue
-            p_ts = str(prow["start_time_utc"] or prow["start_time_local"] or prow["date_iso"] or "")
-            if str(prow["date_iso"] or "") == target_date and p_ts >= target_ts:
-                continue
-            parsed = parse_activity_detail(prow["detail_json"], include_splits=False)
-            if parsed is not None:
-                prior_summaries.append(parsed)
-            if len(prior_summaries) >= 10:
-                break
-
-        deltas = compute_activity_detail_deltas(detail, prior_summaries)
-        return {
-            "activity_id": str(activity_id),
-            "has_detail": bool(detail),
-            "has_fit": fit_payload is not None,
-            "fit_status": detail_row.get("fit_status") if detail_row else None,
-            "detail_fetched_at": detail_row.get("detail_fetched_at") if detail_row else None,
-            "fit_fetched_at": detail_row.get("fit_fetched_at") if detail_row else None,
-            "detail": detail,
-            "deltas": deltas,
-            "fit": fit_payload,
-        }
-
     @app.get("/api/activities/{activity_id}/details")
     def get_activity_details(activity_id: str) -> Response:
-        conn = connect_db(db_path)
+        _ensure_db()
+        conn = connect_db(db_path, read_only=True)
         try:
-            init_db(conn)
-            payload = _build_activity_details_payload(conn, activity_id)
+            payload = build_activity_details_payload(conn, activity_id)
         finally:
             conn.close()
         if payload is None:
@@ -813,7 +739,7 @@ def create_app(
                                 fetched_at=fetched_at,
                             )
                             conn.commit()
-                            payload = _build_activity_details_payload(conn, aid)
+                            payload = build_activity_details_payload(conn, aid)
                         finally:
                             conn.close()
                     else:
@@ -859,7 +785,7 @@ def create_app(
                             fetched_at=fetched_at,
                         )
                         conn.commit()
-                        payload = _build_activity_details_payload(conn, aid)
+                        payload = build_activity_details_payload(conn, aid)
                     finally:
                         conn.close()
             except Exception as exc:
@@ -874,9 +800,9 @@ def create_app(
 
     @app.get("/api/briefs")
     def get_briefs(limit: int = Query(default=14, ge=1, le=50)) -> dict[str, Any]:
-        conn = connect_db(db_path)
+        _ensure_db()
+        conn = connect_db(db_path, read_only=True)
         try:
-            init_db(conn)
             rows = conn.execute(
                 """
                 SELECT id, created_at, window_days, provider, model, input_tokens, output_tokens, cost_usd, latency_ms, summary_json
@@ -1054,9 +980,9 @@ def create_app(
 
     @app.get("/api/year-reviews")
     def get_year_reviews() -> dict[str, Any]:
-        conn = connect_db(db_path)
+        _ensure_db()
+        conn = connect_db(db_path, read_only=True)
         try:
-            init_db(conn)
             today = user_today(conn)
             years = list_available_years(conn, today=today)
             summaries: dict[str, dict[str, Any]] = {}

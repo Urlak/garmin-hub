@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from garmin_hub.analytics import (
+    _normalize_pr_sport,
     build_day_energy_timeline,
     build_nocturnal_hr_curve,
     compute_active_minutes,
+    compute_activity_detail_deltas,
     compute_acwr,
     compute_baselines,
     compute_cardio_and_load,
@@ -33,6 +35,7 @@ from garmin_hub.analytics import (
     compute_weight_analytics,
     enrich_activity,
     has_core_daily_metrics,
+    parse_activity_detail,
     parse_fitness_age_levers,
     parse_hr_profile,
     parse_hr_zone_bounds,
@@ -40,7 +43,13 @@ from garmin_hub.analytics import (
     select_latest_vo2_max,
     vo2_max_norms,
 )
-from garmin_hub.db import get_sync_state, get_user_tz_offset_minutes, list_service_events, user_today
+from garmin_hub.db import (
+    get_activity_detail,
+    get_sync_state,
+    get_user_tz_offset_minutes,
+    list_service_events,
+    user_today,
+)
 
 SCHEMA_VERSION = 1
 KEY_WARNING_DAYS = 30
@@ -740,6 +749,79 @@ def build_system_status(
         "llm": latest_llm,
         "counts": counts,
         "recent_events": list_service_events(conn, limit=event_limit, level=event_level),
+    }
+
+
+def build_activity_details_payload(
+    conn: sqlite3.Connection,
+    activity_id: str,
+    *,
+    include_fit_series: bool = True,
+) -> dict[str, Any] | None:
+    """Build non-PII/non-GPS activity details, same-sport deltas, and optional FIT summary."""
+    act_row = conn.execute(
+        "SELECT activity_id, activity_type, date_iso, start_time_utc, start_time_local FROM activities WHERE activity_id = ?",
+        (str(activity_id),),
+    ).fetchone()
+    if act_row is None:
+        return None
+    detail_row = get_activity_detail(conn, str(activity_id))
+    target_sport = _normalize_pr_sport(act_row["activity_type"])
+    target_date = str(act_row["date_iso"] or "")
+    target_ts = str(act_row["start_time_utc"] or act_row["start_time_local"] or target_date)
+    prior_rows = conn.execute(
+        """
+        SELECT a.activity_id, a.activity_type, a.date_iso, a.start_time_utc, a.start_time_local, d.detail_json
+        FROM activities a
+        JOIN activity_details d ON d.activity_id = a.activity_id
+        WHERE a.activity_id != ? AND d.detail_json IS NOT NULL AND a.date_iso <= ?
+        ORDER BY COALESCE(a.start_time_utc, a.start_time_local, a.date_iso) DESC
+        LIMIT 40
+        """,
+        (str(activity_id), target_date),
+    ).fetchall()
+
+    detail = (
+        parse_activity_detail(detail_row["detail_json"], include_splits=True)
+        if (detail_row and detail_row.get("detail_json"))
+        else None
+    )
+    fit_payload: dict[str, Any] | None = None
+    if detail_row and detail_row.get("fit_summary_json"):
+        try:
+            parsed_fit = json.loads(detail_row["fit_summary_json"])
+            if isinstance(parsed_fit, dict):
+                if include_fit_series:
+                    fit_payload = parsed_fit
+                else:
+                    fit_payload = {k: v for k, v in parsed_fit.items() if k != "series"}
+        except (TypeError, json.JSONDecodeError):
+            fit_payload = None
+
+    prior_summaries: list[dict[str, Any]] = []
+    for prow in prior_rows:
+        if _normalize_pr_sport(prow["activity_type"]) != target_sport:
+            continue
+        p_ts = str(prow["start_time_utc"] or prow["start_time_local"] or prow["date_iso"] or "")
+        if str(prow["date_iso"] or "") == target_date and p_ts >= target_ts:
+            continue
+        parsed = parse_activity_detail(prow["detail_json"], include_splits=False)
+        if parsed is not None:
+            prior_summaries.append(parsed)
+        if len(prior_summaries) >= 10:
+            break
+
+    deltas = compute_activity_detail_deltas(detail, prior_summaries)
+    return {
+        "activity_id": str(activity_id),
+        "has_detail": bool(detail),
+        "has_fit": fit_payload is not None,
+        "fit_status": detail_row.get("fit_status") if detail_row else None,
+        "detail_fetched_at": detail_row.get("detail_fetched_at") if detail_row else None,
+        "fit_fetched_at": detail_row.get("fit_fetched_at") if detail_row else None,
+        "detail": detail,
+        "deltas": deltas,
+        "fit": fit_payload,
     }
 
 

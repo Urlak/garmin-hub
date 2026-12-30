@@ -267,6 +267,10 @@ CREATE TABLE IF NOT EXISTS service_events (
     details_json TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_activities_date_iso ON activities (date_iso DESC);
+
+CREATE INDEX IF NOT EXISTS idx_llm_runs_status_id ON llm_runs (status, id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_service_events_ts ON service_events (id DESC);
 
 CREATE TABLE IF NOT EXISTS year_reviews (
@@ -299,12 +303,13 @@ CREATE TABLE IF NOT EXISTS activity_details (
 """
 
 
-def connect_db(db_path: Path) -> sqlite3.Connection:
-    """Open SQLite connection with WAL mode, foreign keys, and dict-like rows."""
+def connect_db(db_path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+    """Open SQLite connection with row factory, foreign keys, and busy timeout."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    if not read_only:
+        conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.execute("PRAGMA busy_timeout=5000;")
     return conn
@@ -632,6 +637,36 @@ def load_activity_details_map(
         for row in rows:
             out[str(row["activity_id"])] = dict(row)
     return out
+
+
+def load_workout_reviews_by_activity(conn: sqlite3.Connection, *, limit: int = 200) -> dict[str, dict[str, Any]]:
+    """Index the latest saved workout_review per activity_id from successful llm_runs."""
+    rows = conn.execute(
+        """
+        SELECT created_at, summary_json
+        FROM llm_runs
+        WHERE status = 'ok' AND summary_json IS NOT NULL
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    reviews: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            summary = json.loads(row["summary_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(summary, dict):
+            continue
+        wr = summary.get("workout_review")
+        if not isinstance(wr, dict):
+            continue
+        act_id = str(wr.get("activity_id") or "").strip()
+        if not act_id or act_id in reviews:
+            continue
+        reviews[act_id] = {**wr, "created_at": row["created_at"]}
+    return reviews
 
 
 def list_service_events(

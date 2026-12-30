@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -27,11 +27,14 @@ from garmin_hub.analytics import (
 )
 from garmin_hub.db import (
     connect_db,
+    get_sync_state,
     get_year_review,
     init_db,
     list_available_years,
+    load_activity_details_map,
     load_hr_meta_and_resting,
     load_hr_values_for_dates,
+    load_workout_reviews_by_activity,
     next_date_iso,
     user_today,
 )
@@ -39,10 +42,19 @@ from garmin_hub.year_review import build_year_review_llm_context, compute_year_r
 from garmin_hub.snapshot import (
     ACTIVITY_SNAPSHOT_FIELDS,
     DAILY_SERIES_FIELDS,
+    build_activity_details_payload,
     build_snapshot,
     build_system_status,
     load_hr_zone_bounds,
+    refresh_snapshot_meta,
 )
+
+RAW_DAILY_JSON_FIELDS = (
+    "sleep_need_factors_json",
+    "sleep_score_qualifiers_json",
+    "bb_events_json",
+)
+DAILY_METRICS_MCP_FIELDS = tuple(f for f in DAILY_SERIES_FIELDS if f not in RAW_DAILY_JSON_FIELDS)
 
 SLEEP_COLUMNS = (
     "date_iso",
@@ -66,8 +78,6 @@ SLEEP_COLUMNS = (
     "breathing_disruption",
     "hr_nadir_ts",
     "hr_nadir_offset_pct",
-    "sleep_need_factors_json",
-    "sleep_score_qualifiers_json",
 )
 
 RECOVERY_COLUMNS = (
@@ -135,6 +145,62 @@ def _resolve_date_range(
     return start, end
 
 
+def _strip_nulls(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if v is not None}
+
+
+def _compact_overview_for_mcp(snap: dict[str, Any]) -> dict[str, Any]:
+    """Strip UI-only chart series, raw JSON strings, duplicates, and null keys for compact MCP context."""
+    today_raw = snap.get("today")
+    today_compact = (
+        {
+            k: v
+            for k, v in today_raw.items()
+            if v is not None and k not in RAW_DAILY_JSON_FIELDS
+        }
+        if isinstance(today_raw, Mapping)
+        else today_raw
+    )
+
+    insights_raw = snap.get("insights")
+    insights_compact: Any = insights_raw
+    if isinstance(insights_raw, Mapping):
+        insights_copy = {k: v for k, v in insights_raw.items() if k != "hr_zones_profile"}
+        sleep_intel = insights_copy.get("sleep_intelligence")
+        if isinstance(sleep_intel, Mapping):
+            sleep_copy = dict(sleep_intel)
+            hr_curve = sleep_copy.get("hr_curve")
+            if isinstance(hr_curve, Mapping):
+                sleep_copy["hr_curve"] = {
+                    k: hr_curve[k]
+                    for k in ("min_bpm", "min_time", "bed_time", "wake_time", "status")
+                    if k in hr_curve and hr_curve[k] is not None
+                }
+            sched = sleep_copy.get("schedule_7d")
+            if isinstance(sched, Mapping):
+                sched_copy = {k: v for k, v in sched.items() if k != "axis_labels"}
+                nights = sched_copy.get("nights")
+                if isinstance(nights, list):
+                    sched_copy["nights"] = [
+                        {k: v for k, v in n.items() if k not in ("left_pct", "width_pct")}
+                        if isinstance(n, Mapping)
+                        else n
+                        for n in nights
+                    ]
+                sleep_copy["schedule_7d"] = sched_copy
+            insights_copy["sleep_intelligence"] = sleep_copy
+        insights_compact = insights_copy
+
+    return {
+        "schema_version": snap["schema_version"],
+        "meta": snap["meta"],
+        "today": today_compact,
+        "baselines": snap["baselines"],
+        "insights": insights_compact,
+        "llm_brief": snap["llm_brief"],
+    }
+
+
 def create_mcp_server(
     db_path: Path,
     *,
@@ -142,8 +208,10 @@ def create_mcp_server(
     user_height_cm: float | None = None,
     user_birth_year: int | None = None,
     user_gender: str | None = None,
+    snapshot_path: Path | None = None,
+    hrr_loader: Callable[[Any, list[Any]], dict[str, dict[str, Any] | None]] | None = None,
 ) -> MCPServer:
-    """Create a read-only MCPServer whose tools read exclusively from local SQLite."""
+    """Create a read-only MCPServer whose tools read exclusively from local SQLite / snapshot."""
     mcp = MCPServer(
         name="garmin-hub",
         instructions=(
@@ -151,19 +219,42 @@ def create_mcp_server(
             "Never calls Garmin upstream APIs. All date ranges are bounded to keep context compact."
         ),
     )
+    _db_initialized = False
 
     @contextmanager
     def _open_db() -> Generator[Any, None, None]:
-        conn = connect_db(db_path)
-        try:
-            init_db(conn)
-            yield conn
-        finally:
-            conn.close()
+        nonlocal _db_initialized
+        if not _db_initialized:
+            conn = connect_db(db_path)
+            try:
+                init_db(conn)
+                _db_initialized = True
+                yield conn
+            finally:
+                conn.close()
+        else:
+            conn = connect_db(db_path, read_only=True)
+            try:
+                yield conn
+            finally:
+                conn.close()
 
     @mcp.tool()
     def garmin_get_overview() -> dict[str, Any]:
-        """Return sync metadata, key expiry warning, latest daily metrics, VO2 max, baselines, and latest LLM brief."""
+        """Return compact sync metadata, latest daily metrics, VO2 max, baselines, insights, and latest LLM brief."""
+        if snapshot_path is not None and snapshot_path.exists():
+            cached = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            with _open_db() as conn:
+                state = get_sync_state(conn)
+            meta = dict(cached.get("meta") or {})
+            meta["last_error"] = state.get("last_error") or None
+            meta["last_attempt_at"] = state.get("last_attempt_at") or meta.get("last_attempt_at")
+            snap = refresh_snapshot_meta(
+                {**cached, "meta": meta},
+                api_key_expires_at=api_key_expires_at,
+            )
+            return _compact_overview_for_mcp(snap)
+
         with _open_db() as conn:
             snap = build_snapshot(
                 conn,
@@ -172,14 +263,7 @@ def create_mcp_server(
                 user_birth_year=user_birth_year,
                 user_gender=user_gender,
             )
-        return {
-            "schema_version": snap["schema_version"],
-            "meta": snap["meta"],
-            "today": snap["today"],
-            "baselines": snap["baselines"],
-            "insights": snap["insights"],
-            "llm_brief": snap["llm_brief"],
-        }
+        return _compact_overview_for_mcp(snap)
 
     @mcp.tool()
     def garmin_get_daily_metrics(
@@ -192,7 +276,7 @@ def create_mcp_server(
             start, end = _resolve_date_range(start_date, end_date, days, max_days=90, today=user_today(conn))
             rows = conn.execute(
                 f"""
-                SELECT {", ".join(DAILY_SERIES_FIELDS)}
+                SELECT {", ".join(DAILY_METRICS_MCP_FIELDS)}
                 FROM daily_metrics
                 WHERE date_iso BETWEEN ? AND ?
                 ORDER BY date_iso ASC
@@ -203,7 +287,7 @@ def create_mcp_server(
             "start_date": start.isoformat(),
             "end_date": end.isoformat(),
             "count": len(rows),
-            "days": [dict(row) for row in rows],
+            "days": [_strip_nulls(dict(row)) for row in rows],
         }
 
     @mcp.tool()
@@ -239,7 +323,7 @@ def create_mcp_server(
             "sleep_regularity_std_min": baselines["sleep_regularity_std_min"],
             "sleep_delta_min": baselines["sleep_delta_min"],
             "sleep_intelligence": sleep_intel,
-            "days": [dict(row) for row in rows],
+            "days": [_strip_nulls(dict(row)) for row in rows],
         }
 
     @mcp.tool()
@@ -277,7 +361,7 @@ def create_mcp_server(
             "medians_7d": baselines["medians_7d"],
             "medians_28d": baselines["medians_28d"],
             "health_signals": health_signals,
-            "days": [dict(row) for row in rows],
+            "days": [_strip_nulls(dict(row)) for row in rows],
         }
 
     @mcp.tool()
@@ -309,7 +393,7 @@ def create_mcp_server(
         activity_type: str | None = None,
         limit: int = 30,
     ) -> dict[str, Any]:
-        """List recent workouts from SQLite with optional activity_type filter (max 100 items)."""
+        """List recent workouts from SQLite with optional activity_type filter, detail/FIT flags, HRR, and review flags (max 100 items)."""
         bounded_days = _clamp(days, 1, 365)
         bounded_limit = _clamp(limit, 1, 100)
 
@@ -323,7 +407,7 @@ def create_mcp_server(
             params.append(bounded_limit)
             rows = conn.execute(
                 f"""
-                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, raw_json
+                SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
                 FROM activities
                 WHERE date_iso >= ? {type_clause}
                 ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
@@ -332,12 +416,37 @@ def create_mcp_server(
                 params,
             ).fetchall()
             hr_bounds = load_hr_zone_bounds(conn)
+            details_map = load_activity_details_map(conn, [str(r["activity_id"]) for r in rows])
+            reviews_map = load_workout_reviews_by_activity(conn)
+            hrr_map = hrr_loader(conn, list(rows)) if hrr_loader is not None else {}
+        activities: list[dict[str, Any]] = []
+        for row in rows:
+            aid = str(row["activity_id"])
+            enriched = enrich_activity(
+                dict(row),
+                hr_zone_bounds=hr_bounds,
+                hrr=hrr_map.get(aid),
+                detail_row=details_map.get(aid),
+            )
+            enriched["has_workout_review"] = aid in reviews_map
+            activities.append(enriched)
         return {
             "since": start_iso,
             "activity_type": activity_type,
-            "count": len(rows),
-            "activities": [enrich_activity(dict(row), hr_zone_bounds=hr_bounds) for row in rows],
+            "count": len(activities),
+            "activities": activities,
         }
+
+    @mcp.tool()
+    def garmin_get_activity_details(activity_id: str) -> dict[str, Any]:
+        """Return cached activity details (splits, biomechanics, stamina/RPE, deltas), FIT summary (without raw series), and saved AI workout review."""
+        aid = str(activity_id).strip()
+        with _open_db() as conn:
+            payload = build_activity_details_payload(conn, aid, include_fit_series=False)
+            if payload is None:
+                return {"found": False, "activity_id": aid}
+            workout_review = load_workout_reviews_by_activity(conn).get(aid)
+        return {"found": True, **payload, "workout_review": workout_review}
 
     @mcp.tool()
     def garmin_get_trends(window_days: int = 7, baseline_days: int = 28) -> dict[str, Any]:
@@ -376,26 +485,30 @@ def create_mcp_server(
                 if is_training_activity(dict(r))
                 and _normalize_pr_sport(r["activity_type"]) != "strength_training"
             ]
-            cardio_dates = [str(r["date_iso"]) for r in cardio_rows if r.get("date_iso")]
-            hr_meta, resting_map = load_hr_meta_and_resting(conn, cardio_dates) if cardio_dates else ({}, {})
-            hr_dates_needed: set[str] = set()
-            for r in cardio_rows:
-                d_iso = str(r.get("date_iso") or "")
-                d_next = next_date_iso(d_iso) or ""
-                if d_iso and d_iso in hr_meta:
-                    hr_dates_needed.add(d_iso)
-                if d_next and d_next in hr_meta:
-                    hr_dates_needed.add(d_next)
-            hr_values_map = load_hr_values_for_dates(conn, sorted(hr_dates_needed)) if hr_dates_needed else {}
-        cardio_enriched: list[dict[str, Any]] = []
-        for r in cardio_rows:
-            d_iso = str(r.get("date_iso") or "")
-            d_next = next_date_iso(d_iso) or ""
-            merged_vals = list(hr_values_map.get(d_iso, ()))
-            if d_next and d_next in hr_values_map:
-                merged_vals.extend(hr_values_map[d_next])
-            hrr = compute_activity_hrr(r, merged_vals or None, resting_hr=resting_map.get(d_iso))
-            cardio_enriched.append({**r, "hrr": hrr})
+            if hrr_loader is not None:
+                hrr_by_id = hrr_loader(conn, cardio_rows)
+                cardio_enriched = [{**r, "hrr": hrr_by_id.get(str(r["activity_id"]))} for r in cardio_rows]
+            else:
+                cardio_dates = [str(r["date_iso"]) for r in cardio_rows if r.get("date_iso")]
+                hr_meta, resting_map = load_hr_meta_and_resting(conn, cardio_dates) if cardio_dates else ({}, {})
+                hr_dates_needed: set[str] = set()
+                for r in cardio_rows:
+                    d_iso = str(r.get("date_iso") or "")
+                    d_next = next_date_iso(d_iso) or ""
+                    if d_iso and d_iso in hr_meta:
+                        hr_dates_needed.add(d_iso)
+                    if d_next and d_next in hr_meta:
+                        hr_dates_needed.add(d_next)
+                hr_values_map = load_hr_values_for_dates(conn, sorted(hr_dates_needed)) if hr_dates_needed else {}
+                cardio_enriched = []
+                for r in cardio_rows:
+                    d_iso = str(r.get("date_iso") or "")
+                    d_next = next_date_iso(d_iso) or ""
+                    merged_vals = list(hr_values_map.get(d_iso, ()))
+                    if d_next and d_next in hr_values_map:
+                        merged_vals.extend(hr_values_map[d_next])
+                    hrr = compute_activity_hrr(r, merged_vals or None, resting_hr=resting_map.get(d_iso))
+                    cardio_enriched.append({**r, "hrr": hrr})
         row_dicts = [dict(row) for row in rows]
         baselines = compute_baselines(row_dicts, today=today)
         comparison = compute_window_comparison(

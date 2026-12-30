@@ -240,7 +240,7 @@ uv run garmin-hub compare-llm --models "openrouter:deepseek/deepseek-chat,openro
 ### HTTP Endpoints & MCP Tools
 
 - **REST & UI:** `GET /` (responsive dark/light dashboard), `GET /health`, `GET /garmin.json` (`Cache-Control: no-store`), `GET /api/trends?days=30`, `GET /api/activities?days=90`, `GET /api/briefs?limit=14`, `POST /api/sync`, `POST /api/brief` (optional `?activity_id=<id>` for a single workout review).
-- **MCP (`POST /mcp`, read-only, Bearer auth):** `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`.
+- **MCP (`POST /mcp`, read-only, Bearer auth):** `garmin_get_overview`, `garmin_get_daily_metrics`, `garmin_get_sleep`, `garmin_get_recovery`, `garmin_get_vo2_max`, `garmin_list_activities`, `garmin_get_activity_details`, `garmin_get_trends`, `garmin_get_llm_briefs`, `garmin_get_system_status`, `garmin_get_year_review`.
 
 ### Architecture, Status & Development
 

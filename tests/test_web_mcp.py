@@ -32,6 +32,7 @@ EXPECTED_MCP_TOOLS = {
     "garmin_get_recovery",
     "garmin_get_vo2_max",
     "garmin_list_activities",
+    "garmin_get_activity_details",
     "garmin_get_trends",
     "garmin_get_llm_briefs",
     "garmin_get_system_status",
@@ -1079,6 +1080,218 @@ class TestWebAndMcp(unittest.TestCase):
                 cached = client.get("/api/activities/run-fit/details")
                 self.assertEqual(cached.status_code, 200)
                 self.assertTrue(cached.json()["has_fit"])
+
+    def test_mcp_activity_details_compaction_gzip_and_archive_cache(self) -> None:
+        from garmin_hub.db import upsert_activity, upsert_activity_detail, upsert_activity_fit
+
+        secret = "test-mcp-opt-token"
+        headers = {
+            "Authorization": f"Bearer {secret}",
+            "Accept": "application/json, text/event-stream",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            _seed_db(data_dir)
+            today_iso = dt.date.today().isoformat()
+            now_iso = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                upsert_daily_metric(
+                    conn,
+                    today_iso,
+                    {
+                        "sleep_need_factors_json": '{"baseline_min":470}',
+                        "sleep_score_qualifiers_json": '{"duration":"GOOD"}',
+                        "bb_events_json": '[{"type":"SLEEP","impact":40}]',
+                    },
+                    now_iso,
+                )
+                upsert_activity_detail(
+                    conn,
+                    "1001",
+                    {
+                        "summaryDTO": {"recoveryHeartRate": 30, "groundContactTime": 250.0},
+                        "splitSummaries": [{"splitType": "RWD_RUN", "distance": 5000.0, "averageHR": 142}],
+                    },
+                    now_iso,
+                )
+                upsert_activity_fit(
+                    conn,
+                    "1001",
+                    fit_summary={
+                        "parser_version": 1,
+                        "x_axis": "active_min",
+                        "series": {"t_min": [0.0, 5.0], "hr": [140, 150]},
+                        "insights": {"hr_drift_bpm": 4, "pace_split": "even"},
+                        "laps": [{"index": 1, "duration_s": 300}],
+                    },
+                    fit_status="ok",
+                    parser_version=1,
+                    fetched_at=now_iso,
+                )
+                insert_llm_run(
+                    conn,
+                    created_at=now_iso,
+                    window_days=14,
+                    provider="openrouter",
+                    model="deepseek/deepseek-chat",
+                    prompt_hash="wr1",
+                    input_tokens=100,
+                    output_tokens=50,
+                    cost_usd=0.0001,
+                    latency_ms=400,
+                    summary_json=json.dumps(
+                        {
+                            "headline": "Good run",
+                            "workout_review": {
+                                "activity_id": "1001",
+                                "date_iso": today_iso,
+                                "sport": "running",
+                                "headline": "Smooth aerobic base",
+                            },
+                        }
+                    ),
+                    status="ok",
+                    error_text=None,
+                )
+                conn.commit()
+                write_snapshot_atomic(
+                    build_snapshot(conn, api_key_expires_at="2027-12-01"),
+                    data_dir / "garmin.json",
+                )
+            finally:
+                conn.close()
+
+            app = create_app(_make_settings(data_dir, mcp_api_key=secret))
+            with TestClient(app) as client:
+                # 1. GZip compresses large REST JSON payloads when requested.
+                gz_resp = client.get("/garmin.json", headers={"Accept-Encoding": "gzip"})
+                self.assertEqual(gz_resp.status_code, 200)
+                self.assertEqual(gz_resp.headers.get("content-encoding"), "gzip")
+
+                # 2. Overview compaction drops raw *_json strings, hr_zones_profile, chart points, and null keys.
+                ov_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_get_overview", "arguments": {}},
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(ov_resp.status_code, 200)
+                ov = _parse_tool_payload(ov_resp.json())
+                self.assertEqual(ov["today"]["steps"], 8123)
+                self.assertNotIn("sleep_need_factors_json", ov["today"])
+                self.assertNotIn("sleep_score_qualifiers_json", ov["today"])
+                self.assertNotIn("bb_events_json", ov["today"])
+                self.assertTrue(all(v is not None for v in ov["today"].values()))
+                self.assertNotIn("hr_zones_profile", ov["insights"])
+                self.assertIn("pmc", ov["insights"])
+                self.assertIn("data_coverage", ov["insights"])
+                hr_curve = ov["insights"]["sleep_intelligence"].get("hr_curve")
+                if isinstance(hr_curve, dict):
+                    self.assertNotIn("points", hr_curve)
+                sched = ov["insights"]["sleep_intelligence"].get("schedule_7d")
+                if isinstance(sched, dict):
+                    self.assertNotIn("axis_labels", sched)
+                    for night in sched.get("nights", []):
+                        self.assertNotIn("left_pct", night)
+                        self.assertNotIn("width_pct", night)
+
+                # 3. garmin_get_daily_metrics strips raw *_json and null keys.
+                dm_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_get_daily_metrics", "arguments": {"days": 7}},
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(dm_resp.status_code, 200)
+                dm_day = _parse_tool_payload(dm_resp.json())["days"][0]
+                self.assertNotIn("sleep_need_factors_json", dm_day)
+                self.assertTrue(all(v is not None for v in dm_day.values()))
+
+                # 4. garmin_list_activities exposes detail/FIT/review flags.
+                list_act_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 12,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_list_activities", "arguments": {"days": 7}},
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(list_act_resp.status_code, 200)
+                act_item = _parse_tool_payload(list_act_resp.json())["activities"][0]
+                self.assertTrue(act_item["has_detail"])
+                self.assertTrue(act_item["has_fit"])
+                self.assertTrue(act_item["has_workout_review"])
+                self.assertEqual(act_item["detail_summary"]["watch_hrr_2m_bpm"], 30)
+
+                # 5. garmin_get_activity_details returns details + FIT without series + workout_review.
+                det_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 13,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_get_activity_details", "arguments": {"activity_id": "1001"}},
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(det_resp.status_code, 200)
+                det = _parse_tool_payload(det_resp.json())
+                self.assertTrue(det["found"])
+                self.assertTrue(det["has_detail"])
+                self.assertTrue(det["has_fit"])
+                self.assertNotIn("series", det["fit"])
+                self.assertEqual(det["fit"]["insights"]["hr_drift_bpm"], 4)
+                self.assertEqual(len(det["fit"]["laps"]), 1)
+                self.assertEqual(det["workout_review"]["headline"], "Smooth aerobic base")
+
+                missing_det_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 14,
+                        "method": "tools/call",
+                        "params": {"name": "garmin_get_activity_details", "arguments": {"activity_id": "missing-999"}},
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(missing_det_resp.status_code, 200)
+                self.assertFalse(_parse_tool_payload(missing_det_resp.json())["found"])
+
+                # 6. Archive cache invalidates immediately when a new activity is inserted.
+                first_years = client.get("/api/activities?days=30").json()["available_years"]
+                self.assertNotIn(2024, first_years)
+                conn = connect_db(data_dir / "garmin.sqlite")
+                try:
+                    upsert_activity(
+                        conn,
+                        {
+                            "activity_id": "2024-1",
+                            "start_time_utc": "2024-06-15 08:00:00",
+                            "start_time_local": "2024-06-15 10:00:00",
+                            "date_iso": "2024-06-15",
+                            "activity_type": "running",
+                            "duration_s": 1800.0,
+                            "distance_m": 6000.0,
+                            "raw_json": "{}",
+                        },
+                        "2026-12-30T23:59:59Z",
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                updated_years = client.get("/api/activities?days=30").json()["available_years"]
+                self.assertIn(2024, updated_years)
 
 
 if __name__ == "__main__":
