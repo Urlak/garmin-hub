@@ -2713,15 +2713,33 @@ def compute_daily_load_target(
         for day, val in daily_load.items()
         if start_28d <= day <= target_today and val > 0
     ]
+    training_dates_28d: set[dt.date] = set()
+    for act in activities:
+        day = _parse_date(act.get("date_iso"))
+        if day is None or not (start_28d <= day <= target_today):
+            continue
+        if not act.get("activity_type") or is_training_activity(act):
+            training_dates_28d.add(day)
+    training_loads_28d = [
+        daily_load[day]
+        for day in training_dates_28d
+        if daily_load.get(day, 0.0) > 0
+    ]
     ctl_raw = _as_float((pmc or {}).get("ctl"))
     if len(active_loads_28d) < 3 and (ctl_raw is None or ctl_raw < 5.0):
         return None
 
-    if ctl_raw is not None and ctl_raw >= 5.0:
-        baseline = ctl_raw
-    else:
+    if len(training_loads_28d) >= 3:
+        med_load = _median_or_none(training_loads_28d)
+    elif len(active_loads_28d) >= 3:
         med_load = _median_or_none(active_loads_28d)
-        baseline = max(4.0, float(med_load if med_load is not None else 4.0))
+    else:
+        med_load = None
+    baseline = max(
+        4.0,
+        float(med_load) if med_load is not None else 0.0,
+        float(ctl_raw) if ctl_raw is not None else 0.0,
+    )
 
     today_score = _as_float((readiness or {}).get("score"))
     min_load, max_load, band_label = _load_target_band(baseline, today_score)
@@ -2743,7 +2761,7 @@ def compute_daily_load_target(
         day_load = float(daily_load.get(d_obj, 0.0))
         day_score = _as_float(readiness_series.get(d_iso))
         day_ctl = _as_float(pmc_series.get(d_iso, {}).get("ctl"))
-        day_base = day_ctl if (day_ctl is not None and day_ctl >= 5.0) else baseline
+        day_base = max(day_ctl if (day_ctl is not None and day_ctl >= 5.0) else 0.0, baseline)
         d_min, d_max, _ = _load_target_band(day_base, day_score)
         if day_load <= 0 and not (d_min == 0 and day_score is not None):
             continue

@@ -1260,6 +1260,20 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(light["tracked_days_7d"], 3)
         self.assertEqual(light["days_on_target_7d"], 3)
 
+        # 2-3x/week athlete: push-day target must align with workout-day load (~34-70), not calendar CTL (~10.5)
+        mixed_acts = [
+            {"date_iso": (today - dt.timedelta(days=2)).isoformat(), "activity_type": "running", "training_load": 58.0, "duration_s": 1260.0},
+            {"date_iso": (today - dt.timedelta(days=5)).isoformat(), "activity_type": "floor_climbing", "training_load": 26.0, "duration_s": 660.0},
+            {"date_iso": (today - dt.timedelta(days=9)).isoformat(), "activity_type": "strength_training", "training_load": 40.0, "duration_s": 2400.0},
+            {"date_iso": (today - dt.timedelta(days=1)).isoformat(), "activity_type": "walking", "training_load": 4.0, "duration_s": 1800.0},
+            {"date_iso": (today - dt.timedelta(days=3)).isoformat(), "activity_type": "casual_walking", "training_load": 4.0, "duration_s": 1500.0},
+        ]
+        mixed_push = compute_daily_load_target(daily_rows, mixed_acts, {"score": 88}, {"ctl": 10.5}, today=today)
+        assert mixed_push is not None
+        self.assertEqual(mixed_push["band_label"], "Push day")
+        self.assertGreaterEqual(mixed_push["min_load"], 25)
+        self.assertGreaterEqual(mixed_push["max_load"], 55)
+
     def test_build_day_energy_timeline_parses_raw_and_fallback(self) -> None:
         raw_list = [
             {

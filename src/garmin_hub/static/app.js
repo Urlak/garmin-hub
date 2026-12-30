@@ -3064,7 +3064,11 @@ function garminHub() {
       if (ch !== null && ch !== undefined) parts.push(`+${ch}`);
       if (dr !== null && dr !== undefined) parts.push(`−${Math.abs(dr)}`);
       let line = parts.length ? `${parts.join(' / ')} today` : 'No charge data';
-      if (stress !== null && stress !== undefined) line += ` · Stress ${stress}`;
+      if (stress !== null && stress !== undefined) {
+        const sNum = Number(stress);
+        const stressLabel = sNum >= 45 ? 'High' : (sNum >= 35 ? 'Moderate' : 'Low');
+        line += ` · Stress ${stress} · ${stressLabel}`;
+      }
       return line;
     },
 
@@ -3143,6 +3147,9 @@ function garminHub() {
           sub: rhrDelta !== null && rhrDelta !== undefined
             ? (Math.abs(rhrDelta) < 0.2 ? 'Normal (28d)' : `${rhrDelta > 0 ? '+' : '−'}${Math.abs(Math.round(Number(rhrDelta)))} vs 28d`)
             : '28d norm',
+          subColor: rhrDelta !== null && rhrDelta !== undefined
+            ? (rhrDelta <= -2 ? 'var(--success)' : (rhrDelta >= 3 ? 'var(--warning)' : ''))
+            : '',
           center: rhr !== null && rhr !== undefined ? String(rhr) : '—',
           pct: 0,
           color: rhrDelta !== null && rhrDelta !== undefined && rhrDelta >= 3 ? 'var(--warning)' : 'var(--c-rhr)',
@@ -3182,7 +3189,8 @@ function garminHub() {
         },
         {
           id: 'active',
-          label: 'Active',
+          label: 'Intensity',
+          title: 'Garmin Intensity Minutes (moderate + 2× vigorous)',
           valueText: activeMin !== null && activeMin !== undefined ? `${activeMin}m` : '—',
           goalText: `${activeGoal}m`,
           pct: Math.max(0, Math.min(100, activeMin !== null && activeMin !== undefined ? Math.round((activeMin / activeGoal) * 100) : 0)),
@@ -3305,7 +3313,7 @@ function garminHub() {
       const lastCoreDate = coreDaily.length > 0 ? coreDaily[coreDaily.length - 1].date_iso : null;
       const endIso = [t.date_iso, lastCoreDate].filter(Boolean).sort().pop() || localTodayIso();
       const dateRange = buildDateRange(endIso, days);
-      const labels = dateRange.map((d) => d.slice(5));
+      const labels = dateRange.map((d) => this.formatShortDate(d));
 
       const makeSeries = (fn) => dateRange.map((d) => (byDate.has(d) ? fn(byDate.get(d)) : null));
 
@@ -3359,6 +3367,7 @@ function garminHub() {
             : '—';
           return {
             title: 'Sleep',
+            unit: 'h',
             latest: this.fmtDuration(t.sleep_seconds),
             badge: t.sleep_score !== null && t.sleep_score !== undefined ? `Score ${t.sleep_score}` : '',
             badgeColor: 'var(--c-sleep)',
@@ -3384,6 +3393,7 @@ function garminHub() {
           const goal = Math.max(15, Math.round((t.intensity_goal_min || 150) / 7));
           return {
             title: 'Active Minutes',
+            unit: 'min',
             latest: t.active_minutes !== null && t.active_minutes !== undefined ? `${t.active_minutes} min` : '—',
             badge: `Goal ${goal}m / day`,
             badgeColor: 'var(--c-active)',
@@ -3509,6 +3519,7 @@ function garminHub() {
             : b.rhr_delta;
           return {
             title: 'Resting HR',
+            unit: 'bpm',
             latest: t.resting_hr !== null && t.resting_hr !== undefined ? `${t.resting_hr} bpm` : '—',
             badge: rhrDiff !== null && rhrDiff !== undefined
               ? (rhrDiff > 0 ? `+${rhrDiff} vs 28d` : (rhrDiff < 0 ? `−${Math.abs(rhrDiff)} vs 28d` : '0 vs 28d'))
@@ -3553,6 +3564,7 @@ function garminHub() {
           }
           return {
             title: 'Weight',
+            unit: 'kg',
             latest: t.weight ? `${w.value.toFixed(1)} kg` : '—',
             badge: toGoalBadge,
             badgeColor: 'var(--c-weight)',
@@ -3597,6 +3609,7 @@ function garminHub() {
           const vo2 = t.vo2_max;
           return {
             title: 'VO2 max',
+            unit: 'ml/kg/min',
             latest: vo2 && vo2.value !== null ? vo2.value.toFixed(1) : '—',
             badge: vo2 && vo2.category
               ? vo2.category
@@ -3605,7 +3618,7 @@ function garminHub() {
             type: 'line',
             colorVar: '--c-vo2',
             sparse: true,
-            labels: vo2Rows.map((r) => (r.date_iso || '').slice(5)),
+            labels: vo2Rows.map((r) => this.formatShortDate(r.date_iso || '')),
             values: vo2Rows.map((r) => r.vo2_max_generic ?? r.vo2_max_running ?? r.vo2_max_cycling ?? null),
             stats: [
               { label: 'Sport', value: vo2 && vo2.sport ? vo2.sport : '—' },
@@ -3648,8 +3661,20 @@ function garminHub() {
             }
             return 'rgba(167, 139, 250, 0.72)';
           });
+          const hrvAll = [...nightlyVals, ...weeklyLine, ...blLow, ...blHigh]
+            .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+            .map(Number);
+          let hrvYMin;
+          let hrvYMax;
+          if (hrvAll.length > 0) {
+            hrvYMin = Math.max(0, Math.floor((Math.min(...hrvAll) - 2) / 5) * 5);
+            hrvYMax = Math.ceil((Math.max(...hrvAll) + 2) / 5) * 5;
+            if (hrvYMax <= hrvYMin) hrvYMax = hrvYMin + 10;
+          }
           return {
             title: 'HRV Night Avg',
+            seriesLabel: 'Night avg',
+            unit: 'ms',
             latest: hrvCur !== null && hrvCur !== undefined ? `${Math.round(hrvCur)} ms` : '—',
             badge: actionHint,
             badgeColor: isBelow ? 'var(--warning)' : 'var(--success)',
@@ -3664,12 +3689,15 @@ function garminHub() {
             values: nightlyVals,
             bandLow: hasBand ? blLow : null,
             bandHigh: hasBand ? blHigh : null,
-            legend: '',
+            yMin: hrvYMin,
+            yMax: hrvYMax,
+            yMaxTicks: 5,
+            legend: 'Purple/amber dots: nightly HRV (amber = below corridor) · Line: 7d avg · Band: balanced corridor',
             stats: [
               { label: 'Corridor', value: hrvLow && hrvHigh ? `${Math.round(hrvLow)}–${Math.round(hrvHigh)} ms` : '—' },
               { label: '7d weekly', value: t.hrv_weekly_avg ? `${Number(t.hrv_weekly_avg).toFixed(1).replace(/\.0$/, '')} ms` : '—' },
               { label: '28d median', value: med28Hrv ? `${Math.round(med28Hrv)} ms` : '—' },
-              { label: 'vs 28d', value: vs28Text },
+              { label: 'Night vs 28d', value: vs28Text },
             ],
             stages: [],
             factors: [],
@@ -4053,17 +4081,86 @@ function garminHub() {
               legend: { display: false },
               tooltip: {
                 enabled: true,
-                displayColors: false,
-                padding: 9,
+                backgroundColor: cssVar('--card-elev') || '#1d202e',
+                borderColor: borderCol,
+                borderWidth: 1,
+                titleColor: cssVar('--text'),
+                bodyColor: cssVar('--text'),
+                displayColors: datasets.length > 1,
+                usePointStyle: true,
+                boxWidth: 8,
+                boxHeight: 8,
+                boxPadding: 5,
+                padding: 10,
                 cornerRadius: 8,
-                titleFont: { size: 12, weight: '600' },
-                bodyFont: { size: 13, weight: '700' },
+                titleFont: { size: 12, weight: '700' },
+                bodyFont: { size: 12, weight: '500' },
+                filter(item) {
+                  return item.dataset.label !== 'Balanced low';
+                },
+                itemSort(a, b) {
+                  const rank = (lbl) => {
+                    if (lbl === 'Night avg') return 0;
+                    if (lbl === '7d avg') return 1;
+                    if (lbl === 'Balanced upper') return 2;
+                    return 3;
+                  };
+                  return rank(a.dataset.label) - rank(b.dataset.label);
+                },
                 callbacks: {
                   title(items) {
                     if (!items || !items.length) return '';
                     const idx = items[0].dataIndex;
                     const base = items[0].label || '';
-                    return (isLastPartialToday && idx === lastNonNullIdx) ? `${base} (today · in progress)` : base;
+                    if (isLastPartialToday && idx === lastNonNullIdx) return `${base} (today · in progress)`;
+                    if (Array.isArray(cfg.bandLow) && Array.isArray(cfg.bandHigh)) {
+                      const lo = cfg.bandLow[idx];
+                      const hi = cfg.bandHigh[idx];
+                      const weekly = Array.isArray(cfg.trendSeries) ? cfg.trendSeries[idx] : null;
+                      const night = Array.isArray(cfg.values) ? cfg.values[idx] : null;
+                      if (lo !== null && lo !== undefined && hi !== null && hi !== undefined) {
+                        if (weekly !== null && weekly !== undefined && Number(weekly) < Number(lo)) {
+                          return `${base} · Unbalanced`;
+                        }
+                        if (weekly !== null && weekly !== undefined && Number(weekly) > Number(hi)) {
+                          return `${base} · Above`;
+                        }
+                        if (night !== null && night !== undefined && Number(night) < Number(lo)) {
+                          return `${base} · Night dip`;
+                        }
+                        if ((weekly !== null && weekly !== undefined) || (night !== null && night !== undefined)) {
+                          return `${base} · Balanced`;
+                        }
+                      }
+                    }
+                    return base;
+                  },
+                  label(item) {
+                    const unitSuffix = cfg.unit ? ` ${cfg.unit}` : '';
+                    if (item.dataset.label === 'Balanced upper' && Array.isArray(cfg.bandLow)) {
+                      const lo = cfg.bandLow[item.dataIndex];
+                      const hi = item.parsed ? item.parsed.y : null;
+                      if (hi === null || hi === undefined) return '';
+                      return (lo !== null && lo !== undefined)
+                        ? `Corridor: ${Math.round(lo)}–${Math.round(hi)}${unitSuffix}`
+                        : `Corridor: ${Math.round(hi)}${unitSuffix}`;
+                    }
+                    const rawVal = String(item.formattedValue ?? '');
+                    const withUnit = unitSuffix && !rawVal.endsWith(unitSuffix) ? `${rawVal}${unitSuffix}` : rawVal;
+                    return `${item.dataset.label}: ${withUnit}`;
+                  },
+                  labelColor(item) {
+                    if (item.dataset.label === 'Balanced upper') {
+                      return { borderColor: successCol, backgroundColor: successCol };
+                    }
+                    if (Array.isArray(cfg.pointColors) && item.datasetIndex === 0) {
+                      const ptColor = cfg.pointColors[item.dataIndex] || accent;
+                      return { borderColor: ptColor, backgroundColor: ptColor };
+                    }
+                    const dsColor = (typeof item.dataset.borderColor === 'string' && item.dataset.borderColor !== 'transparent')
+                      ? item.dataset.borderColor
+                      : (typeof item.dataset.backgroundColor === 'string' ? item.dataset.backgroundColor : accent);
+                    return { borderColor: dsColor, backgroundColor: dsColor };
                   },
                 },
               },
@@ -4110,7 +4207,7 @@ function garminHub() {
                 ticks: {
                   color: cssVar('--text-body'),
                   font: { size: 12, weight: '600' },
-                  maxTicksLimit: 4,
+                  maxTicksLimit: cfg.yMaxTicks || 4,
                   padding: 8,
                   callback: (val) => {
                     const n = Number(val);

@@ -791,6 +791,17 @@ button {
   color: var(--text);
 }
 
+.section-eyebrow-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.section-eyebrow-row .section-eyebrow {
+  margin-bottom: 0;
+}
+
 .ring-numeric {
   width: 52px;
   height: 52px;
@@ -798,12 +809,10 @@ button {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-sm);
-  background: var(--card-elev);
 }
 
 .ring-numeric-val {
-  font-size: 18px;
+  font-size: 21px;
   font-weight: 700;
   line-height: 1.05;
   color: var(--text);
@@ -1745,9 +1754,9 @@ button {
 
 .activity-bar-row {
   display: grid;
-  grid-template-columns: 58px 1fr 94px;
+  grid-template-columns: 68px 1fr 94px 12px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 7px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;

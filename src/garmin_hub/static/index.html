@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=44" />
+  <link rel="stylesheet" href="/static/app.css?v=45" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=50" defer></script>
+  <script src="/static/app.js?v=51" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -239,7 +239,7 @@
               <span class="selected-chip" x-show="metric === 'body_battery'">Selected</span>
               <span class="chevron" x-show="metric !== 'body_battery'" aria-hidden="true">›</span>
             </div>
-            <div class="hero-stat tabular-nums" x-text="'Peak ' + fmtInt(today.body_battery_high) + ' · low ' + fmtInt(today.body_battery_low)"></div>
+            <div class="hero-stat tabular-nums" x-text="'Peak ' + fmtInt(today.body_battery_high) + ' · Low ' + fmtInt(today.body_battery_low)"></div>
             <div class="meta-label tabular-nums" x-text="bodyBatterySubline()"></div>
           </div>
         </button>
@@ -267,18 +267,22 @@
                 </div>
               </template>
               <div class="ring-label" x-text="ring.label"></div>
-              <div class="ring-sub tabular-nums" x-text="ring.sub"></div>
+              <div class="ring-sub tabular-nums" :style="ring.subColor ? { color: ring.subColor } : {}" x-text="ring.sub"></div>
             </button>
           </template>
         </div>
 
         <!-- Today's Activity (compact linear progress bars) -->
         <div class="section-block">
-          <div class="section-eyebrow">Today's Activity</div>
+          <div class="section-eyebrow-row">
+            <div class="section-eyebrow">Today's Activity</div>
+            <span class="meta-label">today / goal</span>
+          </div>
           <div class="activity-bars-card card">
             <template x-for="ab in activityBars" :key="ab.id">
               <button class="activity-bar-row" @click="selectMetric(ab.id, false)"
                       :class="{ 'is-selected': metric === ab.id }"
+                      :title="ab.title || ''"
                       :aria-label="ab.label + ' ' + ab.valueText + ' of ' + ab.goalText + ', show chart'"
                       :aria-pressed="metric === ab.id ? 'true' : 'false'">
                 <span class="activity-bar-label" x-text="ab.label"></span>
