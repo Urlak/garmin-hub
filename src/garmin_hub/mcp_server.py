@@ -291,10 +291,14 @@ def create_mcp_server(
         }
 
     @mcp.tool()
-    def garmin_get_sleep(days: int = 14) -> dict[str, Any]:
-        """Return recent sleep durations, stages, scores, bed/wake times, and regularity (max 90 days)."""
+    def garmin_get_sleep(
+        start_date: str | None = None,
+        end_date: str | None = None,
+        days: int = 14,
+    ) -> dict[str, Any]:
+        """Return recent sleep durations, stages, scores, bed/wake times, and regularity (max 90 days per call)."""
         with _open_db() as conn:
-            start, end = _resolve_date_range(None, None, days, max_days=90, today=user_today(conn))
+            start, end = _resolve_date_range(start_date, end_date, days, max_days=90, today=user_today(conn))
             earliest_90d = (end - dt.timedelta(days=89)).isoformat()
             rows = conn.execute(
                 f"""
@@ -327,10 +331,14 @@ def create_mcp_server(
         }
 
     @mcp.tool()
-    def garmin_get_recovery(days: int = 14) -> dict[str, Any]:
-        """Return recent Body Battery, HRV, resting HR, stress, and recovery baselines (max 90 days)."""
+    def garmin_get_recovery(
+        start_date: str | None = None,
+        end_date: str | None = None,
+        days: int = 14,
+    ) -> dict[str, Any]:
+        """Return recent Body Battery, HRV, resting HR, stress, and recovery baselines (max 90 days per call)."""
         with _open_db() as conn:
-            start, end = _resolve_date_range(None, None, days, max_days=90, today=user_today(conn))
+            start, end = _resolve_date_range(start_date, end_date, days, max_days=90, today=user_today(conn))
             earliest_90d = (end - dt.timedelta(days=89)).isoformat()
             rows = conn.execute(
                 f"""
@@ -392,14 +400,33 @@ def create_mcp_server(
         days: int = 30,
         activity_type: str | None = None,
         limit: int = 30,
+        start_date: str | None = None,
+        end_date: str | None = None,
     ) -> dict[str, Any]:
-        """List recent workouts from SQLite with optional activity_type filter, detail/FIT flags, HRR, and review flags (max 100 items)."""
-        bounded_days = _clamp(days, 1, 365)
+        """List workouts from SQLite with optional start_date/end_date pagination, activity_type filter, detail/FIT flags, HRR, and review flags (max 100 items)."""
         bounded_limit = _clamp(limit, 1, 100)
 
         with _open_db() as conn:
-            start_iso = (user_today(conn) - dt.timedelta(days=bounded_days - 1)).isoformat()
-            params: list[Any] = [start_iso]
+            today = user_today(conn)
+            if start_date or end_date:
+                end = _parse_iso_date(end_date) or today
+                if start_date:
+                    start = _parse_iso_date(start_date)
+                    assert start is not None
+                    if start > end:
+                        raise ValueError(f"start_date ({start}) must be <= end_date ({end})")
+                else:
+                    start = end - dt.timedelta(days=_clamp(days, 1, 365) - 1)
+                start_iso = start.isoformat()
+                end_iso: str | None = end.isoformat()
+                date_clause = "date_iso >= ? AND date_iso <= ?"
+                params: list[Any] = [start_iso, end_iso]
+            else:
+                bounded_days = _clamp(days, 1, 365)
+                start_iso = (today - dt.timedelta(days=bounded_days - 1)).isoformat()
+                end_iso = None
+                date_clause = "date_iso >= ?"
+                params = [start_iso]
             type_clause = ""
             if activity_type and activity_type.strip():
                 type_clause = "AND LOWER(activity_type) = LOWER(?)"
@@ -409,7 +436,7 @@ def create_mcp_server(
                 f"""
                 SELECT {", ".join(ACTIVITY_SNAPSHOT_FIELDS)}, start_time_utc, raw_json
                 FROM activities
-                WHERE date_iso >= ? {type_clause}
+                WHERE {date_clause} {type_clause}
                 ORDER BY COALESCE(start_time_utc, start_time_local, date_iso) DESC
                 LIMIT ?
                 """,
@@ -432,6 +459,7 @@ def create_mcp_server(
             activities.append(enriched)
         return {
             "since": start_iso,
+            "until": end_iso,
             "activity_type": activity_type,
             "count": len(activities),
             "activities": activities,

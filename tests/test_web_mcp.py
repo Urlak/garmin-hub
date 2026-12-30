@@ -1293,6 +1293,116 @@ class TestWebAndMcp(unittest.TestCase):
                 updated_years = client.get("/api/activities?days=30").json()["available_years"]
                 self.assertIn(2024, updated_years)
 
+    def test_date_range_pagination_in_mcp_and_activities_api(self) -> None:
+        secret = "test-mcp-range-token"
+        headers = {
+            "Authorization": f"Bearer {secret}",
+            "Accept": "application/json, text/event-stream",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            _seed_db(data_dir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                upsert_daily_metric(
+                    conn,
+                    "2024-06-15",
+                    {
+                        "sleep_seconds": 25200,
+                        "sleep_score": 78,
+                        "resting_hr": 53,
+                        "hrv_last_night": 58.0,
+                        "body_battery_high": 80,
+                    },
+                    "2024-06-15T10:00:00Z",
+                )
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "act-2024",
+                        "start_time_utc": "2024-06-15 08:00:00",
+                        "start_time_local": "2024-06-15 10:00:00",
+                        "date_iso": "2024-06-15",
+                        "activity_type": "running",
+                        "name": "Archive Run",
+                        "duration_s": 1800.0,
+                        "distance_m": 5000.0,
+                        "raw_json": "{}",
+                    },
+                    "2024-06-15T10:00:00Z",
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            app = create_app(_make_settings(data_dir, mcp_api_key=secret))
+            with TestClient(app) as client:
+                sleep_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "garmin_get_sleep",
+                            "arguments": {"start_date": "2024-06-10", "end_date": "2024-06-20"},
+                        },
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(sleep_resp.status_code, 200)
+                sleep_data = _parse_tool_payload(sleep_resp.json())
+                self.assertEqual([d["date_iso"] for d in sleep_data["days"]], ["2024-06-15"])
+
+                rec_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "garmin_get_recovery",
+                            "arguments": {"start_date": "2024-06-10", "end_date": "2024-06-20"},
+                        },
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(rec_resp.status_code, 200)
+                rec_data = _parse_tool_payload(rec_resp.json())
+                self.assertEqual([d["date_iso"] for d in rec_data["days"]], ["2024-06-15"])
+
+                act_resp = client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "garmin_list_activities",
+                            "arguments": {"start_date": "2024-06-01", "end_date": "2024-06-30", "limit": 100},
+                        },
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(act_resp.status_code, 200)
+                act_data = _parse_tool_payload(act_resp.json())
+                self.assertEqual(act_data["since"], "2024-06-01")
+                self.assertEqual(act_data["until"], "2024-06-30")
+                self.assertEqual([a["activity_id"] for a in act_data["activities"]], ["act-2024"])
+
+                rest_resp = client.get("/api/activities?start_date=2024-06-01&end_date=2024-06-30")
+                self.assertEqual(rest_resp.status_code, 200)
+                rest_body = rest_resp.json()
+                self.assertEqual(rest_body["since"], "2024-06-01")
+                self.assertEqual(rest_body["until"], "2024-06-30")
+                self.assertEqual([a["activity_id"] for a in rest_body["activities"]], ["act-2024"])
+
+                self.assertEqual(client.get("/api/activities?start_date=bad-date").status_code, 400)
+                self.assertEqual(
+                    client.get("/api/activities?start_date=2026-12-30&end_date=2026-12-01").status_code,
+                    400,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

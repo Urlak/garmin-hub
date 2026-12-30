@@ -537,18 +537,49 @@ def create_app(
     def get_activities(
         days: int = Query(default=90, ge=1, le=365),
         year: int | None = Query(default=None, ge=2000, le=2100),
+        start_date: str | None = Query(default=None),
+        end_date: str | None = Query(default=None),
         activity_type: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=400),
-    ) -> dict[str, Any]:
+    ) -> Any:
         nonlocal _archive_cache_key, _archive_cache_value
         _ensure_db()
         conn = connect_db(db_path, read_only=True)
         try:
             today = user_today(conn)
             params: list[Any] = []
+            until: str | None = None
             if year is not None:
                 since = f"{year}-01-01"
                 until = f"{year}-12-31"
+                date_clause = "date_iso >= ? AND date_iso <= ?"
+                params.extend([since, until])
+            elif start_date or end_date:
+                try:
+                    parsed_start = (
+                        dt.date.fromisoformat(start_date.strip()[:10])
+                        if (start_date and start_date.strip())
+                        else None
+                    )
+                    parsed_end = (
+                        dt.date.fromisoformat(end_date.strip()[:10])
+                        if (end_date and end_date.strip())
+                        else None
+                    )
+                except ValueError:
+                    return JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid ISO date; expected YYYY-MM-DD"},
+                    )
+                end_dt = parsed_end or today
+                start_dt = parsed_start or (end_dt - dt.timedelta(days=days - 1))
+                if start_dt > end_dt:
+                    return JSONResponse(
+                        status_code=400,
+                        content={"detail": "start_date must be <= end_date"},
+                    )
+                since = start_dt.isoformat()
+                until = end_dt.isoformat()
                 date_clause = "date_iso >= ? AND date_iso <= ?"
                 params.extend([since, until])
             else:
@@ -650,6 +681,7 @@ def create_app(
 
         return {
             "since": since,
+            "until": until,
             "year": year,
             "available_years": available_years,
             "count": len(enriched_rows),
