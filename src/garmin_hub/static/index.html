@@ -826,28 +826,28 @@
                 </template>
               </div>
             </div>
-            <div class="activity-advanced-box" style="grid-column:1 / -1;" x-show="activityAdvancedMetrics(a).length > 0">
-              <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:6px;">Advanced metrics</div>
-              <div class="activity-advanced-grid tabular-nums">
-                <template x-for="am in activityAdvancedMetrics(a)" :key="a.activity_id + '-am-' + am.key">
-                  <div>
+            <details class="activity-more-details" style="grid-column:1 / -1;" x-show="activityMoreMetrics(a).length > 0">
+              <summary class="activity-more-summary" x-text="activityMoreMetricsLabel(a)"></summary>
+              <div class="activity-advanced-grid tabular-nums" style="margin-top:8px;">
+                <template x-for="am in activityMoreMetrics(a)" :key="a.activity_id + '-am-' + am.key">
+                  <div :title="am.title || null">
                     <div class="meta-label" x-text="am.label"></div>
                     <div class="stat-val" x-text="am.value"></div>
                     <div class="meta-label" style="font-size:11px;" x-show="am.sub" x-text="am.sub"></div>
                   </div>
                 </template>
               </div>
-            </div>
+            </details>
             <div class="activity-splits-box" style="grid-column:1 / -1;" x-show="activitySplits(a).length > 0">
               <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:6px;">Splits</div>
               <div class="activity-splits-table tabular-nums">
                 <template x-for="sp in activitySplits(a)" :key="sp.key">
                   <div class="activity-split-row">
                     <span class="activity-split-type" x-text="sp.type"></span>
-                    <span x-text="sp.dist"></span>
-                    <span x-text="sp.speed"></span>
-                    <span x-text="sp.hr"></span>
-                    <span class="meta-label" x-show="sp.power" x-text="sp.power"></span>
+                    <span class="activity-split-num" x-text="sp.dist"></span>
+                    <span class="activity-split-num" x-text="sp.speed"></span>
+                    <span class="activity-split-num" x-text="sp.hr"></span>
+                    <span class="activity-split-num meta-label" x-text="sp.power || ''"></span>
                   </div>
                 </template>
               </div>
@@ -855,17 +855,10 @@
             <div class="activity-review-section" style="grid-column:1 / -1;" x-show="activityWorkoutReview(a) || isTrainingActivity(a)">
               <template x-if="activityWorkoutReview(a)">
                 <div>
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <button type="button" class="activity-review-btn"
-                            :aria-expanded="openActivityReviewId === String(a.activity_id) ? 'true' : 'false'"
-                            @click.stop="toggleActivityReview(a.activity_id)"
-                            x-text="openActivityReviewId === String(a.activity_id) ? 'Hide AI review ▴' : 'AI review ▾'"></button>
-                    <button type="button" class="activity-review-refresh-btn" :disabled="generatingBrief || syncing"
-                            @click.stop="triggerManualBrief(a.activity_id)"
-                            x-text="(generatingBrief && generatingActivityId === String(a.activity_id)) ? 'Refreshing…' : 'Refresh'"></button>
-                  </div>
-                  <div class="activity-review-error" x-show="briefErrorFor(a.activity_id)"
-                       x-text="briefErrorFor(a.activity_id)"></div>
+                  <button type="button" class="activity-review-btn"
+                          :aria-expanded="openActivityReviewId === String(a.activity_id) ? 'true' : 'false'"
+                          @click.stop="toggleActivityReview(a.activity_id)"
+                          x-text="openActivityReviewId === String(a.activity_id) ? 'Hide AI review ▴' : 'AI review ▾'"></button>
                   <div class="workout-review-box" style="margin-top:8px;" x-show="openActivityReviewId === String(a.activity_id)">
                     <div class="workout-review-head" x-text="activityWorkoutReview(a) ? activityWorkoutReview(a).headline : ''"></div>
                     <p class="workout-review-text" x-show="activityWorkoutReview(a) && activityWorkoutReview(a).takeaway"
@@ -873,6 +866,13 @@
                     <div class="workout-review-next" x-show="activityWorkoutReview(a) && activityWorkoutReview(a).next_step">
                       <strong>Next:</strong>
                       <span x-text="activityWorkoutReview(a) ? activityWorkoutReview(a).next_step : ''"></span>
+                    </div>
+                    <div class="workout-review-foot">
+                      <button type="button" class="activity-review-refresh-btn" :disabled="generatingBrief || syncing"
+                              @click.stop="triggerManualBrief(a.activity_id)"
+                              x-text="(generatingBrief && generatingActivityId === String(a.activity_id)) ? 'Regenerating…' : 'Regenerate'"></button>
+                      <div class="activity-review-error" x-show="briefErrorFor(a.activity_id)"
+                           x-text="briefErrorFor(a.activity_id)"></div>
                     </div>
                   </div>
                 </div>

@@ -2084,22 +2084,31 @@ function garminHub() {
       return `${sign}${rounded} ${unit} vs avg${hint}`;
     },
 
-    activityAdvancedMetrics(a) {
+    activityMoreMetricsLabel(a) {
+      if (!a) return 'More telemetry';
+      const ds = (this.activityDetailsCache[String(a.activity_id)] && this.activityDetailsCache[String(a.activity_id)].detail) || a.detail_summary;
+      if (this.isRunning(a) || (ds && (ds.gct_ms !== undefined || ds.vertical_ratio_pct !== undefined))) {
+        return 'Running dynamics & telemetry';
+      }
+      return 'More telemetry';
+    },
+
+    activityMoreMetrics(a) {
       if (!a) return [];
       const key = String(a.activity_id);
       const cached = this.activityDetailsCache[key];
-      const ds = (cached && cached.detail) || a.detail_summary;
-      if (!ds) return [];
+      const ds = (cached && cached.detail) || a.detail_summary || {};
       const deltas = (cached && cached.deltas) || {};
       const items = [];
-      const push = (mKey, label, value, sub = '') => {
-        if (value !== null && value !== undefined && value !== '') {
-          items.push({ key: mKey, label, value, sub });
+      const push = (mKey, label, value, sub = '', title = '') => {
+        if (value !== null && value !== undefined && value !== '' && value !== '—') {
+          items.push({ key: mKey, label, value, sub, title });
         }
       };
+      push('cadence_stride', 'Cadence / Stride', this.fmtCadenceStride(a));
       if (ds.gct_ms !== undefined && ds.gct_ms !== null) {
         const d = this._fmtDeltaTag(deltas, 'gct_ms', 'ms', true);
-        push('gct', 'Ground contact', `${ds.gct_ms} ms`, ['good <250 ms', d].filter(Boolean).join(' · '));
+        push('gct', 'Ground contact', `${ds.gct_ms} ms`, ['good <272 ms', d].filter(Boolean).join(' · '));
       }
       if (ds.vertical_ratio_pct !== undefined && ds.vertical_ratio_pct !== null) {
         const d = this._fmtDeltaTag(deltas, 'vertical_ratio_pct', '%', true);
@@ -2110,26 +2119,17 @@ function garminHub() {
         push('vosc', 'Vertical bounce', `${ds.vertical_osc_cm} cm`, ['typical 6–10 cm', d].filter(Boolean).join(' · '));
       }
       if (ds.avg_power_w !== undefined && ds.avg_power_w !== null) {
-        const np = ds.norm_power_w ? `NP ${ds.norm_power_w} W` : '';
+        const npTitle = ds.norm_power_w ? `Normalized power: ${ds.norm_power_w} W` : '';
         const d = this._fmtDeltaTag(deltas, 'avg_power_w', 'W', false);
-        push('power', 'Running power', `${ds.avg_power_w} W`, [np, d].filter(Boolean).join(' · '));
+        push('power', 'Running power', `${ds.avg_power_w} W`, d, npTitle);
       }
-      if (ds.stamina_start_pct !== undefined && ds.stamina_end_pct !== undefined) {
-        const minTag = ds.stamina_min_pct !== undefined && ds.stamina_min_pct !== ds.stamina_end_pct
-          ? `min ${ds.stamina_min_pct}%`
-          : '';
-        push('stamina', 'Stamina', `${ds.stamina_start_pct}% → ${ds.stamina_end_pct}%`, minTag);
-      }
-      if (ds.workout_feel_label || ds.workout_rpe) {
-        const parts = [];
-        if (ds.workout_feel_label) parts.push(ds.workout_feel_label);
-        if (ds.workout_rpe) parts.push(`RPE ${ds.workout_rpe}/10`);
-        push('rpe_feel', 'Feel / RPE', parts.join(' · '));
+      if (Number(a.duration_s || 0) >= 1200 && Number(a.water_ml || 0) > 0) {
+        push('water', 'Est. sweat', `${a.water_ml} ml`);
       }
       if (ds.avg_temp_c !== undefined && ds.avg_temp_c !== null) {
         push('temp', 'Avg temp', `${ds.avg_temp_c}°C`);
       }
-      if (ds.min_hr !== undefined && ds.min_hr !== null && !ds.gct_ms) {
+      if (ds.min_hr !== undefined && ds.min_hr !== null) {
         push('min_hr', 'Min HR', `${ds.min_hr} bpm`);
       }
       return items;
@@ -2138,10 +2138,25 @@ function garminHub() {
     activitySplits(a) {
       if (!a) return [];
       const cached = this.activityDetailsCache[String(a.activity_id)];
-      const splits = cached && cached.detail && Array.isArray(cached.detail.splits) ? cached.detail.splits : [];
-      return splits.map((sp, idx) => {
+      const rawSplits = cached && cached.detail && Array.isArray(cached.detail.splits) ? cached.detail.splits : [];
+      if (rawSplits.length === 0) return [];
+      const isInterval = (sp) => String(sp.split_type || '').toUpperCase().startsWith('INTERVAL_');
+      const isRwd = (sp) => String(sp.split_type || '').toUpperCase().startsWith('RWD_');
+      let selected = rawSplits.some(isInterval)
+        ? rawSplits.filter(isInterval)
+        : (rawSplits.some(isRwd) ? rawSplits.filter(isRwd) : rawSplits);
+      selected = selected.filter((sp) => {
+        const hasDist = sp.distance_m !== undefined && sp.distance_m !== null;
+        const dist = Number(sp.distance_m || 0);
+        const dur = Number(sp.duration_s || 0);
+        if (hasDist && dist < 100) return false;
+        if (!hasDist && dur < 15) return false;
+        return true;
+      });
+      if (selected.length < 2) return [];
+      return selected.map((sp, idx) => {
         const rawType = String(sp.split_type || `Split ${idx + 1}`);
-        const type = rawType.replace(/^RWD_/, '').replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+        const type = rawType.replace(/^(RWD_|INTERVAL_)/, '').replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
         const dist = sp.distance_m > 0 ? this.fmtDistance(sp.distance_m) : '—';
         let speedText = '—';
         if (sp.avg_speed_kmh > 0) {
@@ -2399,10 +2414,15 @@ function garminHub() {
         pushIf('vam', 'Climb rate', this.fmtVam(a));
       }
 
-      pushIf('cadence_stride', 'Cadence / Stride', this.fmtCadenceStride(a));
-
-      if (Number(a.duration_s || 0) >= 1200 && Number(a.water_ml || 0) > 0) {
-        pushIf('water', 'Est. sweat', `${a.water_ml} ml`);
+      const ds = (this.activityDetailsCache[String(a.activity_id)] && this.activityDetailsCache[String(a.activity_id)].detail) || a.detail_summary;
+      if (ds && ds.stamina_start_pct !== undefined && ds.stamina_end_pct !== undefined) {
+        pushIf('stamina', 'Stamina', `${ds.stamina_start_pct}% → ${ds.stamina_end_pct}%`);
+      }
+      if (ds && (ds.workout_feel_label || ds.workout_rpe)) {
+        const parts = [];
+        if (ds.workout_feel_label) parts.push(ds.workout_feel_label);
+        if (ds.workout_rpe) parts.push(`RPE ${ds.workout_rpe}/10`);
+        pushIf('rpe_feel', 'Feel / RPE', parts.join(' · '));
       }
 
       const teParts = [];

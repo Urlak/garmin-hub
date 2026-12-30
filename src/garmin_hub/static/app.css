@@ -2708,11 +2708,23 @@ button.trend-strip-card:hover {
   cursor: default;
 }
 
-.activity-advanced-box,
+.activity-more-details,
 .activity-splits-box {
   border-top: 1px dashed var(--border);
   padding-top: 10px;
   margin-top: 2px;
+}
+
+.activity-more-summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.activity-more-summary:hover {
+  color: var(--text);
 }
 
 .activity-advanced-grid {
@@ -2734,11 +2746,31 @@ button.trend-strip-card:hover {
 }
 
 .activity-split-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(105px, 1.3fr) 64px 76px 68px 56px;
   align-items: baseline;
-  gap: 6px 12px;
+  gap: 6px 8px;
   font-size: 12.5px;
+}
+
+.activity-split-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.workout-review-foot {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 480px) {
+  .activity-split-row {
+    grid-template-columns: minmax(84px, 1fr) 54px 66px 58px 46px;
+    font-size: 12px;
+  }
 }
 
 .activity-split-type {
