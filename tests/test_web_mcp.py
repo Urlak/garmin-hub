@@ -1018,6 +1018,68 @@ class TestWebAndMcp(unittest.TestCase):
                 self.assertNotIn("PRIVATE PLACE", det.text)
                 self.assertNotIn("123456", det.text)
 
+    def test_fetch_fit_endpoint_guards_and_persistence(self) -> None:
+        from garmin_hub.db import upsert_activity
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            _seed_db(data_dir)
+            conn = connect_db(data_dir / "garmin.sqlite")
+            try:
+                upsert_activity(
+                    conn,
+                    {
+                        "activity_id": "run-fit",
+                        "start_time_utc": "2026-12-20 08:00:00",
+                        "start_time_local": "2026-12-20 08:00:00",
+                        "date_iso": "2026-12-20",
+                        "activity_type": "running",
+                        "duration_s": 1200.0,
+                        "distance_m": 3100.0,
+                        "raw_json": "{}",
+                    },
+                    "2026-12-20T09:00:00Z",
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            # Without fit_runner and without GARMIN_API_KEY -> 503 (404 for unknown)
+            from dataclasses import replace
+
+            app_no_key = create_app(replace(_make_settings(data_dir, mcp_api_key=""), garmin_api_key=""))
+            with TestClient(app_no_key) as client:
+                self.assertEqual(client.post("/api/activities/unknown/fetch-fit").status_code, 404)
+                self.assertEqual(client.post("/api/activities/run-fit/fetch-fit").status_code, 503)
+
+            def _fake_fit_runner(_settings: Settings, aid: str, _atype: str | None) -> dict[str, Any]:
+                return {
+                    "detail_raw": {"summaryDTO": {"recoveryHeartRate": 29}},
+                    "fit_status": "ok",
+                    "fit_summary": {
+                        "parser_version": 1,
+                        "x_axis": "active_min",
+                        "series": {"t_min": [0.0, 5.0], "hr": [145, 155]},
+                        "insights": {"hr_drift_bpm": 5, "pace_split": "even"},
+                        "laps": [],
+                        "sets": [],
+                        "active_intervals": [],
+                    },
+                }
+
+            app_ok = create_app(_make_settings(data_dir, mcp_api_key=""), fit_runner=_fake_fit_runner, fit_cooldown_s=0.0)
+            with TestClient(app_ok) as client:
+                resp = client.post("/api/activities/run-fit/fetch-fit")
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                self.assertTrue(body["has_fit"])
+                self.assertEqual(body["fit_status"], "ok")
+                self.assertEqual(body["fit"]["insights"]["hr_drift_bpm"], 5)
+
+                cached = client.get("/api/activities/run-fit/details")
+                self.assertEqual(cached.status_code, 200)
+                self.assertTrue(cached.json()["has_fit"])
+
 
 if __name__ == "__main__":
     unittest.main()

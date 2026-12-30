@@ -1,6 +1,6 @@
 /* Alpine.js state + Chart.js renderer for garmin-hub (100% local, zero external CDNs). */
 
-const _charts = { mobile: null, desktop: null, hrrTrend: null, yearTrajectory: null, yearSports: null };
+const _charts = { mobile: null, desktop: null, hrrTrend: null, yearTrajectory: null, yearSports: null, activityFit: null };
 
 const referenceOverlayPlugin = {
   id: 'referenceOverlay',
@@ -311,6 +311,8 @@ function garminHub() {
     activitiesLoading: false,
     activityDetailsCache: {},
     activityDetailsLoading: {},
+    fitFetchingId: null,
+    fitErrors: {},
     loadError: '',
     trendsError: '',
     syncing: false,
@@ -539,6 +541,9 @@ function garminHub() {
         this.drawSpotlight(false);
         this.drawHrrTrendChart(false);
         this.drawYearCharts(false);
+        if (this.tab === 'activities' && this.expandedActivityId) {
+          this.drawActivityFitChart(this.expandedActivityId);
+        }
       });
     },
 
@@ -2045,14 +2050,283 @@ function garminHub() {
     },
 
     toggleActivity(id) {
+      if (_charts.activityFit) {
+        _charts.activityFit.destroy();
+        _charts.activityFit = null;
+      }
       const next = this.expandedActivityId === id ? null : id;
       this.expandedActivityId = next;
       if (next !== null) {
         const act = this.activities.find((item) => item.activity_id === next);
-        if (act && act.has_detail) {
-          this.loadActivityDetails(next);
+        if (act && (act.has_detail || act.has_fit)) {
+          this.loadActivityDetails(next).then(() => {
+            if (this.expandedActivityId === next) {
+              this.$nextTick(() => this.drawActivityFitChart(next));
+            }
+          });
         }
       }
+    },
+
+    async fetchActivityFit(activityId) {
+      const key = String(activityId);
+      if (this.fitFetchingId) return;
+      this.fitFetchingId = key;
+      const nextErr = { ...this.fitErrors };
+      delete nextErr[key];
+      this.fitErrors = nextErr;
+      try {
+        const resp = await fetch(`/api/activities/${encodeURIComponent(key)}/fetch-fit`, { method: 'POST' });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.fitErrors = { ...this.fitErrors, [key]: data.detail || `FIT download failed (HTTP ${resp.status})` };
+          return;
+        }
+        this.activityDetailsCache = { ...this.activityDetailsCache, [key]: data };
+        this.activities = this.activities.map((item) => (
+          String(item.activity_id) === key
+            ? {
+                ...item,
+                has_detail: Boolean(data.has_detail || item.has_detail),
+                has_fit: Boolean(data.has_fit),
+                fit_status: data.fit_status || item.fit_status,
+                detail_summary: data.detail || item.detail_summary,
+              }
+            : item
+        ));
+        if (String(this.expandedActivityId) === key && data.fit) {
+          this.$nextTick(() => this.drawActivityFitChart(activityId));
+        }
+      } catch (_err) {
+        this.fitErrors = { ...this.fitErrors, [key]: 'Network error while downloading FIT breakdown' };
+      } finally {
+        this.fitFetchingId = null;
+      }
+    },
+
+    activityFitData(a) {
+      if (!a) return null;
+      const cached = this.activityDetailsCache[String(a.activity_id)];
+      return cached && cached.fit ? cached.fit : null;
+    },
+
+    activityFitInsightLine(a) {
+      const fit = this.activityFitData(a);
+      const ins = fit && fit.insights;
+      if (!ins) return '';
+      const parts = [];
+      if (ins.pace_split === 'negative') parts.push('Negative split');
+      else if (ins.pace_split === 'positive') parts.push('Positive split');
+      else if (ins.pace_split === 'even') parts.push('Even split');
+      if (ins.hr_drift_bpm !== null && ins.hr_drift_bpm !== undefined && ins.first_half_hr && ins.second_half_hr) {
+        const sign = ins.hr_drift_bpm > 0 ? '+' : '';
+        parts.push(`HR drift ${sign}${ins.hr_drift_bpm} bpm (${ins.first_half_hr} → ${ins.second_half_hr})`);
+      }
+      return parts.join(' · ');
+    },
+
+    activityFitLaps(a) {
+      const fit = this.activityFitData(a);
+      const laps = fit && Array.isArray(fit.laps) ? fit.laps : [];
+      return laps.map((lp) => {
+        let speedText = '—';
+        if (lp.avg_speed_kmh > 0) {
+          if (this.isRunning(a)) {
+            const secPerKm = Math.round(3600 / lp.avg_speed_kmh);
+            speedText = `${Math.floor(secPerKm / 60)}:${String(secPerKm % 60).padStart(2, '0')} /km`;
+          } else {
+            speedText = `${Number(lp.avg_speed_kmh).toFixed(1)} km/h`;
+          }
+        }
+        return {
+          key: `${a.activity_id}-lap-${lp.idx}`,
+          label: `Lap ${lp.idx}`,
+          dist: lp.distance_m > 0 ? this.fmtDistance(lp.distance_m) : this.fmtDuration(lp.duration_s),
+          speed: speedText,
+          hr: lp.avg_hr ? `${lp.avg_hr} bpm` : '—',
+          extra: lp.avg_power_w ? `${lp.avg_power_w} W` : (lp.ascent_m ? `+${Math.round(lp.ascent_m)} m` : ''),
+        };
+      });
+    },
+
+    activityFitSets(a) {
+      const fit = this.activityFitData(a);
+      const sets = fit && Array.isArray(fit.sets) ? fit.sets : [];
+      return sets.map((st) => {
+        const work = st.duration_s ? `${Math.round(st.duration_s)}s` : '—';
+        const rest = st.rest_after_s ? `${Math.round(st.rest_after_s)}s` : '—';
+        return {
+          key: `${a.activity_id}-set-${st.idx}`,
+          label: `#${st.idx} ${st.category || 'Set'}`,
+          reps: st.reps !== undefined && st.reps !== null ? `${st.reps} reps` : '—',
+          weight: st.weight_kg ? `${st.weight_kg} kg` : '—',
+          workRest: `${work} / ${rest}`,
+          hr: st.avg_hr ? `${st.avg_hr} bpm` : '—',
+        };
+      });
+    },
+
+    drawActivityFitChart(activityId) {
+      if (_charts.activityFit) {
+        _charts.activityFit.destroy();
+        _charts.activityFit = null;
+      }
+      if (!window.Chart) return;
+      const key = String(activityId);
+      const act = this.activities.find((item) => String(item.activity_id) === key);
+      const cached = this.activityDetailsCache[key];
+      const fit = cached && cached.fit;
+      if (!act || !fit || !fit.series || !Array.isArray(fit.series.t_min) || fit.series.t_min.length < 2) return;
+      const canvas = document.getElementById(`fit-chart-${key}`);
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const styles = getComputedStyle(document.body);
+      const cssVar = (name, fb) => (styles.getPropertyValue(name) || '').trim() || fb;
+      const textMuted = cssVar('--text-muted', '#94a3b8');
+      const borderCol = cssVar('--border', 'rgba(148,163,184,0.18)');
+      const labels = fit.series.t_min.map((t) => `${Number(t).toFixed(t >= 10 ? 0 : 1)}m`);
+      const datasets = [];
+      const scales = {
+        x: {
+          grid: { display: false },
+          ticks: { color: textMuted, maxTicksLimit: 7, font: { size: 11 } },
+        },
+      };
+
+      if (Array.isArray(fit.series.hr)) {
+        datasets.push({
+          label: 'HR (bpm)',
+          data: fit.series.hr,
+          borderColor: '#fb7185',
+          backgroundColor: 'rgba(251, 113, 133, 0.10)',
+          borderWidth: 2,
+          pointRadius: 0,
+          tension: 0.25,
+          yAxisID: 'yHr',
+          fill: this.isStrength(act),
+        });
+        scales.yHr = {
+          position: 'left',
+          grid: { color: borderCol },
+          ticks: { color: '#fb7185', maxTicksLimit: 4, font: { size: 11 } },
+        };
+      }
+
+      if (this.isRunning(act) && Array.isArray(fit.series.pace_sec)) {
+        datasets.push({
+          label: 'Pace (/km)',
+          data: fit.series.pace_sec,
+          borderColor: '#38bdf8',
+          borderWidth: 1.8,
+          pointRadius: 0,
+          tension: 0.25,
+          yAxisID: 'ySec',
+        });
+        scales.ySec = {
+          position: 'right',
+          reverse: true,
+          grid: { display: false },
+          ticks: {
+            color: '#38bdf8',
+            maxTicksLimit: 4,
+            font: { size: 11 },
+            callback: (v) => {
+              const s = Math.round(Number(v));
+              return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+            },
+          },
+        };
+      } else if (this.isCycling(act) && Array.isArray(fit.series.speed_kmh)) {
+        datasets.push({
+          label: 'Speed (km/h)',
+          data: fit.series.speed_kmh,
+          borderColor: '#38bdf8',
+          borderWidth: 1.8,
+          pointRadius: 0,
+          tension: 0.25,
+          yAxisID: 'ySec',
+        });
+        scales.ySec = {
+          position: 'right',
+          grid: { display: false },
+          ticks: { color: '#38bdf8', maxTicksLimit: 4, font: { size: 11 } },
+        };
+      } else if (!this.isStrength(act) && Array.isArray(fit.series.alt_m)) {
+        datasets.push({
+          label: 'Elevation (m)',
+          data: fit.series.alt_m,
+          borderColor: '#94a3b8',
+          backgroundColor: 'rgba(148, 163, 184, 0.12)',
+          borderWidth: 1.5,
+          borderDash: [4, 3],
+          pointRadius: 0,
+          tension: 0.2,
+          fill: true,
+          yAxisID: 'ySec',
+        });
+        scales.ySec = {
+          position: 'right',
+          grid: { display: false },
+          ticks: { color: textMuted, maxTicksLimit: 4, font: { size: 11 } },
+        };
+      }
+
+      const activeIntervals = this.isStrength(act) && Array.isArray(fit.active_intervals) ? fit.active_intervals : [];
+      const setBandPlugin = {
+        id: 'fitSetBands',
+        beforeDatasetsDraw(chart) {
+          if (activeIntervals.length === 0) return;
+          const xScale = chart.scales.x;
+          const area = chart.chartArea;
+          const tArr = fit.series.t_min;
+          if (!xScale || !area || !tArr.length) return;
+          const minT = Number(tArr[0]);
+          const maxT = Number(tArr[tArr.length - 1]);
+          const span = Math.max(0.01, maxT - minT);
+          chart.ctx.save();
+          chart.ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+          for (const pair of activeIntervals) {
+            const x1 = area.left + (Math.max(0, Math.min(span, pair[0] - minT)) / span) * (area.right - area.left);
+            const x2 = area.left + (Math.max(0, Math.min(span, pair[1] - minT)) / span) * (area.right - area.left);
+            chart.ctx.fillRect(x1, area.top, Math.max(2, x2 - x1), area.bottom - area.top);
+          }
+          chart.ctx.restore();
+        },
+      };
+
+      _charts.activityFit = new window.Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        plugins: [setBandPlugin],
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: {
+              display: datasets.length > 1,
+              position: 'top',
+              align: 'end',
+              labels: { color: textMuted, boxWidth: 10, boxHeight: 3, font: { size: 11 } },
+            },
+            tooltip: {
+              callbacks: {
+                label: (item) => {
+                  if (item.dataset.label === 'Pace (/km)') {
+                    const s = Math.round(Number(item.raw));
+                    return `Pace: ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} /km`;
+                  }
+                  return `${item.dataset.label}: ${item.raw}`;
+                },
+              },
+            },
+          },
+          scales,
+        },
+      });
     },
 
     async loadActivityDetails(activityId) {

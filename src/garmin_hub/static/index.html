@@ -858,7 +858,7 @@
                 </template>
               </div>
             </details>
-            <div class="activity-splits-box" style="grid-column:1 / -1;" x-show="activitySplits(a).length > 0">
+            <div class="activity-splits-box" style="grid-column:1 / -1;" x-show="activityFitLaps(a).length === 0 && activitySplits(a).length > 0">
               <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:6px;">Splits</div>
               <div class="activity-splits-table tabular-nums">
                 <template x-for="sp in activitySplits(a)" :key="sp.key">
@@ -870,6 +870,58 @@
                     <span class="activity-split-num meta-label" x-text="sp.power || ''"></span>
                   </div>
                 </template>
+              </div>
+            </div>
+            <div class="activity-fit-section" style="grid-column:1 / -1;" x-show="isTrainingActivity(a)">
+              <div x-show="!a.has_fit && !activityFitData(a)">
+                <span class="meta-label" x-show="a.fit_status === 'unavailable'">FIT telemetry unavailable for this activity.</span>
+                <div x-show="a.fit_status !== 'unavailable'">
+                  <button type="button" class="activity-review-btn" :disabled="fitFetchingId !== null"
+                          @click.stop="fetchActivityFit(a.activity_id)"
+                          x-text="fitFetchingId === String(a.activity_id) ? 'Loading FIT…' : 'Load FIT breakdown'"></button>
+                  <div class="activity-review-error" x-show="fitErrors[String(a.activity_id)]"
+                       x-text="fitErrors[String(a.activity_id)] || ''"></div>
+                </div>
+              </div>
+              <div class="activity-fit-box" x-show="activityFitData(a)">
+                <div class="hrr-detail-head">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="meta-label" style="font-weight:600;color:var(--text);">Workout breakdown</span>
+                    <span class="meta-label tabular-nums" style="font-size:11.5px;" x-show="activityFitInsightLine(a)" x-text="activityFitInsightLine(a)"></span>
+                  </div>
+                  <span class="meta-label" style="font-size:11px;">1s FIT telemetry</span>
+                </div>
+                <div class="activity-fit-chart-wrap">
+                  <canvas :id="'fit-chart-' + a.activity_id"></canvas>
+                </div>
+                <div x-show="activityFitLaps(a).length > 0" style="margin-top:8px;">
+                  <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:4px;">Laps</div>
+                  <div class="activity-splits-table tabular-nums">
+                    <template x-for="lp in activityFitLaps(a)" :key="lp.key">
+                      <div class="activity-split-row">
+                        <span class="activity-split-type" x-text="lp.label"></span>
+                        <span class="activity-split-num" x-text="lp.dist"></span>
+                        <span class="activity-split-num" x-text="lp.speed"></span>
+                        <span class="activity-split-num" x-text="lp.hr"></span>
+                        <span class="activity-split-num meta-label" x-text="lp.extra || ''"></span>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+                <div x-show="activityFitSets(a).length > 0" style="margin-top:8px;">
+                  <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:4px;">Sets (work / rest)</div>
+                  <div class="activity-splits-table tabular-nums">
+                    <template x-for="st in activityFitSets(a)" :key="st.key">
+                      <div class="activity-split-row">
+                        <span class="activity-split-type" x-text="st.label"></span>
+                        <span class="activity-split-num" x-text="st.reps"></span>
+                        <span class="activity-split-num" x-text="st.weight"></span>
+                        <span class="activity-split-num" x-text="st.workRest"></span>
+                        <span class="activity-split-num meta-label" x-text="st.hr"></span>
+                      </div>
+                    </template>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="activity-review-section" style="grid-column:1 / -1;" x-show="activityWorkoutReview(a) || isTrainingActivity(a)">

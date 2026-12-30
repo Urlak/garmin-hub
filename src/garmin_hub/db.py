@@ -562,6 +562,37 @@ def upsert_activity_detail(
     )
 
 
+def upsert_activity_fit(
+    conn: sqlite3.Connection,
+    activity_id: str,
+    *,
+    fit_summary: Mapping[str, Any] | None,
+    fit_status: str,
+    parser_version: int,
+    fetched_at: str,
+) -> None:
+    """Persist parsed zero-GPS FIT summary without clobbering cached detail_json."""
+    fit_json = (
+        json.dumps(dict(fit_summary), ensure_ascii=False, separators=(",", ":"))
+        if fit_summary is not None
+        else None
+    )
+    conn.execute(
+        """
+        INSERT INTO activity_details (
+            activity_id, fit_summary_json, fit_status, fit_parser_version, fit_fetched_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(activity_id) DO UPDATE SET
+            fit_summary_json = excluded.fit_summary_json,
+            fit_status = excluded.fit_status,
+            fit_parser_version = excluded.fit_parser_version,
+            fit_fetched_at = excluded.fit_fetched_at
+        """,
+        (str(activity_id), fit_json, fit_status, int(parser_version), fetched_at),
+    )
+
+
 def get_activity_detail(conn: sqlite3.Connection, activity_id: str) -> dict[str, Any] | None:
     """Load cached activity_details row for a single activity_id."""
     row = conn.execute(

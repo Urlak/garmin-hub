@@ -14,6 +14,7 @@ dependencies = [
     "httpx",
     "python-dotenv",
     "mcp",
+    "fitdecode>=0.11.0",
 ]
 
 [project.scripts]

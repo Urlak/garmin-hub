@@ -17,7 +17,7 @@
 ## Contracts
 - **SQLite (`data/garmin.sqlite`, WAL):** 9 tables (`raw_snapshots`, `daily_metrics`, `vo2_max_records`, `activities`, `activity_details`, `llm_runs`, `sync_state`, `service_events`, `year_reviews`). Partial endpoint updates use `COALESCE` so fields are never clobbered.
 - **Snapshot (`data/garmin.json`, schema v1):** atomic write (`tmp` → `os.replace`) containing `meta` (`stale`, `api_key_warning`), `today` (+ `vo2_max`), `baselines`, `series` (`last_7d`, `last_30d`), `recent_activities`, `llm_brief`.
-- **HTTP & MCP (`web.py`, `mcp_server.py`):** `GET /` (vendored `Chart.js` + `Alpine.js` UI, zero external CDNs), `GET /health`, `GET /garmin.json`, `GET /api/trends?days=1..365`, `GET /api/activities`, `GET /api/activities/{id}/details`, `GET /api/briefs`, `POST /api/sync`, `POST /api/brief`, and `POST /mcp` (`mcp==2.4.1` `MCPServer`, stateless Streamable HTTP, 10 read-only bounded tools). `/mcp` fails closed (`503` if `MCP_API_KEY` unset, `401` on bad/missing `Authorization: Bearer`).
+- **HTTP & MCP (`web.py`, `mcp_server.py`):** `GET /` (vendored `Chart.js` + `Alpine.js` UI, zero external CDNs), `GET /health`, `GET /garmin.json`, `GET /api/trends?days=1..365`, `GET /api/activities`, `GET /api/activities/{id}/details`, `POST /api/activities/{id}/fetch-fit`, `GET /api/briefs`, `POST /api/sync`, `POST /api/brief`, and `POST /mcp` (`mcp==2.4.1` `MCPServer`, stateless Streamable HTTP, 10 read-only bounded tools). `/mcp` fails closed (`503` if `MCP_API_KEY` unset, `401` on bad/missing `Authorization: Bearer`).
 
 ## Commands
 - **Tests (offline):** `uv run python -m unittest discover -s tests -v`

@@ -56,9 +56,12 @@ from garmin_hub.db import (
     load_hr_meta_and_resting,
     load_hr_values_for_dates,
     next_date_iso,
+    upsert_activity_detail,
+    upsert_activity_fit,
     upsert_year_review_stats,
     user_today,
 )
+from garmin_hub.fit_parser import FIT_PARSER_VERSION, parse_fit_activity
 from garmin_hub.year_review import (
     YEAR_REVIEW_STATS_VERSION,
     compute_year_review_stats,
@@ -228,6 +231,8 @@ def create_app(
     sync_cooldown_s: float = 60.0,
     brief_runner: Callable[..., dict[str, Any]] | None = None,
     brief_cooldown_s: float = 10.0,
+    fit_runner: Callable[[Settings, str, str | None], dict[str, Any]] | None = None,
+    fit_cooldown_s: float = 5.0,
     year_ai_runner: Callable[..., dict[str, Any]] | None = None,
     background_sync: bool = False,
     backfill_runner: Callable[[Settings, str, int], dict[str, Any]] | None = None,
@@ -243,6 +248,9 @@ def create_app(
     _sync_lock = threading.Lock()
     _last_sync_at: float | None = None
     _last_brief_at: float | None = None
+    _fit_lock_guard = threading.Lock()
+    _fit_locks: dict[str, threading.Lock] = {}
+    _last_fit_at: float | None = None
     _stop_sync = threading.Event()
     _hrr_cache: dict[tuple[str, str, str, float | None], dict[str, Any] | None] = {}
     _hrr_cache_max = 500
@@ -664,40 +672,43 @@ def create_app(
             "workout_reviews": workout_reviews,
         }
 
-    @app.get("/api/activities/{activity_id}/details")
-    def get_activity_details(activity_id: str) -> Response:
-        conn = connect_db(db_path)
-        try:
-            init_db(conn)
-            act_row = conn.execute(
-                "SELECT activity_id, activity_type, date_iso, start_time_utc, start_time_local FROM activities WHERE activity_id = ?",
-                (str(activity_id),),
-            ).fetchone()
-            if act_row is None:
-                return JSONResponse(status_code=404, content={"detail": "Activity not found"})
-            detail_row = get_activity_detail(conn, str(activity_id))
-            target_sport = _normalize_pr_sport(act_row["activity_type"])
-            target_date = str(act_row["date_iso"] or "")
-            target_ts = str(act_row["start_time_utc"] or act_row["start_time_local"] or target_date)
-            prior_rows = conn.execute(
-                """
-                SELECT a.activity_id, a.activity_type, a.date_iso, a.start_time_utc, a.start_time_local, d.detail_json
-                FROM activities a
-                JOIN activity_details d ON d.activity_id = a.activity_id
-                WHERE a.activity_id != ? AND d.detail_json IS NOT NULL AND a.date_iso <= ?
-                ORDER BY COALESCE(a.start_time_utc, a.start_time_local, a.date_iso) DESC
-                LIMIT 40
-                """,
-                (str(activity_id), target_date),
-            ).fetchall()
-        finally:
-            conn.close()
+    def _build_activity_details_payload(conn: Any, activity_id: str) -> dict[str, Any] | None:
+        act_row = conn.execute(
+            "SELECT activity_id, activity_type, date_iso, start_time_utc, start_time_local FROM activities WHERE activity_id = ?",
+            (str(activity_id),),
+        ).fetchone()
+        if act_row is None:
+            return None
+        detail_row = get_activity_detail(conn, str(activity_id))
+        target_sport = _normalize_pr_sport(act_row["activity_type"])
+        target_date = str(act_row["date_iso"] or "")
+        target_ts = str(act_row["start_time_utc"] or act_row["start_time_local"] or target_date)
+        prior_rows = conn.execute(
+            """
+            SELECT a.activity_id, a.activity_type, a.date_iso, a.start_time_utc, a.start_time_local, d.detail_json
+            FROM activities a
+            JOIN activity_details d ON d.activity_id = a.activity_id
+            WHERE a.activity_id != ? AND d.detail_json IS NOT NULL AND a.date_iso <= ?
+            ORDER BY COALESCE(a.start_time_utc, a.start_time_local, a.date_iso) DESC
+            LIMIT 40
+            """,
+            (str(activity_id), target_date),
+        ).fetchall()
 
         detail = (
             parse_activity_detail(detail_row["detail_json"], include_splits=True)
             if (detail_row and detail_row.get("detail_json"))
             else None
         )
+        fit_payload: dict[str, Any] | None = None
+        if detail_row and detail_row.get("fit_summary_json"):
+            try:
+                parsed_fit = json.loads(detail_row["fit_summary_json"])
+                if isinstance(parsed_fit, dict):
+                    fit_payload = parsed_fit
+            except (TypeError, json.JSONDecodeError):
+                fit_payload = None
+
         prior_summaries: list[dict[str, Any]] = []
         for prow in prior_rows:
             if _normalize_pr_sport(prow["activity_type"]) != target_sport:
@@ -712,18 +723,154 @@ def create_app(
                 break
 
         deltas = compute_activity_detail_deltas(detail, prior_summaries)
-        return JSONResponse(
-            status_code=200,
-            content={
-                "activity_id": str(activity_id),
-                "has_detail": bool(detail),
-                "has_fit": bool(detail_row and detail_row.get("fit_summary_json")),
-                "fit_status": detail_row.get("fit_status") if detail_row else None,
-                "detail_fetched_at": detail_row.get("detail_fetched_at") if detail_row else None,
-                "detail": detail,
-                "deltas": deltas,
-            },
-        )
+        return {
+            "activity_id": str(activity_id),
+            "has_detail": bool(detail),
+            "has_fit": fit_payload is not None,
+            "fit_status": detail_row.get("fit_status") if detail_row else None,
+            "detail_fetched_at": detail_row.get("detail_fetched_at") if detail_row else None,
+            "fit_fetched_at": detail_row.get("fit_fetched_at") if detail_row else None,
+            "detail": detail,
+            "deltas": deltas,
+            "fit": fit_payload,
+        }
+
+    @app.get("/api/activities/{activity_id}/details")
+    def get_activity_details(activity_id: str) -> Response:
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            payload = _build_activity_details_payload(conn, activity_id)
+        finally:
+            conn.close()
+        if payload is None:
+            return JSONResponse(status_code=404, content={"detail": "Activity not found"})
+        return JSONResponse(status_code=200, content=payload)
+
+    @app.post("/api/activities/{activity_id}/fetch-fit")
+    def fetch_activity_fit(activity_id: str) -> Response:
+        nonlocal _last_fit_at
+        aid = str(activity_id).strip()
+        conn = connect_db(db_path)
+        try:
+            init_db(conn)
+            act_row = conn.execute(
+                "SELECT activity_id, activity_type FROM activities WHERE activity_id = ?",
+                (aid,),
+            ).fetchone()
+            if act_row is None:
+                return JSONResponse(status_code=404, content={"detail": "Activity not found"})
+            act_type = act_row["activity_type"]
+            existing_detail = get_activity_detail(conn, aid)
+        finally:
+            conn.close()
+
+        api_key = settings.garmin_api_key.strip()
+        if fit_runner is None and not api_key:
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "GARMIN_API_KEY is not configured"},
+            )
+
+        with _fit_lock_guard:
+            act_lock = _fit_locks.setdefault(aid, threading.Lock())
+        if not act_lock.acquire(blocking=False):
+            return JSONResponse(
+                status_code=409,
+                content={"detail": "FIT download already in progress for this activity"},
+            )
+        try:
+            now_mono = time.monotonic()
+            if _last_fit_at is not None and fit_cooldown_s > 0:
+                elapsed = now_mono - _last_fit_at
+                if elapsed < fit_cooldown_s:
+                    remaining = max(1, int(round(fit_cooldown_s - elapsed)))
+                    return JSONResponse(
+                        status_code=429,
+                        content={
+                            "detail": f"Please wait {remaining}s before downloading another FIT file",
+                            "retry_after_s": remaining,
+                        },
+                    )
+            fetched_at = dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            try:
+                if fit_runner is not None:
+                    result = fit_runner(settings, aid, act_type)
+                    if isinstance(result, dict):
+                        conn = connect_db(db_path)
+                        try:
+                            init_db(conn)
+                            if isinstance(result.get("detail_raw"), dict):
+                                upsert_activity_detail(conn, aid, result["detail_raw"], fetched_at)
+                            fit_sum = result.get("fit_summary")
+                            fit_st = str(result.get("fit_status") or ("ok" if fit_sum else "unavailable"))
+                            upsert_activity_fit(
+                                conn,
+                                aid,
+                                fit_summary=fit_sum if isinstance(fit_sum, dict) else None,
+                                fit_status=fit_st,
+                                parser_version=FIT_PARSER_VERSION,
+                                fetched_at=fetched_at,
+                            )
+                            conn.commit()
+                            payload = _build_activity_details_payload(conn, aid)
+                        finally:
+                            conn.close()
+                    else:
+                        return JSONResponse(status_code=502, content={"detail": "FIT runner returned invalid payload"})
+                else:
+                    from garmin_hub.garmin_client import GarminClientWrapper
+                    from garmin_personal_api.errors import HttpError
+
+                    token_cache = settings.data_dir / "garmin_bearer_token.json"
+                    with GarminClientWrapper(api_key, token_cache_file=token_cache) as gw:
+                        detail_raw: dict[str, Any] | None = None
+                        if not (existing_detail and existing_detail.get("detail_json")):
+                            try:
+                                maybe_det = gw.get_activity(aid)
+                                if isinstance(maybe_det, dict):
+                                    detail_raw = maybe_det
+                            except Exception:
+                                detail_raw = None
+                        fit_summary: dict[str, Any] | None = None
+                        fit_status = "unavailable"
+                        try:
+                            blob = gw.download_activity(aid)
+                            parsed = parse_fit_activity(blob, activity_type=act_type)
+                            if parsed is not None:
+                                fit_summary = parsed
+                                fit_status = "ok"
+                        except HttpError as exc:
+                            if exc.status_code == 404:
+                                fit_status = "unavailable"
+                            else:
+                                raise
+                    conn = connect_db(db_path)
+                    try:
+                        init_db(conn)
+                        if detail_raw is not None:
+                            upsert_activity_detail(conn, aid, detail_raw, fetched_at)
+                        upsert_activity_fit(
+                            conn,
+                            aid,
+                            fit_summary=fit_summary,
+                            fit_status=fit_status,
+                            parser_version=FIT_PARSER_VERSION,
+                            fetched_at=fetched_at,
+                        )
+                        conn.commit()
+                        payload = _build_activity_details_payload(conn, aid)
+                    finally:
+                        conn.close()
+            except Exception as exc:
+                return JSONResponse(
+                    status_code=502,
+                    content={"detail": f"FIT fetch failed: {type(exc).__name__}: {exc}"[:300]},
+                )
+            _last_fit_at = time.monotonic()
+            return JSONResponse(status_code=200, content=payload or {"activity_id": aid})
+        finally:
+            act_lock.release()
 
     @app.get("/api/briefs")
     def get_briefs(limit: int = Query(default=14, ge=1, le=50)) -> dict[str, Any]:

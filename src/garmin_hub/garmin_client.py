@@ -150,3 +150,7 @@ class GarminClientWrapper:
     def get_activity(self, activity_id: int | str) -> Any:
         client = self._ensure_client()
         return self._call(client.get_activity, activity_id)
+
+    def download_activity(self, activity_id: int | str) -> bytes:
+        client = self._ensure_client()
+        return self._call(client.download_activity, activity_id)

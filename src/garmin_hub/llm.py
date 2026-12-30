@@ -724,6 +724,14 @@ def build_analysis_context(
             and lt_detail.get("stamina_end_pct") is not None
         ):
             stamina_drop_pct = int(lt_detail["stamina_start_pct"]) - int(lt_detail["stamina_end_pct"])
+        lt_fit_insights: dict[str, Any] = {}
+        if lt_detail_row and lt_detail_row.get("fit_summary_json"):
+            try:
+                fit_parsed = json.loads(lt_detail_row["fit_summary_json"])
+                if isinstance(fit_parsed, Mapping) and isinstance(fit_parsed.get("insights"), Mapping):
+                    lt_fit_insights = dict(fit_parsed["insights"])
+            except (TypeError, json.JSONDecodeError):
+                lt_fit_insights = {}
         latest_training_ctx = _compact_dict(
             {
                 "activity_id": latest_training_raw.get("activity_id"),
@@ -768,6 +776,8 @@ def build_analysis_context(
                 "stamina_drop_pct": stamina_drop_pct,
                 "workout_rpe": lt_detail.get("workout_rpe") if lt_detail else None,
                 "workout_feel": lt_detail.get("workout_feel_label") if lt_detail else None,
+                "hr_drift_bpm": lt_fit_insights.get("hr_drift_bpm"),
+                "pace_split": lt_fit_insights.get("pace_split"),
                 "physiology": phys_ctx or None,
             }
         )
