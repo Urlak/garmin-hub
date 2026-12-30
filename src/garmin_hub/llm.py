@@ -725,13 +725,48 @@ def build_analysis_context(
         ):
             stamina_drop_pct = int(lt_detail["stamina_start_pct"]) - int(lt_detail["stamina_end_pct"])
         lt_fit_insights: dict[str, Any] = {}
+        lt_fit_laps: list[dict[str, Any]] = []
         if lt_detail_row and lt_detail_row.get("fit_summary_json"):
             try:
                 fit_parsed = json.loads(lt_detail_row["fit_summary_json"])
-                if isinstance(fit_parsed, Mapping) and isinstance(fit_parsed.get("insights"), Mapping):
-                    lt_fit_insights = dict(fit_parsed["insights"])
+                if isinstance(fit_parsed, Mapping):
+                    if isinstance(fit_parsed.get("insights"), Mapping):
+                        lt_fit_insights = dict(fit_parsed["insights"])
+                    raw_laps = fit_parsed.get("laps")
+                    if isinstance(raw_laps, list):
+                        lt_is_run = "run" in str(latest_training_raw.get("sport") or latest_training_raw.get("activity_type") or "").lower()
+                        for lp in raw_laps:
+                            if len(lt_fit_laps) >= 12:
+                                break
+                            if not isinstance(lp, Mapping):
+                                continue
+                            dist_m = lp.get("distance_m")
+                            km = round(float(dist_m) / 1000.0, 2) if (dist_m is not None and float(dist_m) > 0) else None
+                            if len(raw_laps) >= 3 and km is not None and km < 0.15:
+                                continue
+                            spd_kmh = lp.get("avg_speed_kmh")
+                            pace_str = None
+                            spd_out = None
+                            if spd_kmh is not None and float(spd_kmh) > 0:
+                                if lt_is_run:
+                                    pace_str = _fmt_pace(int(round(3600.0 / float(spd_kmh))))
+                                else:
+                                    spd_out = round(float(spd_kmh), 1)
+                            compact_lp = _compact_dict(
+                                {
+                                    "lap": lp.get("idx"),
+                                    "km": km,
+                                    "pace": pace_str,
+                                    "speed_kmh": spd_out,
+                                    "hr": lp.get("avg_hr"),
+                                    "w": lp.get("avg_power_w"),
+                                }
+                            )
+                            if compact_lp:
+                                lt_fit_laps.append(compact_lp)
             except (TypeError, json.JSONDecodeError):
                 lt_fit_insights = {}
+                lt_fit_laps = []
         latest_training_ctx = _compact_dict(
             {
                 "activity_id": latest_training_raw.get("activity_id"),
@@ -778,6 +813,11 @@ def build_analysis_context(
                 "workout_feel": lt_detail.get("workout_feel_label") if lt_detail else None,
                 "hr_drift_bpm": lt_fit_insights.get("hr_drift_bpm"),
                 "pace_split": lt_fit_insights.get("pace_split"),
+                "cadence_drift_spm": lt_fit_insights.get("cadence_drift_spm"),
+                "stride_drift_cm": lt_fit_insights.get("stride_drift_cm"),
+                "gct_drift_ms": lt_fit_insights.get("gct_drift_ms"),
+                "power_drift_w": lt_fit_insights.get("power_drift_w"),
+                "fit_laps": lt_fit_laps or None,
                 "physiology": phys_ctx or None,
             }
         )

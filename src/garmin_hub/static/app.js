@@ -2112,7 +2112,20 @@ function garminHub() {
 
     activityFitInsightLine(a) {
       const fit = this.activityFitData(a);
-      const ins = fit && fit.insights;
+      if (!fit) return '';
+      if (this.isStrength(a) && Array.isArray(fit.sets) && fit.sets.length > 0) {
+        const parts = [`${fit.sets.length} sets`];
+        const works = fit.sets.map((s) => Number(s.duration_s)).filter((v) => Number.isFinite(v) && v > 0);
+        const rests = fit.sets.map((s) => Number(s.rest_after_s)).filter((v) => Number.isFinite(v) && v > 0);
+        if (works.length > 0) {
+          parts.push(`avg work ${Math.round(works.reduce((acc, v) => acc + v, 0) / works.length)}s`);
+        }
+        if (rests.length > 0) {
+          parts.push(`avg rest ${Math.round(rests.reduce((acc, v) => acc + v, 0) / rests.length)}s`);
+        }
+        return parts.join(' · ');
+      }
+      const ins = fit.insights;
       if (!ins) return '';
       const parts = [];
       if (ins.pace_split === 'negative') parts.push('Negative split');
@@ -2149,23 +2162,6 @@ function garminHub() {
       });
     },
 
-    activityFitSets(a) {
-      const fit = this.activityFitData(a);
-      const sets = fit && Array.isArray(fit.sets) ? fit.sets : [];
-      return sets.map((st) => {
-        const work = st.duration_s ? `${Math.round(st.duration_s)}s` : '—';
-        const rest = st.rest_after_s ? `${Math.round(st.rest_after_s)}s` : '—';
-        return {
-          key: `${a.activity_id}-set-${st.idx}`,
-          label: `#${st.idx} ${st.category || 'Set'}`,
-          reps: st.reps !== undefined && st.reps !== null ? `${st.reps} reps` : '—',
-          weight: st.weight_kg ? `${st.weight_kg} kg` : '—',
-          workRest: `${work} / ${rest}`,
-          hr: st.avg_hr ? `${st.avg_hr} bpm` : '—',
-        };
-      });
-    },
-
     drawActivityFitChart(activityId) {
       if (_charts.activityFit) {
         _charts.activityFit.destroy();
@@ -2196,6 +2192,9 @@ function garminHub() {
       };
 
       if (Array.isArray(fit.series.hr)) {
+        const validHr = fit.series.hr.map(Number).filter((v) => Number.isFinite(v) && v >= 30 && v <= 240);
+        const hrMin = validHr.length ? Math.max(40, Math.floor((Math.min(...validHr) - 10) / 10) * 10) : null;
+        const hrMax = validHr.length ? Math.ceil((Math.max(...validHr) + 10) / 10) * 10 : null;
         datasets.push({
           label: 'HR (bpm)',
           data: fit.series.hr,
@@ -2209,12 +2208,25 @@ function garminHub() {
         });
         scales.yHr = {
           position: 'left',
+          ...(hrMin !== null && hrMax !== null && hrMax > hrMin ? { min: hrMin, max: hrMax } : {}),
           grid: { color: borderCol },
           ticks: { color: '#fb7185', maxTicksLimit: 4, font: { size: 11 } },
         };
       }
 
       if (this.isRunning(act) && Array.isArray(fit.series.pace_sec)) {
+        const rawPaces = fit.series.pace_sec.map(Number).filter((v) => Number.isFinite(v) && v > 0);
+        const reasonable = rawPaces.filter((v) => v <= 1200);
+        const pacePool = (reasonable.length >= 5 ? reasonable : rawPaces).slice().sort((a, b) => a - b);
+        let paceMin = null;
+        let paceMax = null;
+        if (pacePool.length >= 2) {
+          const p05 = pacePool[Math.floor((pacePool.length - 1) * 0.05)];
+          const p95 = pacePool[Math.floor((pacePool.length - 1) * 0.95)];
+          paceMin = Math.max(120, Math.floor((p05 - 20) / 15) * 15);
+          paceMax = Math.ceil((p95 + 20) / 15) * 15;
+          if (paceMax <= paceMin) paceMax = paceMin + 60;
+        }
         datasets.push({
           label: 'Pace (/km)',
           data: fit.series.pace_sec,
@@ -2227,6 +2239,7 @@ function garminHub() {
         scales.ySec = {
           position: 'right',
           reverse: true,
+          ...(paceMin !== null && paceMax !== null ? { min: paceMin, max: paceMax } : {}),
           grid: { display: false },
           ticks: {
             color: '#38bdf8',
@@ -2678,7 +2691,7 @@ function garminHub() {
         }
       }
 
-      if (!summaryKeys.has('steps') && !this.isRunning(a) && !this.isCycling(a) && a.steps) {
+      if (!summaryKeys.has('steps') && !this.isRunning(a) && !this.isCycling(a) && !this.isStrength(a) && a.steps) {
         pushIf('steps', 'Steps', this.fmtInt(a.steps));
       }
 

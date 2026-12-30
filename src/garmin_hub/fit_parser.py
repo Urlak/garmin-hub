@@ -10,7 +10,7 @@ from typing import Any
 
 import fitdecode
 
-FIT_PARSER_VERSION = 1
+FIT_PARSER_VERSION = 2
 
 
 def _as_float(val: Any) -> float | None:
@@ -30,6 +30,44 @@ def _ts_epoch_s(val: Any) -> float | None:
     return None
 
 
+_FIT_EXERCISE_CATEGORIES: dict[int, str] = {
+    0: "Bench press",
+    1: "Calf raise",
+    2: "Cardio",
+    3: "Carry",
+    4: "Chop",
+    5: "Core",
+    6: "Crunch",
+    7: "Curl",
+    8: "Deadlift",
+    9: "Flye",
+    10: "Hip raise",
+    11: "Hip stability",
+    12: "Hip swing",
+    13: "Hyperextension",
+    14: "Lateral raise",
+    15: "Leg curl",
+    16: "Leg raise",
+    17: "Lunge",
+    18: "Olympic lift",
+    19: "Plank",
+    20: "Plyo",
+    21: "Pull up",
+    22: "Push up",
+    23: "Row",
+    24: "Shoulder press",
+    25: "Shoulder stability",
+    26: "Shrug",
+    27: "Sit up",
+    28: "Squat",
+    29: "Total body",
+    30: "Triceps extension",
+    31: "Warm up",
+    32: "Run",
+    33: "Bike",
+}
+
+
 def _clean_category(raw: Any) -> str | None:
     if raw is None:
         return None
@@ -39,9 +77,13 @@ def _clean_category(raw: Any) -> str | None:
             if cleaned:
                 return cleaned
         return None
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return _FIT_EXERCISE_CATEGORIES.get(raw)
     text = str(raw).strip()
     if not text:
         return None
+    if text.isdigit():
+        return _FIT_EXERCISE_CATEGORIES.get(int(text))
     low = text.lower()
     if low in {"unknown", "none", "65535"}:
         return None
@@ -184,6 +226,19 @@ def parse_fit_activity(
                     if pow_w is not None and pow_w <= 0:
                         pow_w = None
 
+                    gct_raw = _as_float(frame.get_value("stance_time", fallback=None))
+                    gct_ms = gct_raw if (gct_raw is not None and 100.0 <= gct_raw <= 500.0) else None
+
+                    stride_raw = _as_float(frame.get_value("step_length", fallback=None))
+                    stride_cm: float | None = None
+                    if stride_raw is not None and stride_raw > 0:
+                        if stride_raw > 250.0:
+                            stride_cm = stride_raw / 10.0
+                        elif stride_raw < 5.0:
+                            stride_cm = stride_raw * 100.0
+                        else:
+                            stride_cm = stride_raw
+
                     dist = _as_float(frame.get_value("distance", fallback=None))
 
                     # Intentionally NEVER read position_lat / position_long (zero-GPS invariant).
@@ -196,6 +251,8 @@ def parse_fit_activity(
                                 "alt_m": alt,
                                 "cadence": cad,
                                 "power_w": pow_w,
+                                "gct_ms": gct_ms,
+                                "stride_cm": stride_cm,
                                 "dist_m": dist,
                             }
                         )
@@ -299,6 +356,22 @@ def parse_fit_activity(
                 insights["pace_split"] = "positive"
             else:
                 insights["pace_split"] = "even"
+        h1_cad = _avg([r["cadence"] for r in raw_records[:mid]])
+        h2_cad = _avg([r["cadence"] for r in raw_records[mid:]])
+        if h1_cad is not None and h2_cad is not None:
+            insights["cadence_drift_spm"] = int(round(h2_cad - h1_cad))
+        h1_str = _avg([r["stride_cm"] for r in raw_records[:mid]])
+        h2_str = _avg([r["stride_cm"] for r in raw_records[mid:]])
+        if h1_str is not None and h2_str is not None:
+            insights["stride_drift_cm"] = round(h2_str - h1_str, 1)
+        h1_gct = _avg([r["gct_ms"] for r in raw_records[:mid]])
+        h2_gct = _avg([r["gct_ms"] for r in raw_records[mid:]])
+        if h1_gct is not None and h2_gct is not None:
+            insights["gct_drift_ms"] = round(h2_gct - h1_gct, 1)
+        h1_pow = _avg([r["power_w"] for r in raw_records[:mid]])
+        h2_pow = _avg([r["power_w"] for r in raw_records[mid:]])
+        if h1_pow is not None and h2_pow is not None:
+            insights["power_drift_w"] = int(round(h2_pow - h1_pow))
 
     # Laps (skip noise; expose only when >= 2 real laps)
     filtered_laps: list[dict[str, Any]] = []

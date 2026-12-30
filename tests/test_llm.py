@@ -929,7 +929,7 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertIn("STRENGTH WORKOUT RULE", sys_str)
 
     def test_llm_context_includes_activity_detail_metrics_and_suppresses_watch_hrr(self) -> None:
-        from garmin_hub.db import upsert_activity_detail
+        from garmin_hub.db import upsert_activity_detail, upsert_activity_fit
 
         with tempfile.TemporaryDirectory() as tmpdir:
             conn = connect_db(Path(tmpdir) / "garmin.sqlite")
@@ -954,6 +954,29 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
                     },
                     "2026-12-22T09:00:00Z",
                 )
+                upsert_activity_fit(
+                    conn,
+                    "act-99",
+                    fit_summary={
+                        "parser_version": 2,
+                        "insights": {
+                            "hr_drift_bpm": 14,
+                            "pace_split": "positive",
+                            "cadence_drift_spm": -5,
+                            "stride_drift_cm": -3.2,
+                            "gct_drift_ms": 12.0,
+                            "power_drift_w": -8,
+                        },
+                        "laps": [
+                            {"idx": 1, "distance_m": 1000.0, "avg_speed_kmh": 9.2, "avg_hr": 140, "avg_power_w": 302},
+                            {"idx": 2, "distance_m": 1000.0, "avg_speed_kmh": 8.8, "avg_hr": 157, "avg_power_w": 315},
+                            {"idx": 3, "distance_m": 90.0, "avg_speed_kmh": 7.6, "avg_hr": 158, "avg_power_w": 220},
+                        ],
+                    },
+                    fit_status="ok",
+                    parser_version=2,
+                    fetched_at="2026-12-22T09:05:00Z",
+                )
                 conn.commit()
                 ctx = build_analysis_context(conn, window_days=14, today=today, target_activity_id="act-99")
             finally:
@@ -967,6 +990,13 @@ class TestLlmBriefAndBenchmark(unittest.TestCase):
         self.assertEqual(lt["stamina_drop_pct"], 26)
         self.assertEqual(lt["workout_rpe"], 6)
         self.assertEqual(lt["workout_feel"], "Strong")
+        self.assertEqual(lt["hr_drift_bpm"], 14)
+        self.assertEqual(lt["pace_split"], "positive")
+        self.assertEqual(lt["cadence_drift_spm"], -5)
+        self.assertEqual(lt["stride_drift_cm"], -3.2)
+        self.assertEqual(lt["gct_drift_ms"], 12.0)
+        self.assertEqual(lt["power_drift_w"], -8)
+        self.assertEqual(len(lt["fit_laps"]), 2)  # drops 0.09 km tail lap
 
 
     def test_build_analysis_context_targets_old_activity_and_errors_on_missing(self) -> None:

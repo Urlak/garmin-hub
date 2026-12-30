@@ -8,7 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/app.css?v=46" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=52" defer></script>
+  <script src="/static/app.js?v=53" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -832,9 +832,9 @@
               <div class="hrr-detail-head">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <span class="meta-label" style="font-weight:600;color:var(--text);">Post-workout HR recovery</span>
-                  <span class="hrr-chip" :style="hrrBadgeStyle(a.hrr)"
-                        x-show="a.hrr && !a.hrr.cooldown_detected && !a.hrr.is_strength && a.hrr.rating"
-                        x-text="a.hrr ? a.hrr.rating : ''"></span>
+                  <template x-if="a.hrr && !a.hrr.cooldown_detected && !a.hrr.is_strength && a.hrr.rating">
+                    <span class="hrr-chip" :style="hrrBadgeStyle(a.hrr)" x-text="a.hrr.rating"></span>
+                  </template>
                 </div>
                 <span class="meta-label" style="font-size:11px;" x-text="fmtHrrCompactParts(a.hrr).sourceLabel || '2m HR samples'"></span>
               </div>
@@ -904,20 +904,6 @@
                         <span class="activity-split-num" x-text="lp.speed"></span>
                         <span class="activity-split-num" x-text="lp.hr"></span>
                         <span class="activity-split-num meta-label" x-text="lp.extra || ''"></span>
-                      </div>
-                    </template>
-                  </div>
-                </div>
-                <div x-show="activityFitSets(a).length > 0" style="margin-top:8px;">
-                  <div class="meta-label" style="font-weight:600;color:var(--text);margin-bottom:4px;">Sets (work / rest)</div>
-                  <div class="activity-splits-table tabular-nums">
-                    <template x-for="st in activityFitSets(a)" :key="st.key">
-                      <div class="activity-split-row">
-                        <span class="activity-split-type" x-text="st.label"></span>
-                        <span class="activity-split-num" x-text="st.reps"></span>
-                        <span class="activity-split-num" x-text="st.weight"></span>
-                        <span class="activity-split-num" x-text="st.workRest"></span>
-                        <span class="activity-split-num meta-label" x-text="st.hr"></span>
                       </div>
                     </template>
                   </div>

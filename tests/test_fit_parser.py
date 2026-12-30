@@ -78,8 +78,10 @@ class TestFitParser(unittest.TestCase):
                         "heart_rate": hr,
                         "enhanced_speed": spd,
                         "enhanced_altitude": 10.0 + i * 0.5,
-                        "cadence": 79,  # doubled -> 158 spm for running
-                        "power": 300,
+                        "cadence": 79 if i < 12 else 76,  # doubled -> 158 vs 152 (-6 spm)
+                        "power": 300 if i < 12 else 290,  # -10 W
+                        "stance_time": 280.0 if i < 12 else 295.0,  # +15 ms
+                        "step_length": 920.0 if i < 12 else 880.0,  # mm -> 92 vs 88 (-4 cm)
                         "position_lat": 360000000,  # MUST be ignored
                         "position_long": -970000000,  # MUST be ignored
                     },
@@ -104,6 +106,10 @@ class TestFitParser(unittest.TestCase):
         self.assertEqual(parsed["series"]["cadence"][0], 158)
         self.assertEqual(parsed["insights"]["pace_split"], "negative")
         self.assertEqual(parsed["insights"]["hr_drift_bpm"], 7)
+        self.assertEqual(parsed["insights"]["cadence_drift_spm"], -6)
+        self.assertEqual(parsed["insights"]["stride_drift_cm"], -4.0)
+        self.assertEqual(parsed["insights"]["gct_drift_ms"], 15.0)
+        self.assertEqual(parsed["insights"]["power_drift_w"], -10)
         self.assertEqual(len(parsed["laps"]), 2)
 
         dumped = json.dumps(parsed)
@@ -153,6 +159,11 @@ class TestFitParser(unittest.TestCase):
         self.assertEqual(s0["weight_kg"], 40.0)
         self.assertEqual(s0["rest_after_s"], 60.0)
         self.assertEqual(s0["avg_hr"], 140)
+
+        from garmin_hub.fit_parser import _clean_category
+
+        self.assertEqual(_clean_category(27), "Sit up")
+        self.assertEqual(_clean_category("8"), "Deadlift")
 
 
 if __name__ == "__main__":
