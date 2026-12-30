@@ -3234,6 +3234,22 @@ function garminHub() {
       const pmc = t.pmc || (this.insights && this.insights.pmc) || {};
       const hasPmc = pmc.tsb !== null && pmc.tsb !== undefined;
       const hrvDelta = b.hrv_delta_pct;
+      const med28Hrv = b.medians_28d && b.medians_28d.hrv_last_night !== null && b.medians_28d.hrv_last_night !== undefined
+        ? Number(b.medians_28d.hrv_last_night)
+        : null;
+      const hrvNightDeltaPct = (t.hrv_last_night !== null && t.hrv_last_night !== undefined && med28Hrv && med28Hrv > 0)
+        ? Math.round(((Number(t.hrv_last_night) - med28Hrv) / med28Hrv) * 100)
+        : (hrvDelta !== null && hrvDelta !== undefined ? Math.round(Number(hrvDelta)) : null);
+      const vo2SpanCaption = (() => {
+        if (vo2Hist.length < 2) return '';
+        const first = Date.parse(`${vo2Hist[0].date_iso}T00:00:00`);
+        const last = Date.parse(`${vo2Hist[vo2Hist.length - 1].date_iso}T00:00:00`);
+        if (!Number.isFinite(first) || !Number.isFinite(last)) return `${vo2Hist.length} readings`;
+        const spanDays = Math.round(Math.abs(last - first) / 86400000);
+        if (spanDays >= 180) return `${Math.round(spanDays / 30)}m trend`;
+        if (spanDays >= 14) return `${spanDays}d trend`;
+        return `${vo2Hist.length} readings`;
+      })();
 
       const pills = [
         {
@@ -3246,9 +3262,10 @@ function garminHub() {
           tone: (() => {
             if (!w || w.goal_kg === null || w.goal_kg === undefined) return 'var(--text-muted)';
             if (w.to_goal_kg !== null && w.to_goal_kg !== undefined && Math.abs(w.to_goal_kg) < 0.1) return 'var(--success)';
-            if (w.delta_30d !== null && w.delta_30d !== undefined && w.to_goal_kg !== null && w.to_goal_kg !== undefined) {
+            const hasProgress = w.progress_pct !== null && w.progress_pct !== undefined && Number(w.progress_pct) > 0;
+            if (hasProgress && w.delta_30d !== null && w.delta_30d !== undefined && w.to_goal_kg !== null && w.to_goal_kg !== undefined) {
               const movingTowardGoal = (w.to_goal_kg > 0 && w.delta_30d < 0) || (w.to_goal_kg < 0 && w.delta_30d > 0);
-              if (movingTowardGoal) return 'var(--success)';
+              if (movingTowardGoal && Math.abs(w.delta_30d) >= 0.3) return 'var(--success)';
             }
             return 'var(--text-muted)';
           })(),
@@ -3277,7 +3294,7 @@ function garminHub() {
             : 'var(--text-muted)',
           color: 'var(--c-vo2)',
           sparkline: this.buildSparklinePoints(vo2Hist.map((r) => r.value)),
-          sparklineCaption: vo2Hist.length >= 2 ? 'Recent trend' : '',
+          sparklineCaption: vo2SpanCaption,
         },
         {
           id: 'hrv',
@@ -3285,15 +3302,15 @@ function garminHub() {
           value: t.hrv_last_night !== null && t.hrv_last_night !== undefined ? `${Math.round(t.hrv_last_night)} ms` : '—',
           delta: t.hrv_last_night !== null && t.hrv_baseline_low !== null && t.hrv_baseline_low !== undefined
             ? (t.hrv_last_night < t.hrv_baseline_low
-                ? `Below normal${hrvDelta !== null && hrvDelta !== undefined ? ' (' + Math.round(hrvDelta) + '%)' : ''}`
-                : `In range${hrvDelta !== null && hrvDelta !== undefined ? ' (' + (hrvDelta > 0 ? '+' : '') + Math.round(hrvDelta) + '%)' : ''}`)
-            : (hrvDelta !== null && hrvDelta !== undefined ? `${hrvDelta > 0 ? '+' : ''}${hrvDelta.toFixed(1)}% vs 28d` : (t.hrv_status || '—')),
+                ? `Below normal${hrvNightDeltaPct !== null ? ' (' + (hrvNightDeltaPct > 0 ? '+' : (hrvNightDeltaPct < 0 ? '−' : '')) + Math.abs(hrvNightDeltaPct) + '% vs 28d)' : ''}`
+                : `In range${hrvNightDeltaPct !== null ? ' (' + (hrvNightDeltaPct > 0 ? '+' : (hrvNightDeltaPct < 0 ? '−' : '')) + Math.abs(hrvNightDeltaPct) + '% vs 28d)' : ''}`)
+            : (hrvNightDeltaPct !== null ? `${hrvNightDeltaPct > 0 ? '+' : (hrvNightDeltaPct < 0 ? '−' : '')}${Math.abs(hrvNightDeltaPct)}% vs 28d` : (t.hrv_status || '—')),
           tone: t.hrv_last_night !== null && t.hrv_baseline_low !== null && t.hrv_baseline_low !== undefined
             ? (t.hrv_last_night < t.hrv_baseline_low ? 'var(--warning)' : 'var(--success)')
-            : (hrvDelta !== null && hrvDelta >= 0 ? 'var(--success)' : (hrvDelta !== null ? 'var(--warning)' : 'var(--text-muted)')),
+            : (hrvNightDeltaPct !== null && hrvNightDeltaPct >= 0 ? 'var(--success)' : (hrvNightDeltaPct !== null ? 'var(--warning)' : 'var(--text-muted)')),
           color: 'var(--c-hrv)',
           sparkline: this.buildSparklinePoints(last30.map((r) => r.hrv_last_night)),
-          sparklineCaption: '',
+          sparklineCaption: '30d nightly',
         },
         {
           id: 'load',
@@ -3302,7 +3319,9 @@ function garminHub() {
             ? this.formatFormStatus(pmc.form_status)
             : (acwr.ratio !== null && acwr.ratio !== undefined ? acwr.ratio.toFixed(2) : '—'),
           delta: hasPmc
-            ? `Fit ${pmc.ctl} · Fresh ${pmc.tsb > 0 ? '+' : ''}${pmc.tsb}`
+            ? (Math.abs(pmc.tsb) < 1
+                ? 'Balanced (0)'
+                : (pmc.tsb > 0 ? `Fresh (+${pmc.tsb})` : `Fatigued (−${Math.abs(pmc.tsb)})`))
             : this.formatAcwrStatus(acwr.status),
           tone: hasPmc
             ? this.formStatusTone(pmc.form_status)
@@ -3712,7 +3731,13 @@ function garminHub() {
             yMin: hrvYMin,
             yMax: hrvYMax,
             yMaxTicks: 5,
-            legend: 'Purple/amber dots: nightly HRV (amber = below corridor) · Line: 7d avg · Band: balanced corridor',
+            legend: '',
+            legendItems: [
+              { kind: 'dot', color: 'rgba(167, 139, 250, 0.85)', label: 'Nightly' },
+              { kind: 'dot', color: '#f5b942', label: 'Below' },
+              { kind: 'line', color: 'var(--c-hrv)', label: '7d avg' },
+              { kind: 'band', color: 'var(--success)', label: 'Corridor' },
+            ],
             stats: [
               { label: 'Corridor', value: hrvLow && hrvHigh ? `${Math.round(hrvLow)}–${Math.round(hrvHigh)} ms` : '—' },
               { label: '7d weekly', value: t.hrv_weekly_avg ? `${Number(t.hrv_weekly_avg).toFixed(1).replace(/\.0$/, '')} ms` : '—' },
@@ -3723,7 +3748,7 @@ function garminHub() {
             factors: [],
             note: isBelow
               ? 'Last night dipped below your personal corridor — consider easing load.'
-              : 'Solid line shows your 7-day average against the green balanced corridor.',
+              : '',
           };
         }
         case 'load': {
@@ -3960,7 +3985,7 @@ function garminHub() {
               pointHoverRadius: 6.5,
               pointHoverBorderWidth: 2,
               pointHoverBorderColor: cssVar('--card') || '#161822',
-              pointHoverBackgroundColor: accent,
+              pointHoverBackgroundColor: Array.isArray(cfg.pointColors) ? cfg.pointColors : accent,
               pointBackgroundColor: Array.isArray(cfg.pointColors) ? cfg.pointColors : accent,
               pointBorderWidth: 0,
             };

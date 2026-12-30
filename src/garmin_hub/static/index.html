@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=45" />
+  <link rel="stylesheet" href="/static/app.css?v=46" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=51" defer></script>
+  <script src="/static/app.js?v=52" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -325,6 +325,16 @@
             <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">Load ratio</button>
           </div>
           <div class="chart-legend" x-show="spotlight.legend" x-text="spotlight.legend"></div>
+          <div class="chart-legend-items" x-show="spotlight.legendItems && spotlight.legendItems.length > 0">
+            <template x-for="li in (spotlight.legendItems || [])" :key="'ml-' + li.label">
+              <span class="legend-item">
+                <span x-show="li.kind === 'dot'" class="legend-swatch-dot" :style="{ background: li.color }"></span>
+                <span x-show="li.kind === 'line'" class="legend-swatch-line" :style="{ background: li.color }"></span>
+                <span x-show="li.kind === 'band'" class="legend-swatch-band" :style="{ color: li.color, background: 'rgba(45,212,143,0.22)' }"></span>
+                <span x-text="li.label"></span>
+              </span>
+            </template>
+          </div>
           <div class="chart-wrap">
             <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasMobile"></canvas>
             <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
@@ -446,40 +456,6 @@
           </div>
           <p class="spotlight-note" x-show="spotlight.note" x-text="spotlight.note"></p>
         </div>
-
-        <!-- Health Trends -->
-        <div class="section-block">
-          <div class="section-eyebrow">Health Trends</div>
-          <div class="trend-grid">
-            <template x-for="p in trendPills" :key="p.id">
-              <button class="trend-card" @click="selectMetric(p.id, true)"
-                      :class="{ 'is-selected': metric === p.id }"
-                      :title="metricTooltip(p.id)"
-                      :aria-label="p.label + ' ' + p.value + ', show chart'"
-                      :aria-pressed="metric === p.id ? 'true' : 'false'">
-                <div class="tile-top-row">
-                  <span class="meta-label" x-text="p.label"></span>
-                  <span class="row-chevron" aria-hidden="true">›</span>
-                </div>
-                <div class="trend-val tabular-nums" x-text="p.value"></div>
-                <div class="trend-delta tabular-nums" :style="'color:' + p.tone" x-text="p.delta"></div>
-                <svg class="trend-sparkline" viewBox="0 0 72 20" preserveAspectRatio="none" aria-hidden="true" x-show="p.sparkline">
-                  <polyline fill="none" :stroke="p.color" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" :points="p.sparkline"></polyline>
-                </svg>
-                <div class="sparkline-cap" x-show="p.sparklineCaption" x-text="p.sparklineCaption"></div>
-                <div class="goal-mini" x-show="p.progressPct !== null && p.progressPct !== undefined">
-                  <div class="goal-mini-track">
-                    <div class="goal-mini-fill" :style="'width:' + (p.progressPct || 0) + '%'"></div>
-                  </div>
-                  <div class="goal-mini-labels tabular-nums">
-                    <span x-text="p.startLabel"></span>
-                    <span x-text="p.goalLabel"></span>
-                  </div>
-                </div>
-              </button>
-            </template>
-          </div>
-        </div>
       </div>
 
       <!-- Desktop Sticky Spotlight Panel -->
@@ -511,6 +487,16 @@
           <button type="button" class="range-btn" :class="{ 'is-active': loadChartMode === 'acwr' }" @click="setLoadChartMode('acwr')">Load ratio</button>
         </div>
         <div class="chart-legend" x-show="spotlight.legend" x-text="spotlight.legend"></div>
+        <div class="chart-legend-items" x-show="spotlight.legendItems && spotlight.legendItems.length > 0">
+          <template x-for="li in (spotlight.legendItems || [])" :key="'dl-' + li.label">
+            <span class="legend-item">
+              <span x-show="li.kind === 'dot'" class="legend-swatch-dot" :style="{ background: li.color }"></span>
+              <span x-show="li.kind === 'line'" class="legend-swatch-line" :style="{ background: li.color }"></span>
+              <span x-show="li.kind === 'band'" class="legend-swatch-band" :style="{ color: li.color, background: 'rgba(45,212,143,0.22)' }"></span>
+              <span x-text="li.label"></span>
+            </span>
+          </template>
+        </div>
         <div class="chart-wrap">
           <canvas :class="{ 'is-hidden': !spotlight.hasData }" x-ref="canvasDesktop"></canvas>
           <div class="chart-empty" x-show="!spotlight.hasData" x-text="spotlight.emptyMessage"></div>
@@ -631,6 +617,40 @@
           </template>
         </div>
         <p class="spotlight-note" x-show="spotlight.note" x-text="spotlight.note"></p>
+      </div>
+
+      <!-- Health Trends (full width below on desktop, single-column stack on mobile) -->
+      <div class="section-block today-trends-section">
+        <div class="section-eyebrow">Health Trends</div>
+        <div class="trend-grid">
+          <template x-for="p in trendPills" :key="p.id">
+            <button class="trend-card" @click="selectMetric(p.id, true)"
+                    :class="{ 'is-selected': metric === p.id }"
+                    :title="metricTooltip(p.id)"
+                    :aria-label="p.label + ' ' + p.value + ', show chart'"
+                    :aria-pressed="metric === p.id ? 'true' : 'false'">
+              <div class="tile-top-row">
+                <span class="meta-label" x-text="p.label"></span>
+                <span class="row-chevron" aria-hidden="true">›</span>
+              </div>
+              <div class="trend-val tabular-nums" x-text="p.value"></div>
+              <div class="trend-delta tabular-nums" :style="'color:' + p.tone" x-text="p.delta"></div>
+              <svg class="trend-sparkline" viewBox="0 0 72 20" preserveAspectRatio="none" aria-hidden="true" x-show="p.sparkline">
+                <polyline fill="none" :stroke="p.color" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" :points="p.sparkline"></polyline>
+              </svg>
+              <div class="sparkline-cap" x-show="p.sparklineCaption" x-text="p.sparklineCaption"></div>
+              <div class="goal-mini" x-show="p.progressPct !== null && p.progressPct !== undefined">
+                <div class="goal-mini-track">
+                  <div class="goal-mini-fill" :style="'width:' + (p.progressPct || 0) + '%'"></div>
+                </div>
+                <div class="goal-mini-labels tabular-nums">
+                  <span x-text="p.startLabel"></span>
+                  <span x-text="p.goalLabel"></span>
+                </div>
+              </div>
+            </button>
+          </template>
+        </div>
       </div>
     </section>
 
