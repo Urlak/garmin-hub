@@ -742,6 +742,41 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         self.assertEqual(empty_hs["available_count"], 0)
         self.assertEqual(empty_hs["label"], "No vitals data")
 
+        # 3-day overnight fallback: last night worn 2 days ago surfaces with is_stale=True & as_of_date.
+        worn_2d = (today - dt.timedelta(days=2)).isoformat()
+        sparse_rows = [
+            {
+                "date_iso": worn_2d,
+                "steps": 6000,
+                "resting_hr": 58,
+                "hrv_last_night": 35.0,
+                "hrv_baseline_low": 30.0,
+                "hrv_baseline_upper": 45.0,
+                "spo2_avg": 97.0,
+                "spo2_min": 92,
+                "sleep_avg_stress": 18.0,
+                "hr_dip_pct": 12.5,
+            },
+            {"date_iso": today.isoformat(), "steps": 7000, "resting_hr": 59},
+        ]
+        hs_2d = compute_health_signals(sparse_rows, today=today)
+        by_2d = {s["key"]: s for s in hs_2d["signals"]}
+        for k in ("hrv", "spo2_breathing", "sleep_stress", "hr_dip"):
+            self.assertEqual(by_2d[k]["status"], "ok")
+            self.assertTrue(by_2d[k]["is_stale"])
+            self.assertEqual(by_2d[k]["as_of_date"], worn_2d)
+
+        # Older than 3 days (4d ago) -> stays no_data so UI hides those overnight cards.
+        worn_4d = (today - dt.timedelta(days=4)).isoformat()
+        stale_rows = [
+            {**sparse_rows[0], "date_iso": worn_4d},
+            {"date_iso": today.isoformat(), "steps": 7000, "resting_hr": 59},
+        ]
+        hs_4d = compute_health_signals(stale_rows, today=today)
+        by_4d = {s["key"]: s for s in hs_4d["signals"]}
+        for k in ("hrv", "spo2_breathing", "sleep_stress", "hr_dip"):
+            self.assertEqual(by_4d[k]["status"], "no_data")
+
         # Daytime-only readiness -> 45% coverage (RHR 15 + BB/stress 20 + 3d load 10), partial confidence.
         baselines = compute_baselines(daily_rows, today=today)
         readiness = compute_readiness(daily_rows, acts, today=today, baselines=baselines)

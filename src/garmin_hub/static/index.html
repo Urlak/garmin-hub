@@ -8,7 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="stylesheet" href="/static/app.css?v=39" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=44" defer></script>
+  <script src="/static/app.js?v=45" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -1027,10 +1027,12 @@
                 <span class="meta-label" x-text="signalBaselinePrefix(sig) + sig.baseline"></span>
               </div>
               <div class="meta-label" x-text="sig.note"></div>
+              <div class="meta-label tabular-nums" style="font-size:11.5px;" x-show="signalStaleDateLabel(sig)" x-text="signalStaleDateLabel(sig)"></div>
               <div class="help-box" x-show="openSignalHelp[sig.key]" x-text="signalHelpText(sig.key)"></div>
             </div>
           </template>
         </div>
+        <div class="meta-label" style="margin-top:8px;font-size:12px;" x-show="hiddenVitalsSummary()" x-text="hiddenVitalsSummary()"></div>
         <div class="vitals-stress-row tabular-nums" x-show="highStressLabel() !== '—'">
           <span class="meta-label">Daytime stress balance (7d)</span>
           <span class="stat-val" x-text="'High stress: ' + highStressLabel() + (restStressSubline() ? ' · ' + restStressSubline() : '')"></span>

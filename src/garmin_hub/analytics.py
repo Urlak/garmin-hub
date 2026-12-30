@@ -1332,6 +1332,21 @@ def compute_health_signals(
         rounded = round(val, 1)
         return str(int(rounded)) if rounded == int(rounded) else f"{rounded:.1f}"
 
+    latest_date = _parse_date(latest.get("date_iso")) or today
+    latest_iso = str(latest.get("date_iso") or "") or None
+
+    def _latest_overnight(pred: Any, *, max_age_days: int = 3) -> tuple[Mapping[str, Any] | None, str | None, bool]:
+        if latest and pred(latest):
+            return latest, latest_iso, False
+        for row in reversed(core_rows):
+            row_date = _parse_date(row.get("date_iso"))
+            if row_date is None:
+                continue
+            age = (latest_date - row_date).days
+            if 0 < age <= max_age_days and pred(row):
+                return row, str(row["date_iso"]), True
+        return None, None, False
+
     signals: list[dict[str, Any]] = []
 
     # 1. Resting HR
@@ -1364,10 +1379,11 @@ def compute_health_signals(
         }
     )
 
-    # 2. HRV vs Garmin corridor / 28d baseline
-    hrv = _as_float(latest.get("hrv_last_night"))
-    hrv_low = _as_float(latest.get("hrv_baseline_low"))
-    hrv_high = _as_float(latest.get("hrv_baseline_upper"))
+    # 2. HRV vs Garmin corridor / 28d baseline (3-day overnight fallback)
+    hrv_row, hrv_as_of, hrv_is_stale = _latest_overnight(lambda r: _as_float(r.get("hrv_last_night")) is not None)
+    hrv = _as_float(hrv_row.get("hrv_last_night")) if hrv_row is not None else None
+    hrv_low = _as_float(hrv_row.get("hrv_baseline_low")) if hrv_row is not None else None
+    hrv_high = _as_float(hrv_row.get("hrv_baseline_upper")) if hrv_row is not None else None
     hrv_base = _med("hrv_last_night")
     below_streak = 0
     for row in reversed(core_rows):
@@ -1414,6 +1430,8 @@ def compute_health_signals(
             "baseline_high": round(hrv_high, 1) if hrv_high is not None else None,
             "note": hrv_note,
             "below_streak": below_streak,
+            "as_of_date": hrv_as_of,
+            "is_stale": hrv_is_stale,
         }
     )
 
@@ -1447,18 +1465,28 @@ def compute_health_signals(
         }
     )
 
-    # 4. SpO2 / Breathing disruption
+    # 4. SpO2 / Breathing disruption (3-day overnight fallback)
     rows_7d = _filter_window(core_rows, today=today, days=7)
     spo2_nights_7d = sum(1 for r in rows_7d if _as_float(r.get("spo2_min")) is not None)
     spo2_dips_7d = sum(
         1 for r in rows_7d
         if (sm := _as_float(r.get("spo2_min"))) is not None and sm < 90.0
     )
-    spo2_min = _as_float(latest.get("spo2_min"))
-    spo2_avg = _as_float(latest.get("spo2_avg"))
-    disruption = str(latest.get("breathing_disruption") or "").strip().upper()
+
+    def _has_spo2(r: Mapping[str, Any]) -> bool:
+        dis = str(r.get("breathing_disruption") or "").strip().upper()
+        return (
+            _as_float(r.get("spo2_min")) is not None
+            or _as_float(r.get("spo2_avg")) is not None
+            or dis not in {"", "NONE", "MINIMAL", "UNKNOWN"}
+        )
+
+    spo2_row, spo2_as_of, spo2_is_stale = _latest_overnight(_has_spo2)
+    spo2_min = _as_float(spo2_row.get("spo2_min")) if spo2_row is not None else None
+    spo2_avg = _as_float(spo2_row.get("spo2_avg")) if spo2_row is not None else None
+    disruption = str((spo2_row or {}).get("breathing_disruption") or "").strip().upper()
     disruption_flag = disruption not in {"", "NONE", "MINIMAL", "UNKNOWN"}
-    spo2_missing = spo2_min is None and spo2_avg is None and not disruption_flag
+    spo2_missing = spo2_row is None
     spo2_low_avg = spo2_avg is not None and spo2_avg < 94.0
     spo2_deep_dip = spo2_min is not None and spo2_min < 85.0
     spo2_severe = bool(disruption_flag or spo2_low_avg or spo2_deep_dip)
@@ -1509,11 +1537,16 @@ def compute_health_signals(
             "baseline_low": 90.0,
             "baseline_high": 100.0,
             "note": spo2_note,
+            "as_of_date": spo2_as_of,
+            "is_stale": spo2_is_stale,
         }
     )
 
-    # 5. Sleep Stress
-    sl_stress = _as_float(latest.get("sleep_avg_stress"))
+    # 5. Sleep Stress (3-day overnight fallback)
+    sl_stress_row, sl_stress_as_of, sl_stress_is_stale = _latest_overnight(
+        lambda r: _as_float(r.get("sleep_avg_stress")) is not None
+    )
+    sl_stress = _as_float(sl_stress_row.get("sleep_avg_stress")) if sl_stress_row is not None else None
     sl_stress_base = _med("sleep_avg_stress")
     stress_flag = bool(
         sl_stress is not None
@@ -1542,18 +1575,16 @@ def compute_health_signals(
             "baseline_low": 0.0,
             "baseline_high": 25.0,
             "note": sl_stress_note,
+            "as_of_date": sl_stress_as_of,
+            "is_stale": sl_stress_is_stale,
         }
     )
 
-    # 6. Nocturnal HR Dip % (optional: requires complete day + sleep HR series)
-    hr_dip = _as_float(latest.get("hr_dip_pct"))
-    if hr_dip is None:
-        # Late-sync/incomplete-today fallback: use most recent completed row with hr_dip_pct.
-        for row in reversed(core_rows):
-            cand = _as_float(row.get("hr_dip_pct"))
-            if cand is not None:
-                hr_dip = cand
-                break
+    # 6. Nocturnal HR Dip % (3-day overnight fallback)
+    hr_dip_row, hr_dip_as_of, hr_dip_is_stale = _latest_overnight(
+        lambda r: _as_float(r.get("hr_dip_pct")) is not None
+    )
+    hr_dip = _as_float(hr_dip_row.get("hr_dip_pct")) if hr_dip_row is not None else None
     hr_dip_base = _med("hr_dip_pct")
     hr_dip_flag = bool(
         hr_dip is not None
@@ -1582,6 +1613,8 @@ def compute_health_signals(
             "baseline_low": 10.0,
             "baseline_high": 25.0,
             "note": hr_dip_note,
+            "as_of_date": hr_dip_as_of,
+            "is_stale": hr_dip_is_stale,
         }
     )
 

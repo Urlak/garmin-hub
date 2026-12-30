@@ -4981,8 +4981,23 @@ function garminHub() {
     visibleVitals() {
       const hs = this.insights.health_signals;
       if (!hs || !Array.isArray(hs.signals)) return [];
-      const rank = { flagged: 0, ok: 1, no_data: 2 };
-      return [...hs.signals].sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
+      const rank = { flagged: 0, ok: 1 };
+      return hs.signals
+        .filter((s) => s.status !== 'no_data')
+        .sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
+    },
+
+    hiddenVitalsSummary() {
+      const hs = this.insights.health_signals;
+      if (!hs || !Array.isArray(hs.signals)) return '';
+      const hidden = hs.signals.filter((s) => s.status === 'no_data');
+      if (!hidden.length) return '';
+      return `Hidden (no reading in last 3d): ${hidden.map((s) => this.signalDisplayTitle(s)).join(', ')}`;
+    },
+
+    signalStaleDateLabel(sig) {
+      if (!sig || !sig.is_stale || !sig.as_of_date) return '';
+      return `As of ${this.formatShortDate(sig.as_of_date)}`;
     },
 
     aerobicTrendLabel() {
