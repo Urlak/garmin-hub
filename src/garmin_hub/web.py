@@ -5,6 +5,8 @@ from __future__ import annotations
 import datetime as dt
 import hmac
 import json
+import os
+import subprocess
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -185,6 +187,26 @@ def _format_brief_error_detail(exc: Exception) -> str:
     return f"AI provider error: {raw}"
 
 
+def _resolve_build_sha() -> str | None:
+    """Resolve short build SHA from GARMIN_HUB_BUILD_SHA env var or local git HEAD."""
+    env_sha = os.environ.get("GARMIN_HUB_BUILD_SHA", "").strip()
+    if env_sha:
+        return env_sha[:12]
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        sha = res.stdout.strip()
+        return sha[:12] if (res.returncode == 0 and sha) else None
+    except Exception:
+        return None
+
+
 def create_app(
     settings: Settings,
     *,
@@ -203,6 +225,7 @@ def create_app(
     """
     db_path = settings.data_dir / "garmin.sqlite"
     snapshot_path = settings.data_dir / "garmin.json"
+    build_sha = _resolve_build_sha()
     _sync_lock = threading.Lock()
     _last_sync_at: float | None = None
     _last_brief_at: float | None = None
@@ -339,6 +362,7 @@ def create_app(
         return {
             "status": "ok",
             "version": __version__,
+            "build_sha": build_sha,
             "overall_status": overall_status,
             "has_error": has_error,
             "api_key_warning": api_key_warning,

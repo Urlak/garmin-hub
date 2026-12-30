@@ -31,3 +31,7 @@
 - **Generate LLM daily brief (or offline preview):** `uv run garmin-hub analyze [--dry-run] [--provider P] [--model M] [--window-days 14] [--language en]`
 - **Benchmark candidate LLM models:** `uv run garmin-hub compare-llm --models "openrouter:deepseek/deepseek-chat,openrouter:openai/gpt-4.1-mini" [--save] [--json]`
 - **Docker Compose:** `docker compose up -d --build` (single container bound to `127.0.0.1:8080` only; expose via `tailscale serve`)
+
+## Deploy & Review Flow
+- Pushing `main` to `origin` triggers an automatic NAS Docker rebuild; the user verifies UI changes on the NAS instance.
+- Verify UI/code locally offline first, then propose **commit + push** (`origin` and `github`) in a single confirmation prompt and state the expected footer marker (`Build vXX · <sha>` from `GET /health` `build_sha` / `GARMIN_HUB_BUILD_SHA`).

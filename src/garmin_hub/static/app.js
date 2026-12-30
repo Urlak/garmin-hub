@@ -1,5 +1,6 @@
 /* Alpine.js state + Chart.js renderer for garmin-hub (100% local, zero external CDNs). */
 
+const UI_BUILD_VERSION = 'v48';
 const _charts = { mobile: null, desktop: null, hrrTrend: null, yearTrajectory: null, yearSports: null };
 
 const referenceOverlayPlugin = {
@@ -348,6 +349,7 @@ function garminHub() {
     briefHistoryOpen: false,
     expandedBriefId: null,
     nowTick: Date.now(),
+    buildSha: '',
     snapshot: { meta: {}, today: {}, baselines: {}, series: {}, recent_activities: [], insights: {}, llm_brief: null },
     insights: {},
     meta: { stale: false, stale_hours: null, last_error: null, api_key_warning: false, api_key_days_left: null, api_key_expires_at: null },
@@ -455,6 +457,7 @@ function garminHub() {
         }
       });
 
+      this._loadHealthBuild();
       try {
         const snapResp = await fetch('/garmin.json', { cache: 'no-store' });
         if (!snapResp.ok) throw new Error(`HTTP ${snapResp.status}`);
@@ -480,6 +483,7 @@ function garminHub() {
     },
 
     async refreshData() {
+      this._loadHealthBuild();
       try {
         const snapResp = await fetch('/garmin.json', { cache: 'no-store' });
         if (!snapResp.ok) return;
@@ -1963,6 +1967,21 @@ function garminHub() {
       if (Number.isNaN(parsed.getTime())) return raw.slice(5, 10);
       const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       return `${months[parsed.getMonth()]} ${parsed.getDate()}`;
+    },
+
+    async _loadHealthBuild() {
+      try {
+        const resp = await fetch('/health', { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data && data.build_sha) this.buildSha = String(data.build_sha);
+      } catch (_err) {
+        // Non-fatal build badge fetch
+      }
+    },
+
+    buildLabel() {
+      return this.buildSha ? `Build ${UI_BUILD_VERSION} · ${this.buildSha}` : `Build ${UI_BUILD_VERSION}`;
     },
 
     async setActivityRange(nextRange) {
