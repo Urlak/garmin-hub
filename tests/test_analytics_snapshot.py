@@ -1602,6 +1602,30 @@ class TestAnalyticsAndSnapshot(unittest.TestCase):
         assert hrr_gap is not None
         self.assertIsNone(hrr_gap["hrr_2m_bpm"])
 
+        # Non-training walking activity -> None even when max_hr >= 120
+        walk_brisk = {
+            "activity_id": "walk-2",
+            "activity_type": "walking",
+            "avg_hr": 96.0,
+            "max_hr": 122.0,
+            "raw_json": json.dumps({"endTimeGMT": "2026-12-24 23:55:00"}),
+        }
+        self.assertIsNone(compute_activity_hrr(walk_brisk, [_pt(-1, 98), _pt(1, 94), _pt(3, 90)], resting_hr=60.0))
+
+        # Already calm at workout end (hr_end <= threshold) -> calm_status = already_calm, calm_min = None
+        calm_run = {
+            "activity_id": "run-calm",
+            "date_iso": "2026-12-24",
+            "activity_type": "running",
+            "avg_hr": 135.0,
+            "max_hr": 160.0,
+            "raw_json": json.dumps({"endTimeGMT": "2026-12-24 23:55:00"}),
+        }
+        hrr_calm = compute_activity_hrr(calm_run, [_pt(-1, 99), _pt(1, 96), _pt(3, 92)], resting_hr=60.0)
+        assert hrr_calm is not None
+        self.assertEqual(hrr_calm["calm_status"], "already_calm")
+        self.assertIsNone(hrr_calm["calm_min"])
+
         # Low-HR casual walk -> None
         walk = {
             "activity_id": "walk-1",

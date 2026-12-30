@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#161822" />
   <title>Garmin Hub</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
-  <link rel="stylesheet" href="/static/app.css?v=42" />
+  <link rel="stylesheet" href="/static/app.css?v=43" />
   <script src="/static/vendor/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=48" defer></script>
+  <script src="/static/app.js?v=49" defer></script>
   <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="garminHub()" :class="{ 'theme-light': !darkMode }">
@@ -822,7 +822,7 @@
                 </template>
               </div>
             </div>
-            <div style="grid-column:1 / -1;" x-show="activityWorkoutReview(a) || isTrainingActivity(a)">
+            <div class="activity-review-section" style="grid-column:1 / -1;" x-show="activityWorkoutReview(a) || isTrainingActivity(a)">
               <template x-if="activityWorkoutReview(a)">
                 <div>
                   <button type="button" class="activity-review-btn"

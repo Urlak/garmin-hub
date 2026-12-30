@@ -2672,6 +2672,12 @@ button.trend-strip-card:hover {
   font-weight: 700;
 }
 
+.activity-review-section {
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+  margin-top: 2px;
+}
+
 .activity-review-btn {
   display: inline-flex;
   align-items: center;

@@ -3110,7 +3110,7 @@ def compute_activity_hrr(
     +2.0m and +5.0m HR (requires bracketing samples <= 4.5m apart), and suppresses Slow
     ratings when cooldown or strength_training is detected.
     """
-    if not hr_values:
+    if not hr_values or not is_training_activity(activity):
         return None
     end_ms = _activity_end_ms(activity)
     if end_ms is None:
@@ -3192,17 +3192,20 @@ def compute_activity_hrr(
     )
     calm_min: float | None = None
     calm_status = "incomplete"
-    max_post_offset = 0.0
-    for ts_ms, bpm in post_samples:
-        offset_min = (ts_ms - anchor_ms) / 60_000.0
-        if offset_min > max_post_offset:
-            max_post_offset = offset_min
-        if bpm <= threshold:
-            calm_min = round(offset_min, 1)
-            calm_status = "reached"
-            break
-    if calm_status != "reached" and max_post_offset >= 12.0:
-        calm_status = "over_15m"
+    if hr_end <= threshold:
+        calm_status = "already_calm"
+    else:
+        max_post_offset = 0.0
+        for ts_ms, bpm in post_samples:
+            offset_min = (ts_ms - anchor_ms) / 60_000.0
+            if offset_min > max_post_offset:
+                max_post_offset = offset_min
+            if bpm <= threshold:
+                calm_min = round(offset_min, 1)
+                calm_status = "reached"
+                break
+        if calm_status != "reached" and max_post_offset >= 12.0:
+            calm_status = "over_15m"
 
     return {
         "hr_end": int(round(hr_end)),
