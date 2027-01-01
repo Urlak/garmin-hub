@@ -368,6 +368,28 @@ def upsert_daily_metric(
     )
 
 
+def upsert_daily_metric_backfill(
+    conn: sqlite3.Connection,
+    date_iso: str,
+    fields: Mapping[str, Any],
+    updated_at: str,
+) -> None:
+    """Backfill daily metrics with existing-wins COALESCE so Personal API values are never overwritten."""
+    columns = ("date_iso", *DAILY_METRIC_COLUMNS, "updated_at")
+    values = [date_iso, *(fields.get(col) for col in DAILY_METRIC_COLUMNS), updated_at]
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{col} = COALESCE(daily_metrics.{col}, excluded.{col})" for col in DAILY_METRIC_COLUMNS)
+    conn.execute(
+        f"""
+        INSERT INTO daily_metrics ({", ".join(columns)})
+        VALUES ({placeholders})
+        ON CONFLICT(date_iso) DO UPDATE SET
+            {updates}
+        """,
+        values,
+    )
+
+
 def upsert_vo2_max(
     conn: sqlite3.Connection,
     date_iso: str,
@@ -399,6 +421,29 @@ def upsert_vo2_max(
     )
 
 
+def upsert_vo2_max_backfill(
+    conn: sqlite3.Connection,
+    date_iso: str,
+    fields: Mapping[str, Any],
+    source_endpoint: str,
+    updated_at: str,
+) -> None:
+    """Backfill VO2 max / fitness age with existing-wins COALESCE so API values stay intact."""
+    columns = ("date_iso", *VO2_MAX_COLUMNS, "source_endpoint", "updated_at")
+    values = [date_iso, *(fields.get(col) for col in VO2_MAX_COLUMNS), source_endpoint, updated_at]
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{col} = COALESCE(vo2_max_records.{col}, excluded.{col})" for col in VO2_MAX_COLUMNS)
+    conn.execute(
+        f"""
+        INSERT INTO vo2_max_records ({", ".join(columns)})
+        VALUES ({placeholders})
+        ON CONFLICT(date_iso) DO UPDATE SET
+            {updates}
+        """,
+        values,
+    )
+
+
 def upsert_activity(
     conn: sqlite3.Connection,
     record: Mapping[str, Any],
@@ -419,6 +464,26 @@ def upsert_activity(
         """,
         values,
     )
+
+
+def insert_activity_if_missing(
+    conn: sqlite3.Connection,
+    record: Mapping[str, Any],
+    updated_at: str,
+) -> bool:
+    """Insert an activity only when activity_id is absent; return True if inserted."""
+    activity_id = str(record["activity_id"])
+    columns = ("activity_id", *ACTIVITY_COLUMNS, "updated_at")
+    values = [activity_id, *(record.get(col) for col in ACTIVITY_COLUMNS), updated_at]
+    placeholders = ", ".join("?" for _ in columns)
+    cursor = conn.execute(
+        f"""
+        INSERT OR IGNORE INTO activities ({", ".join(columns)})
+        VALUES ({placeholders})
+        """,
+        values,
+    )
+    return cursor.rowcount > 0
 
 
 def insert_llm_run(

@@ -25,6 +25,7 @@
 - **Live API probe (requires `GARMIN_API_KEY` in `.env`):** `uv run garmin-hub probe --days 2`
 - **Sync recent window & rebuild snapshot:** `uv run garmin-hub sync --days 4`
 - **Chunked historical backfill (<= 28d slices):** `uv run garmin-hub backfill --days 60`
+- **Idempotent GDPR export import (offline, existing-wins):** `uv run garmin-hub import-export --dir /path/to/export [--dry-run]`
 - **Rebuild `data/garmin.json` offline:** `uv run garmin-hub snapshot`
 - **Atomic SQLite backup:** `uv run garmin-hub backup --dest /path/to/backup.sqlite`
 - **Run everything (dashboard + API + `/mcp` + background sync every `SYNC_INTERVAL_MINUTES` + LLM brief; first run on empty DB backfills 30d):** `uv run garmin-hub serve --host 127.0.0.1 --port 8080`

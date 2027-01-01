@@ -12,6 +12,7 @@ from typing import Any
 
 from garmin_hub.analytics import is_training_activity
 from garmin_hub.collector import backfill, reparse_all_from_raw, sync_recent
+from garmin_hub.import_export import import_garmin_export
 from garmin_hub.config import Settings, load_settings, require_garmin_api_key
 from garmin_hub.db import (
     backup_db,
@@ -444,6 +445,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Destination backup file path",
     )
 
+    import_parser = subparsers.add_parser(
+        "import-export",
+        help="Idempotently import historical JSON summaries from a Garmin GDPR export without overwriting existing API data",
+    )
+    import_parser.add_argument(
+        "--dir",
+        type=Path,
+        required=True,
+        help="Path to the Garmin export root folder (containing DI_CONNECT/)",
+    )
+    import_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Parse and count records without modifying SQLite or rebuilding garmin.json",
+    )
+
     serve_parser = subparsers.add_parser(
         "serve",
         help="Run dashboard + API + /mcp with built-in periodic sync and LLM brief (first run backfills 30 days)",
@@ -526,6 +543,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "backup":
             out_path = backup_db(_db_path(settings), args.dest)
             print(json.dumps({"backup_path": str(out_path)}, indent=2))
+            return 0
+
+        if args.command == "import-export":
+            conn = connect_db(_db_path(settings))
+            try:
+                init_db(conn)
+                summary = import_garmin_export(conn, args.dir, dry_run=args.dry_run)
+                if not args.dry_run:
+                    snap_path = _rebuild_snapshot(conn, settings)
+                    summary["snapshot_path"] = str(snap_path)
+            finally:
+                conn.close()
+            print(json.dumps(summary, indent=2))
             return 0
 
         if args.command == "serve":
